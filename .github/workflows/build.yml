@@ -134,8 +134,8 @@ jobs:
         with:
           name: Smackd1405Launcher-pkg
           path: |
-            dist/Smackd1405Launcher_v01.00.pkg
-            dist/Smackd1405Launcher_v01.00.pkg.sha256
+            dist/Smackd1405Launcher_v01.01.pkg
+            dist/Smackd1405Launcher_v01.01.pkg.sha256
           retention-days: 30
 
   release:

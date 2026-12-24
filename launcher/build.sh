@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.00"
+VERSION="01.01"
 TITLE="Smackd 1405"
 TITLE_ID="SMKD00002"
 CONTENT_ID="IV0000-SMKD00002_00-SMACKD1405LAUNCH"
@@ -27,23 +27,39 @@ clang --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
     -c launcher/main.c -o build/launcher/main.o
 ld.lld build/launcher/main.o -o build/launcher/launcher.elf \
     -m elf_x86_64 -pie --script "$TC/link.x" --eh-frame-hdr \
-    -L"$TC/lib" -lSceUserService -lSceSystemService -lc -lkernel -lSceLibcInternal \
+    -L"$TC/lib" -lc -lkernel -lSceUserService -lSceSystemService \
     "$TC/lib/crt1.o"
 "$TC/bin/linux/create-fself" -in=build/launcher/launcher.elf -out=build/launcher/launcher.oelf \
     --eboot "$STAGE/eboot.bin" --paid 0x3800000000000011
 
+echo "== Undefined imports in launcher.elf =="
+if command -v llvm-nm-18 >/dev/null 2>&1; then NM="llvm-nm-18"; else NM="llvm-nm"; fi
+"$NM" -u build/launcher/launcher.elf | tee build/launcher/undef.txt
+
 echo "== 2/3 Stage pkg files =="
-cp sce_sys/icon0.png sce_sys/pic1.png "$STAGE/sce_sys/"
-RIGHT_PATH="$(find "$TC" -name right.sprx 2>/dev/null | head -n1 || true)"
-if [ -n "$RIGHT_PATH" ]; then
-    cp "$RIGHT_PATH" "$STAGE/sce_sys/about/right.sprx"
+cp launcher/pic1.png "$STAGE/sce_sys/pic1.png"
+if [ -f launcher/icon0.png ]; then
+    cp launcher/icon0.png "$STAGE/sce_sys/icon0.png"
+else
+    cp sce_sys/icon0.png "$STAGE/sce_sys/icon0.png"
 fi
-for mod in libc.prx libSceFios2.prx; do
-    MOD_PATH="$(find "$TC" -name "$mod" 2>/dev/null | head -n1 || true)"
-    if [ -n "$MOD_PATH" ]; then
-        cp "$MOD_PATH" "$STAGE/sce_module/${mod}"
-    fi
-done
+
+RIGHT_PATH="$(find "$TC" -name right.sprx 2>/dev/null | head -n1 || true)"
+if [ -z "$RIGHT_PATH" ]; then
+    echo "right.sprx not found in toolchain" >&2
+    exit 1
+fi
+cp "$RIGHT_PATH" "$STAGE/sce_sys/about/right.sprx"
+
+LIBC_PRX="$(find "$TC" -name libc.prx 2>/dev/null | head -n1 || true)"
+FIOS_PRX="$(find "$TC" -name libSceFios2.prx 2>/dev/null | head -n1 || true)"
+if [ -z "$LIBC_PRX" ] || [ -z "$FIOS_PRX" ]; then
+    echo "libc.prx or libSceFios2.prx not found in toolchain" >&2
+    exit 1
+fi
+cp "$LIBC_PRX" "$STAGE/sce_module/libc.prx"
+cp "$FIOS_PRX" "$STAGE/sce_module/libSceFios2.prx"
+ls -la "$STAGE" "$STAGE/sce_sys" "$STAGE/sce_sys/about" "$STAGE/sce_module"
 
 "$PKGTOOL" sfo_new "$STAGE/sce_sys/param.sfo"
 "$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" APP_TYPE --type Integer --maxsize 4 --value 1
@@ -57,15 +73,8 @@ done
 "$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
 "$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" VERSION --type Utf8 --maxsize 8 --value "$VERSION"
 
-FILES=(eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png)
-if [ -f "$STAGE/sce_sys/about/right.sprx" ]; then
-    FILES+=(sce_sys/about/right.sprx)
-fi
-for prx in "$STAGE"/sce_module/*.prx; do
-    if [ -f "$prx" ]; then
-        FILES+=("sce_module/$(basename "$prx")")
-    fi
-done
+FILES=(eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png \
+    sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx)
 
 (
     cd "$STAGE"
