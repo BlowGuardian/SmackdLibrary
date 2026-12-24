@@ -182,10 +182,6 @@ public:
         return {off, static_cast<uint16_t>(clamped)};
     }
 
-    StrRef Add(const std::string& s) {
-        return Add(s.data(), s.size());
-    }
-
     StrRef Add(std::string_view sv) {
         return Add(sv.data(), sv.size());
     }
