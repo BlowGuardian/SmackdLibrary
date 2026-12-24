@@ -16,6 +16,7 @@ struct SystemAssets {
 
 bool PreloadAppAssets(const std::string& appRoot, SystemAssets& outAssets);
 bool EnsureDirectoryTree(const std::string& path);
+bool FileExists(const std::string& path);
 bool ReadWholeFile(const std::string& path, std::string& out);
 bool WriteWholeFile(const std::string& path, const std::string& data);
 

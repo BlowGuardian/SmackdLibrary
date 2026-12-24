@@ -82,6 +82,11 @@ bool WriteWholeFile(const std::string& path, const std::string& data) {
     return ok;
 }
 
+bool FileExists(const std::string& path) {
+    struct stat st {};
+    return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
 bool EnsureDirectoryTree(const std::string& path) {
     if (path.empty()) {
         return false;

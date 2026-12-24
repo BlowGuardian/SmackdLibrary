@@ -65,7 +65,7 @@ void RenderModsTab(DrawContext& ctx, const AppState& state) {
             ctx.DrawText(m.xmlFileName.c_str(), 108, y + 60, DrawContext::Size16, theme::kTextMuted, 780);
 
             if (!m.titleId.empty()) {
-                ctx.DrawText(m.titleId.CStr(), 950, y + 44, DrawContext::Size18, theme::kAccentSoft, 220);
+                ctx.DrawText(m.titleId.c_str(), 950, y + 44, DrawContext::Size18, theme::kAccentSoft, 220);
             }
             y += rowH;
         }

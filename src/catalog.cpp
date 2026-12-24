@@ -482,7 +482,9 @@ bool LoadTitleSidecar(const std::string& sidecarDir,
                     std::fread(&descLen, sizeof(descLen), 1, fp) == 1) {
                     if (descLen > 0 && descLen <= 4096) {
                         out.description.resize(descLen);
-                        std::fread(&out.description[0], 1, descLen, fp);
+                        if (std::fread(&out.description[0], 1, descLen, fp) != descLen) {
+                            out.description.clear();
+                        }
                     }
                     uint8_t shotCount = 0;
                     if (std::fread(&shotCount, sizeof(shotCount), 1, fp) == 1) {
@@ -490,7 +492,7 @@ bool LoadTitleSidecar(const std::string& sidecarDir,
                             uint16_t uLen = 0;
                             if (std::fread(&uLen, sizeof(uLen), 1, fp) != 1 || uLen > 2048) break;
                             std::string s(uLen, '\0');
-                            if (uLen > 0) std::fread(&s[0], 1, uLen, fp);
+                            if (uLen > 0 && std::fread(&s[0], 1, uLen, fp) != uLen) break;
                             out.screenshots.push_back(std::move(s));
                         }
                     }
