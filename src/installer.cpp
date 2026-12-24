@@ -230,7 +230,7 @@ std::string ReadPkgContentId(const std::string& path) {
     char hdr[0x40 + 0x24 + 1]{};
     const size_t n = std::fread(hdr, 1, 0x40 + 0x24, f);
     std::fclose(f);
-    if (n < 0x40 + 0x24 || std::memcmp(hdr, "\x7FCNT", 4) != 0) return "";
+    if (n < 0x40 + 0x24 || std::memcmp(hdr, "\x7F" "CNT", 4) != 0) return "";
     return std::string(hdr + 0x40, 0x24);
 }
 

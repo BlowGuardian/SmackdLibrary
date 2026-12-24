@@ -343,8 +343,11 @@ bool HandleDetailInput(AppState& state, PadButton button, uint64_t nowUs) {
             }
         }
         char msg[128];
-        std::snprintf(msg, sizeof(msg), queued ? "Queued %zu needed update(s) for %s" : "No needed updates for %s",
-                      queued, base.titleId.CStr());
+        if (queued > 0) {
+            std::snprintf(msg, sizeof(msg), "Queued %zu needed update(s) for %s", queued, base.titleId.CStr());
+        } else {
+            std::snprintf(msg, sizeof(msg), "No needed updates for %s", base.titleId.CStr());
+        }
         ShowToast(state, msg, queued ? theme::kStatusOk : theme::kTextSecondary, nowUs);
         if (queued > 0) PushScreen(state, ScreenId::Queue);
     } else if (state.detailButtonFocus == 2) {

@@ -57,7 +57,6 @@ int main() {
         e.foldedName = smkd::FoldAccentLower(e.name);
         std::snprintf(buf, sizeof(buf), "CUSA%05zu", 10000 + i);
         smkd::TryPackTitleId(buf, 9, e.titleId);
-        e.foldedId = smkd::FoldAccentLower(buf);
         e.url = std::string("https://example.com/") + buf + ".pkg";
         e.categoryId = catGames;
         e.regionId = regUsa;
@@ -65,7 +64,7 @@ int main() {
         e.version = "01.00";
         e.versionKey = 100;
         e.sizeBytes = 2ull * 1024 * 1024 * 1024;
-        e.sizeText = "2.0 GB";
+        std::snprintf(e.sizeText, sizeof(e.sizeText), "2.0 GB");
         e.minFw = 9.00;
     }
     state.catalog = smkd::MergeAndIndexCatalog(perSrc, state.sources, interner, 11.00, {}, 1);
