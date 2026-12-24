@@ -62,8 +62,8 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
 
     std::shared_ptr<const CoverImages> cov;
     const std::string coverUrl = state.catalog->EntryCoverUrl(item);
-    if (state.coverCache && !coverUrl.empty()) {
-        cov = state.coverCache->RequestOrGet(coverUrl, state.gridFocus, state.gridFocus);
+    if (state.coverCache && (!coverUrl.empty() || item.titleId[0] != '\0')) {
+        cov = state.coverCache->RequestOrGet(coverUrl, state.gridFocus, state.gridFocus, item.titleId);
     }
     if (cov && !cov->detail.pixels.empty()) {
         ctx.BlitImageBuffer(cov->detail, px + 32, py + 24, 156, 156);
@@ -222,8 +222,8 @@ void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
 
             std::shared_ptr<const CoverImages> cov;
             const std::string coverUrl = state.catalog->EntryCoverUrl(item);
-            if (state.coverCache && !coverUrl.empty()) {
-                cov = state.coverCache->RequestOrGet(coverUrl, qIdx, state.gridFocus);
+            if (state.coverCache && (!coverUrl.empty() || item.titleId[0] != '\0')) {
+                cov = state.coverCache->RequestOrGet(coverUrl, qIdx, state.gridFocus, item.titleId);
             }
             if (cov && !cov->tile.pixels.empty()) {
                 ctx.BlitImageBuffer(cov->tile, cx + 18, cy + 12, CoverCache::kTileW, CoverCache::kTileH);

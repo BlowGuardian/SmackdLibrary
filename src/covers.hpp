@@ -48,17 +48,23 @@ public:
 
     // Non-blocking call from render thread: returns cached cover if ready, else queues background fetch/decode.
     // Returns nullptr when pending/failed (caller renders placeholder without flicker).
-    std::shared_ptr<const CoverImages> RequestOrGet(const std::string& url, int gridIdx, int focusIdx);
+    std::shared_ptr<const CoverImages> RequestOrGet(const std::string& url,
+                                                    int gridIdx,
+                                                    int focusIdx,
+                                                    const std::string& titleId = "");
 
     // Updates current focus for furthest-from-focus LRU eviction.
     void UpdateFocus(int focusIdx);
 
     size_t CachedCount() const;
     static std::string DiskCachePath(const std::string& cacheDir, const std::string& url);
+    static std::string Tmdb2MetadataUrl(const std::string& titleId);
 
 private:
     struct PendingJob {
+        std::string cacheKey;
         std::string url;
+        std::string titleId;
         int gridIdx = 0;
     };
 
@@ -66,6 +72,7 @@ private:
     void InsertWithLruEviction(const std::string& url, std::shared_ptr<const CoverImages> img, int gridIdx);
     static ImageBuffer DownscaleBilinear(const ImageBuffer& src, int dstW, int dstH);
     bool FetchCoverBytes(const std::string& url, std::string& outBytes);
+    bool FetchTmdb2CoverBytes(const std::string& titleId, std::string& outBytes);
 
     std::string cacheDir_;
     std::string caFile_;

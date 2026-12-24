@@ -58,6 +58,100 @@ void TestCoverCacheLruAndDecode() {
     std::printf("CoverCache async decode & 64-entry furthest-from-focus LRU tests PASSED\n");
 }
 
+void TestCoverCacheTmdbFallbackAndQueueEviction() {
+    // 1. Exact Sony TMDB2 HMAC-SHA1 verification for CUSA10812_00
+    assert(smkd::CoverCache::Tmdb2MetadataUrl("CUSA10812") ==
+           "https://tmdb.np.dl.playstation.net/tmdb2/"
+           "CUSA10812_00_A7A2D0B319980EC28935ACD7D27C7765E7823C95/CUSA10812_00.json");
+    assert(smkd::CoverCache::Tmdb2MetadataUrl("INVALID").empty());
+
+    const std::string covDir = "build/host/cover_tmdb_cache";
+    smkd::EnsureDirectoryTree(covDir);
+
+    std::string samplePng;
+    assert(smkd::ReadWholeFile("assets/images/placeholder_cover.png", samplePng));
+
+    const std::string deadArchiveUrl =
+        "https://dn710101.ca.archive.org/0/items/ps4-fpkg-collection-english-icons/CUSA10812.png";
+    std::remove(smkd::CoverCache::DiskCachePath(covDir, deadArchiveUrl).c_str());
+    std::remove(smkd::CoverCache::DiskCachePath(covDir, "tid://CUSA00572").c_str());
+
+    smkd::CoverCache cache;
+    cache.Init(covDir, "");
+    bool hitArchive = false;
+    cache.SetMockFetch([&](const std::string& url, std::string& out) -> bool {
+        if (url.find("archive.org") != std::string::npos) {
+            hitArchive = true;
+            return false;
+        }
+        if (url.find("tmdb.np.dl.playstation.net/tmdb2/CUSA10812_00_") != std::string::npos) {
+            out = "{\"icons\":[{\"icon\":\"http://gs2-sec.ww.prod.dl.playstation.net/i/CUSA10812/icon0.png\",\"type\":\"512x512\"}]}";
+            return true;
+        }
+        if (url.find("tmdb.np.dl.playstation.net/tmdb2/CUSA00572_00_") != std::string::npos) {
+            out = "{\"icons\":[{\"icon\":\"http://gs2-sec.ww.prod.dl.playstation.net/i/CUSA00572/icon0.png\",\"type\":\"512x512\"}]}";
+            return true;
+        }
+        if (url.find("gs2-sec.ww.prod.dl.playstation.net") != std::string::npos) {
+            out = samplePng;
+            return true;
+        }
+        return false;
+    });
+
+    // Dead archive.org icon URL must bypass 401 host, resolve via Sony TMDB2, and decode tiles
+    cache.RequestOrGet(deadArchiveUrl, 0, 0, "CUSA10812");
+    std::shared_ptr<const smkd::CoverImages> resolvedArchive;
+    for (int w = 0; w < 50; ++w) {
+        resolvedArchive = cache.RequestOrGet(deadArchiveUrl, 0, 0, "CUSA10812");
+        if (resolvedArchive) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(resolvedArchive != nullptr);
+    assert(resolvedArchive->tile.width == smkd::CoverCache::kTileW);
+    assert(resolvedArchive->detail.width == smkd::CoverCache::kDetailW);
+    assert(!hitArchive);
+
+    // Empty catalog cover_url still resolves from Title ID via TMDB2
+    cache.RequestOrGet("", 1, 1, "CUSA00572");
+    std::shared_ptr<const smkd::CoverImages> resolvedTidOnly;
+    for (int w = 0; w < 50; ++w) {
+        resolvedTidOnly = cache.RequestOrGet("", 1, 1, "CUSA00572");
+        if (resolvedTidOnly) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(resolvedTidOnly != nullptr);
+
+    // Flood > 64 queued requests; evicted items must remain re-requestable (not stuck in inFlightOrFailed_)
+    std::atomic<bool> blockWorker{true};
+    cache.SetMockFetch([&](const std::string&, std::string& out) -> bool {
+        while (blockWorker.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        out = samplePng;
+        return true;
+    });
+    const std::string floodedUrl = "https://covers.example.com/flood_10.png";
+    for (int i = 0; i < 160; ++i) {
+        const std::string fUrl = "https://covers.example.com/flood_" + std::to_string(i) + ".png";
+        std::remove(smkd::CoverCache::DiskCachePath(covDir, fUrl).c_str());
+        cache.RequestOrGet(fUrl, i, i);
+    }
+    blockWorker.store(false);
+    // Wait until workers drain queued items, then re-request flood_10 (evicted by queue cap)
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    std::shared_ptr<const smkd::CoverImages> refetched;
+    for (int w = 0; w < 50; ++w) {
+        refetched = cache.RequestOrGet(floodedUrl, 10, 10);
+        if (refetched) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(refetched != nullptr);
+
+    cache.Shutdown();
+    std::printf("CoverCache Sony TMDB2 fallback and queue eviction tests PASSED\n");
+}
+
 void TestDownloaderResumeMismatchShaAndBackoff() {
     smkd::EnsureDirectoryTree("build/host/dl_test");
     smkd::ResetAdaptiveHostProfiles();
@@ -237,6 +331,7 @@ void TestQueueOrphanCleanupSpaceAnd0x80990033Fallback() {
 int main() {
     smkd::LogInit();
     TestCoverCacheLruAndDecode();
+    TestCoverCacheTmdbFallbackAndQueueEviction();
     TestDownloaderResumeMismatchShaAndBackoff();
     TestQueueOrphanCleanupSpaceAnd0x80990033Fallback();
     std::printf("SmackdLibrary Milestone 4 download/covers/install tests PASSED\n");
