@@ -89,6 +89,8 @@ cat > "$TC/include/osreldate.h" <<'EOF'
 EOF
 curl -fsSL --retry 3 -o "$WORK/curl.tar.gz" "https://curl.se/download/curl-${CURL_VER}.tar.gz"
 tar -xzf "$WORK/curl.tar.gz" -C "$WORK"
+# OpenOrbis musl headers expose Linux IP_BIND_ADDRESS_NO_PORT without SOL_IP; disable that Linux-only setsockopt.
+sed -i 's/#ifdef IP_BIND_ADDRESS_NO_PORT/#if 0/' "$WORK/curl-${CURL_VER}/lib/cf-socket.c"
 cmake -S "$WORK/curl-${CURL_VER}" -B "$WORK/curl-build" \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/tools/ci/openorbis.cmake" \
     -DBUILD_SHARED_LIBS=OFF -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
