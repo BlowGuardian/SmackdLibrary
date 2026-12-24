@@ -81,6 +81,12 @@ cp "$WORK/mbed-build/library/libmbedtls.a" "$WORK/mbed-build/library/libmbedx509
 cp -R "$WORK/mbedtls-${MBEDTLS_VER}/include/mbedtls" "$TC/include/"
 
 echo "== 6/6 Build libcurl ${CURL_VER} (mbedTLS) =="
+cat > "$TC/include/osreldate.h" <<'EOF'
+#pragma once
+#ifndef __FreeBSD_version
+#define __FreeBSD_version 1200086
+#endif
+EOF
 curl -fsSL --retry 3 -o "$WORK/curl.tar.gz" "https://curl.se/download/curl-${CURL_VER}.tar.gz"
 tar -xzf "$WORK/curl.tar.gz" -C "$WORK"
 cmake -S "$WORK/curl-${CURL_VER}" -B "$WORK/curl-build" \
