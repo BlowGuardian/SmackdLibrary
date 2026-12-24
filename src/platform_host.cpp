@@ -23,6 +23,10 @@ void PlatformDisplay::Shutdown() {
     initialized_ = false;
 }
 
+void PlatformDisplay::SetSafeAreaPercent(int pct) {
+    safeAreaPercent_ = pct;
+}
+
 bool PlatformDisplay::PresentPixels(const std::vector<uint32_t>& argbPixels) {
     return initialized_ && !argbPixels.empty();
 }

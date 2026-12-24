@@ -67,6 +67,10 @@ void InitSettingsRows(std::vector<SettingRow>& rows, const AppConfig& cfg, const
     rows.push_back({SettingGroup::Downloads, SettingRowKind::Action, "Online Play Risk Info", "PSN, FW spoof & region-matched CUSA notes", false, 0, {}, ""});
 
     rows.push_back({SettingGroup::Appearance, SettingRowKind::SectionHeader, "Appearance", "Display & controller preferences", false, 0, {}, ""});
+    int safeIdx = 1;
+    if (cfg.safeAreaPercent == 90) safeIdx = 0;
+    else if (cfg.safeAreaPercent == 100) safeIdx = 2;
+    rows.push_back({SettingGroup::Appearance, SettingRowKind::Cycle, "Display Safe Area", "Adjust TV overscan without stretching 16:9", false, safeIdx, {"90%", "94%", "100%"}, ""});
     rows.push_back({SettingGroup::Appearance, SettingRowKind::Toggle, "Animate Focus Ring", "Pulse 3px #Get Smackd accent ring", cfg.animateFocus, 0, {}, ""});
     rows.push_back({SettingGroup::Appearance, SettingRowKind::Toggle, "Show #Get Smackd Watermark", "Render backdrop branding watermark", cfg.showWatermark, 0, {}, ""});
 
@@ -161,6 +165,9 @@ void SyncConfigFromSettings(AppState& state) {
             state.config.directFallback = row.boolVal;
         } else if (lbl == "Animate Focus Ring") {
             state.config.animateFocus = row.boolVal;
+        } else if (lbl == "Display Safe Area") {
+            const int pcts[3] = {90, 94, 100};
+            state.config.safeAreaPercent = pcts[std::clamp(row.cycleIdx, 0, 2)];
         } else if (lbl == "Show #Get Smackd Watermark") {
             state.config.showWatermark = row.boolVal;
         }

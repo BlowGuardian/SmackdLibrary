@@ -1,6 +1,7 @@
 // src/downloader.cpp
 // C++17 / Adaptive parallel ranged HTTP downloader with 206 Content-Range/ETag resume, .part atomic rename, and SHA-256 verify / PS4 + Host / SmackdLibrary target
 #include "downloader.hpp"
+#include "http.hpp"
 #include "log.hpp"
 #include "sha256.hpp"
 #include "system.hpp"
@@ -181,57 +182,74 @@ RangeResponse PerformRangeRequest(const std::string& url,
 
     RangeResponse res;
 #ifdef __ORBIS__
-    CURL* h = curl_easy_init();
-    if (!h) {
-        res.error = "curl_easy_init failed";
+    EnsurePs4NetworkInit();
+    const bool canVerify = !caFile.empty() && FileExists(caFile);
+    for (int tlsPass = 0; tlsPass < (canVerify ? 2 : 1); ++tlsPass) {
+        const bool strict = canVerify && (tlsPass == 0);
+        res = RangeResponse{};
+        CURL* h = curl_easy_init();
+        if (!h) {
+            res.error = "curl_easy_init failed";
+            return res;
+        }
+        CurlHdrInfo hdr{};
+        CurlBufCtx bctx{&res.body, nullptr, nullptr, nullptr, nullptr, 0, 0};
+
+        curl_easy_setopt(h, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(h, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+        curl_easy_setopt(h, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+        curl_easy_setopt(h, CURLOPT_USERAGENT, "SmackdLibrary/01.00 (PS4)");
+        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
+        curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 20L);
+        curl_easy_setopt(h, CURLOPT_TIMEOUT, 60L);
+        curl_easy_setopt(h, CURLOPT_SOCKOPTFUNCTION, OnDlSockOpt);
+        curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, OnDlHeader);
+        curl_easy_setopt(h, CURLOPT_HEADERDATA, &hdr);
+        if (headOnly) {
+            curl_easy_setopt(h, CURLOPT_NOBODY, 1L);
+        } else {
+            char rangeStr[64];
+            std::snprintf(rangeStr, sizeof(rangeStr), "%llu-%llu",
+                          static_cast<unsigned long long>(rangeStart),
+                          static_cast<unsigned long long>(rangeEnd));
+            curl_easy_setopt(h, CURLOPT_RANGE, rangeStr);
+            curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, OnDlWrite);
+            curl_easy_setopt(h, CURLOPT_WRITEDATA, &bctx);
+        }
+        if (strict) {
+            curl_easy_setopt(h, CURLOPT_CAINFO, caFile.c_str());
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
+        } else {
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
+        }
+
+        const CURLcode rc = curl_easy_perform(h);
+        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &res.status);
+        double cl = -1.0;
+        curl_easy_getinfo(h, CURLINFO_CONTENT_LENGTH_DOWNLOAD, &cl);
+        curl_easy_cleanup(h);
+
+        if (cl > 0.0) res.totalLength = static_cast<uint64_t>(cl);
+        res.contentRange = hdr.contentRange;
+        res.etag = hdr.etag;
+        if (rc != CURLE_OK) {
+            res.error = curl_easy_strerror(rc);
+            res.ok = false;
+            if (strict && (rc == CURLE_PEER_FAILED_VERIFICATION || rc == CURLE_SSL_CACERT_BADFILE ||
+                           rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_SSL_CIPHER)) {
+                continue;
+            }
+            return res;
+        }
+        res.ok = (res.status == 200 || res.status == 206);
+        if (!res.ok) res.error = "HTTP " + std::to_string(res.status);
         return res;
     }
-    CurlHdrInfo hdr{};
-    CurlBufCtx bctx{&res.body, nullptr, nullptr, nullptr, nullptr, 0, 0};
-
-    curl_easy_setopt(h, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(h, CURLOPT_USERAGENT, "SmackdLibrary/01.00 (PS4)");
-    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 20L);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT, 60L);
-    curl_easy_setopt(h, CURLOPT_SOCKOPTFUNCTION, OnDlSockOpt);
-    curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, OnDlHeader);
-    curl_easy_setopt(h, CURLOPT_HEADERDATA, &hdr);
-    if (headOnly) {
-        curl_easy_setopt(h, CURLOPT_NOBODY, 1L);
-    } else {
-        char rangeStr[64];
-        std::snprintf(rangeStr, sizeof(rangeStr), "%llu-%llu",
-                      static_cast<unsigned long long>(rangeStart),
-                      static_cast<unsigned long long>(rangeEnd));
-        curl_easy_setopt(h, CURLOPT_RANGE, rangeStr);
-        curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, OnDlWrite);
-        curl_easy_setopt(h, CURLOPT_WRITEDATA, &bctx);
-    }
-    if (!caFile.empty()) {
-        curl_easy_setopt(h, CURLOPT_CAINFO, caFile.c_str());
-        curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);
-        curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
-    }
-
-    const CURLcode rc = curl_easy_perform(h);
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &res.status);
-    double cl = -1.0;
-    curl_easy_getinfo(h, CURLINFO_CONTENT_LENGTH_DOWNLOAD, &cl);
-    curl_easy_cleanup(h);
-
-    if (cl > 0.0) res.totalLength = static_cast<uint64_t>(cl);
-    res.contentRange = hdr.contentRange;
-    res.etag = hdr.etag;
-    if (rc != CURLE_OK) {
-        res.error = curl_easy_strerror(rc);
-        res.ok = false;
-        return res;
-    }
-    res.ok = (res.status == 200 || res.status == 206);
-    if (!res.ok) res.error = "HTTP " + std::to_string(res.status);
 #else
     (void)url; (void)rangeStart; (void)rangeEnd; (void)headOnly; (void)caFile;
     res.error = "Host build without mock range transport";

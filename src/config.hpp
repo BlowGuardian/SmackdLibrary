@@ -49,6 +49,7 @@ struct AppConfig {
     bool psStoreMetadata = true;
     bool animateFocus = true;
     bool showWatermark = true;
+    int safeAreaPercent = 94; // 90, 94, or 100 — preserves 16:9 inside TV overscan
     std::vector<std::string> favorites;
     std::unordered_map<std::string, TabFilterConfig> tabFilters;
 };

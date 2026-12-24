@@ -51,8 +51,12 @@ void RenderHomeScreen(DrawContext& ctx, const AppState& state) {
 
     ctx.DrawText("SmackdLibrary", 88, 260, DrawContext::Size48, theme::kTextPrimary, 700);
     ctx.DrawText("#Get Smackd — Native PS4 FPKG Catalog, Mods & Cheats", 88, 312, DrawContext::Size26, theme::kAccentSoft, 1100);
-    ctx.DrawText("Bundled sources load automatically on launch. Press Cross to open any section or Triangle for Search & Filters.",
-                 88, 366, DrawContext::Size22, theme::kTextSecondary, 1600);
+    if (state.catalog && state.catalog->allFailed && !state.catalog->errorBanner.empty()) {
+        ctx.DrawText(state.catalog->errorBanner.c_str(), 88, 366, DrawContext::Size22, theme::kStatusError, 1600);
+    } else {
+        ctx.DrawText("Bundled sources load automatically on launch. Press Cross to open any section or Triangle for Search & Filters.",
+                     88, 366, DrawContext::Size22, theme::kTextSecondary, 1600);
+    }
 
     // Status strip
     ctx.FillRoundedRect(48, 444, 1824, 104, 14, theme::kBgCard, 235);
@@ -66,10 +70,12 @@ void RenderHomeScreen(DrawContext& ctx, const AppState& state) {
     char instBuf[32];
     std::snprintf(instBuf, sizeof(instBuf), "%d titles", state.status.installedCount);
 
-    const char* netLabel = state.offlineCacheBanner ? "Offline Cache"
-                           : (state.status.networkUp ? "Online" : "Fetching...");
-    const uint32_t netColor = state.offlineCacheBanner ? theme::kStatusWarn
-                              : (state.status.networkUp ? theme::kStatusOk : theme::kAccentSoft);
+    const char* netLabel = !state.catalog ? "Fetching..."
+                           : (state.catalog->allFailed ? "Fetch Error"
+                              : (state.offlineCacheBanner ? "Offline Cache" : "Online"));
+    const uint32_t netColor = !state.catalog ? theme::kAccentSoft
+                              : (state.catalog->allFailed ? theme::kStatusError
+                                 : (state.offlineCacheBanner ? theme::kStatusWarn : theme::kStatusOk));
 
     struct StatCol {
         const char* label;

@@ -42,6 +42,7 @@ public:
 
     bool Init();
     void Shutdown();
+    void SetSafeAreaPercent(int pct);
     bool PresentPixels(const std::vector<uint32_t>& argbPixels);
     bool ReadRawPad(RawPadState& out);
     uint64_t NowMicros() const;
@@ -54,6 +55,7 @@ public:
 
 private:
     bool initialized_ = false;
+    int safeAreaPercent_ = 94;
 #ifdef __ORBIS__
     int videoHandle_ = -1;
     int padHandle_ = -1;
@@ -64,6 +66,11 @@ private:
     void* buffers_[2]{nullptr, nullptr};
     int activeBuffer_ = 0;
     int64_t flipArg_ = 0;
+    int outW_ = 1920;
+    int outH_ = 1080;
+    int outPitch_ = 1920;
+    int cachedPct_ = 0;
+    std::vector<int> xMap_;
 #else
     RawPadState simulatedRaw_{};
     std::vector<PadButton> simulatedButtonQueue_;

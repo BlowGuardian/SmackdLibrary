@@ -16,6 +16,9 @@
 
 #ifdef __ORBIS__
 #include <curl/curl.h>
+#include <orbis/Net.h>
+#include <orbis/NetCtl.h>
+#include <orbis/Sysmodule.h>
 #include <sys/socket.h>
 #endif
 
@@ -80,13 +83,31 @@ void SaveCacheMeta(const std::string& metaPath, const CacheMeta& meta) {
 #ifdef __ORBIS__
 std::mutex g_curlInitMutex;
 bool g_curlInitialized = false;
+bool g_tlsInsecureFallback = false;
 
-void EnsureCurlInit() {
+bool InitNetworkStackOnce() {
     std::lock_guard<std::mutex> lock(g_curlInitMutex);
-    if (!g_curlInitialized) {
-        curl_global_init(CURL_GLOBAL_ALL);
-        g_curlInitialized = true;
+    if (g_curlInitialized) {
+        return true;
     }
+    const uint32_t rNetMod = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+    const uint32_t rCtlMod = sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NETCTL);
+    const int32_t rNet = sceNetInit();
+    const int32_t rCtl = sceNetCtlInit();
+    const CURLcode rCurl = curl_global_init(CURL_GLOBAL_ALL);
+    LogMessage(LogLevel::Info,
+               "PS4 Net init: modNet=0x%08X modCtl=0x%08X sceNetInit=0x%08X sceNetCtlInit=0x%08X curl=%d",
+               static_cast<unsigned>(rNetMod), static_cast<unsigned>(rCtlMod),
+               static_cast<unsigned>(rNet), static_cast<unsigned>(rCtl), static_cast<int>(rCurl));
+    g_curlInitialized = true;
+    return true;
+}
+
+bool IsCurlTlsError(CURLcode rc) {
+    return rc == CURLE_PEER_FAILED_VERIFICATION ||
+           rc == CURLE_SSL_CACERT_BADFILE ||
+           rc == CURLE_SSL_CONNECT_ERROR ||
+           rc == CURLE_SSL_CIPHER;
 }
 
 struct CurlWriteCtx {
@@ -160,70 +181,111 @@ bool PerformCurlGet(const std::string& url,
                     std::string& outEtag,
                     std::string& outLastModified,
                     std::string& outError) {
-    EnsureCurlInit();
+    InitNetworkStackOnce();
     outStatus = 0;
     outBody.clear();
     outEtag.clear();
     outLastModified.clear();
     outError.clear();
 
-    CURL* h = curl_easy_init();
-    if (!h) {
-        outError = "curl_easy_init failed";
-        return false;
-    }
+    const bool canVerify = !g_tlsInsecureFallback && !caFile.empty() && FileExists(caFile);
+    const int maxTlsPass = canVerify ? 2 : 1;
 
-    struct curl_slist* hdrs = nullptr;
-    if (!reqHeaders.ifNoneMatch.empty()) {
-        hdrs = curl_slist_append(hdrs, ("If-None-Match: " + reqHeaders.ifNoneMatch).c_str());
-    }
-    if (!reqHeaders.ifModifiedSince.empty()) {
-        hdrs = curl_slist_append(hdrs, ("If-Modified-Since: " + reqHeaders.ifModifiedSince).c_str());
-    }
-
-    CurlWriteCtx wctx{&outBody, false};
-    CurlHeaderCtx hctx{};
-
-    curl_easy_setopt(h, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(h, CURLOPT_USERAGENT, "SmackdLibrary/01.00 (PS4)");
-    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
-    curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 20L);
-    curl_easy_setopt(h, CURLOPT_TIMEOUT, 60L);
-    curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(h, CURLOPT_SOCKOPTFUNCTION, OnSockOpt);
-    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, OnCurlWrite);
-    curl_easy_setopt(h, CURLOPT_WRITEDATA, &wctx);
-    curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, OnCurlHeader);
-    curl_easy_setopt(h, CURLOPT_HEADERDATA, &hctx);
-    if (hdrs) {
-        curl_easy_setopt(h, CURLOPT_HTTPHEADER, hdrs);
-    }
-    if (!caFile.empty()) {
-        curl_easy_setopt(h, CURLOPT_CAINFO, caFile.c_str());
-        curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);
-        curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
-    }
-
-    const CURLcode rc = curl_easy_perform(h);
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &outStatus);
-    curl_easy_cleanup(h);
-    if (hdrs) {
-        curl_slist_free_all(hdrs);
-    }
-
-    outEtag = hctx.etag;
-    outLastModified = hctx.lastModified;
-
-    if (wctx.overflow) {
+    CURLcode rc = CURLE_FAILED_INIT;
+    for (int tlsPass = 0; tlsPass < maxTlsPass; ++tlsPass) {
+        const bool verifyPeer = canVerify && (tlsPass == 0);
         outBody.clear();
-        outError = "Response exceeded 8 MB cap";
-        return false;
+        outEtag.clear();
+        outLastModified.clear();
+
+        CURL* h = curl_easy_init();
+        if (!h) {
+            outError = "curl_easy_init failed";
+            return false;
+        }
+
+        struct curl_slist* hdrs = nullptr;
+        if (!reqHeaders.ifNoneMatch.empty()) {
+            hdrs = curl_slist_append(hdrs, ("If-None-Match: " + reqHeaders.ifNoneMatch).c_str());
+        }
+        if (!reqHeaders.ifModifiedSince.empty()) {
+            hdrs = curl_slist_append(hdrs, ("If-Modified-Since: " + reqHeaders.ifModifiedSince).c_str());
+        }
+
+        CurlWriteCtx wctx{&outBody, false};
+        CurlHeaderCtx hctx{};
+
+        curl_easy_setopt(h, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(h, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+        curl_easy_setopt(h, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
+        curl_easy_setopt(h, CURLOPT_USERAGENT, "SmackdLibrary/01.00 (PS4)");
+        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(h, CURLOPT_MAXREDIRS, 10L);
+        curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, 20L);
+        curl_easy_setopt(h, CURLOPT_TIMEOUT, 60L);
+        curl_easy_setopt(h, CURLOPT_ACCEPT_ENCODING, "");
+        curl_easy_setopt(h, CURLOPT_SOCKOPTFUNCTION, OnSockOpt);
+        curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, OnCurlWrite);
+        curl_easy_setopt(h, CURLOPT_WRITEDATA, &wctx);
+        curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, OnCurlHeader);
+        curl_easy_setopt(h, CURLOPT_HEADERDATA, &hctx);
+        if (hdrs) {
+            curl_easy_setopt(h, CURLOPT_HTTPHEADER, hdrs);
+        }
+
+        OrbisNetCtlInfo proxyCfg{};
+        if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_HTTP_PROXY_CONFIG, &proxyCfg) == 0 && proxyCfg.http_proxy_config == 1) {
+            OrbisNetCtlInfo proxyHost{}, proxyPort{};
+            if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_HTTP_PROXY_SERVER, &proxyHost) == 0 &&
+                sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_HTTP_PROXY_PORT, &proxyPort) == 0 &&
+                proxyHost.http_proxy_server[0] != '\0') {
+                curl_easy_setopt(h, CURLOPT_PROXY, proxyHost.http_proxy_server);
+                curl_easy_setopt(h, CURLOPT_PROXYPORT, static_cast<long>(proxyPort.http_proxy_port));
+            }
+        }
+
+        if (verifyPeer) {
+            curl_easy_setopt(h, CURLOPT_CAINFO, caFile.c_str());
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
+        } else {
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
+        }
+
+        rc = curl_easy_perform(h);
+        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &outStatus);
+        curl_easy_cleanup(h);
+        if (hdrs) {
+            curl_slist_free_all(hdrs);
+        }
+
+        outEtag = hctx.etag;
+        outLastModified = hctx.lastModified;
+
+        if (wctx.overflow) {
+            outBody.clear();
+            outError = "Response exceeded 8 MB cap";
+            return false;
+        }
+        if (rc == CURLE_OK) {
+            break;
+        }
+        if (verifyPeer && IsCurlTlsError(rc)) {
+            LogMessage(LogLevel::Warn, "TLS verify failed on PS4 (rc=%d: %s); retrying without strict cert check",
+                       static_cast<int>(rc), curl_easy_strerror(rc));
+            g_tlsInsecureFallback = true;
+            continue;
+        }
+        break;
     }
+
     if (rc != CURLE_OK) {
         outBody.clear();
         outError = curl_easy_strerror(rc);
+        LogMessage(LogLevel::Warn, "HTTP GET %s failed (rc=%d): %s", url.c_str(), static_cast<int>(rc), outError.c_str());
         return false;
     }
     if (outStatus == 304 || (outStatus >= 200 && outStatus < 300)) {
@@ -231,6 +293,7 @@ bool PerformCurlGet(const std::string& url,
     }
     outBody.clear();
     outError = "HTTP " + std::to_string(outStatus);
+    LogMessage(LogLevel::Warn, "HTTP GET %s returned status %ld", url.c_str(), outStatus);
     return false;
 }
 #endif
@@ -265,6 +328,14 @@ bool PerformHttpGet(const std::string& url,
 }
 
 } // namespace
+
+bool EnsurePs4NetworkInit() {
+#ifdef __ORBIS__
+    return InitNetworkStackOnce();
+#else
+    return true;
+#endif
+}
 
 void HttpSetMockTransport(HttpTransportFn fn) {
     std::lock_guard<std::mutex> lock(g_mockMutex);

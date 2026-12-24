@@ -54,6 +54,10 @@ bool LoadAppConfig(const std::string& path, AppConfig& out) {
     out.psStoreMetadata = GetBool(root.get(), "psStoreMetadata", true);
     out.animateFocus = GetBool(root.get(), "animateFocus", true);
     out.showWatermark = GetBool(root.get(), "showWatermark", true);
+    out.safeAreaPercent = GetInt(root.get(), "safeAreaPercent", 94);
+    if (out.safeAreaPercent != 90 && out.safeAreaPercent != 94 && out.safeAreaPercent != 100) {
+        out.safeAreaPercent = 94;
+    }
 
     const cJSON* favs = cJSON_GetObjectItemCaseSensitive(root.get(), "favorites");
     if (cJSON_IsArray(favs)) {
@@ -100,6 +104,7 @@ bool SaveAppConfig(const std::string& path, const AppConfig& cfg) {
     cJSON_AddBoolToObject(root.get(), "psStoreMetadata", cfg.psStoreMetadata);
     cJSON_AddBoolToObject(root.get(), "animateFocus", cfg.animateFocus);
     cJSON_AddBoolToObject(root.get(), "showWatermark", cfg.showWatermark);
+    cJSON_AddNumberToObject(root.get(), "safeAreaPercent", cfg.safeAreaPercent);
 
     cJSON* favs = cJSON_AddArrayToObject(root.get(), "favorites");
     for (const auto& f : cfg.favorites) {

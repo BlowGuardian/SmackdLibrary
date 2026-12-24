@@ -36,6 +36,7 @@ using HttpTransportFn = std::function<bool(const std::string& url,
                                            std::string& outError)>;
 
 void HttpSetMockTransport(HttpTransportFn fn);
+bool EnsurePs4NetworkInit();
 
 // Fetch source with conditional cache (ETag / Last-Modified, 304 hit, 2 retries w/ exponential backoff, stale cache fallback).
 HttpFetchResult FetchSourceWithCache(const CatalogSource& src, const std::string& cacheDir, const std::string& caFile);

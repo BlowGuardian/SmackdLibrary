@@ -1,6 +1,7 @@
 // src/covers.cpp
 // C++17 / Async cover image fetcher, SHA-256 disk cache, downscaler, and 64-entry furthest-from-focus LRU / PS4 + Host / SmackdLibrary target
 #include "covers.hpp"
+#include "http.hpp"
 #include "log.hpp"
 #include "sha256.hpp"
 #include "system.hpp"
@@ -173,6 +174,7 @@ bool CoverCache::FetchCoverBytes(const std::string& url, std::string& outBytes) 
     }
 
 #ifdef __ORBIS__
+    EnsurePs4NetworkInit();
     for (int attempt = 0; attempt < 2; ++attempt) {
         outBytes.clear();
         CURL* h = curl_easy_init();
@@ -180,6 +182,9 @@ bool CoverCache::FetchCoverBytes(const std::string& url, std::string& outBytes) 
         CoverCurlCtx ctx{&outBytes, false};
         curl_easy_setopt(h, CURLOPT_URL, url.c_str());
         curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(h, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+        curl_easy_setopt(h, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
         curl_easy_setopt(h, CURLOPT_USERAGENT, "SmackdLibrary/01.00 (PS4)");
         curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
         curl_easy_setopt(h, CURLOPT_MAXREDIRS, 8L);
@@ -188,10 +193,14 @@ bool CoverCache::FetchCoverBytes(const std::string& url, std::string& outBytes) 
         curl_easy_setopt(h, CURLOPT_SOCKOPTFUNCTION, OnCoverSockOpt);
         curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, OnCoverWrite);
         curl_easy_setopt(h, CURLOPT_WRITEDATA, &ctx);
-        if (!caFile_.empty()) {
+        const bool strict = (attempt == 0) && !caFile_.empty() && FileExists(caFile_);
+        if (strict) {
             curl_easy_setopt(h, CURLOPT_CAINFO, caFile_.c_str());
             curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);
             curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
+        } else {
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);
+            curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
         }
         const CURLcode rc = curl_easy_perform(h);
         long code = 0;

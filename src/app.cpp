@@ -6,6 +6,7 @@
 #include "cheats.hpp"
 #include "covers.hpp"
 #include "draw.hpp"
+#include "http.hpp"
 #include "ime.hpp"
 #include "input.hpp"
 #include "installed.hpp"
@@ -103,6 +104,8 @@ int RunApplication(const SystemAssets& assets) {
 
     AppState state;
     InitAppState(state, GetFirmwareString(), GetFirmwareNumber(), display.FreeSpaceBytes("/user"), "/data/SmackdLibrary");
+    display.SetSafeAreaPercent(state.config.safeAreaPercent);
+    EnsurePs4NetworkInit();
 
     // Check BGFT / GoldHEN availability at startup
     state.bgftAvailable = InstallerInit();
@@ -157,6 +160,8 @@ int RunApplication(const SystemAssets& assets) {
             RebuildDetailGroup(state, false);
             if (latestSnap->anyStaleCache) {
                 ShowToast(state, "OFFLINE CACHE: serving cached catalogs", theme::kStatusWarn, frameStartUs);
+            } else if (latestSnap->allFailed && !latestSnap->errorBanner.empty()) {
+                ShowToast(state, latestSnap->errorBanner, theme::kStatusError, frameStartUs, 5000000ull);
             }
         }
 
@@ -209,6 +214,7 @@ int RunApplication(const SystemAssets& assets) {
             }
         }
 
+        display.SetSafeAreaPercent(state.config.safeAreaPercent);
         DrawFrame(draw, state, frameStartUs);
         display.PresentPixels(draw.Pixels());
 
