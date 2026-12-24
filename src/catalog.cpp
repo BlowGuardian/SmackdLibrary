@@ -667,19 +667,19 @@ void CatalogEngine::StartRefresh(const std::vector<CatalogSource>& sources,
     loading_.store(true);
     cancel_.store(false);
 
-    worker_ = std::thread([this, sources, cacheDir, caFile, consoleFw, favorites]() mutable {
+    worker_ = std::thread([this, srcList = sources, cacheDir, caFile, consoleFw, favorites]() mutable {
         StringInterner interner;
-        std::vector<std::vector<CatalogEntry>> perSource(sources.size());
+        std::vector<std::vector<CatalogEntry>> perSource(srcList.size());
         bool anyStale = false;
         int enabledCatalogSources = 0;
         int failedCatalogSources = 0;
         std::string firstError;
 
-        for (size_t i = 0; i < sources.size(); ++i) {
+        for (size_t i = 0; i < srcList.size(); ++i) {
             if (cancel_.load()) {
                 break;
             }
-            CatalogSource& src = sources[i];
+            CatalogSource& src = srcList[i];
             if (!src.enabled || src.category == "cheats" || src.category == "patches") {
                 continue;
             }
@@ -716,7 +716,7 @@ void CatalogEngine::StartRefresh(const std::vector<CatalogSource>& sources,
             perSource[i] = std::move(pr.entries);
         }
 
-        auto snap = MergeAndIndexCatalog(perSource, sources, interner, consoleFw, favorites, seq_.fetch_add(1) + 1);
+        auto snap = MergeAndIndexCatalog(perSource, srcList, interner, consoleFw, favorites, seq_.fetch_add(1) + 1);
         snap->anyStaleCache = anyStale;
         snap->allFailed = (enabledCatalogSources > 0 && failedCatalogSources == enabledCatalogSources && snap->entries.empty());
         if (anyStale) {
