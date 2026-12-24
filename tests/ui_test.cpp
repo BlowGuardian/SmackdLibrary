@@ -118,9 +118,18 @@ int main() {
     assert(input.DispatchButton(state, smkd::PadButton::Circle, now));
     assert(state.screen == smkd::ScreenId::Settings);
 
-    // Options -> Search & Filters
+    // Options -> Download & Install Queue (index 0), then Search & Filters (index 1)
     assert(input.DispatchButton(state, smkd::PadButton::Triangle, now));
     assert(state.overlay == smkd::OverlayId::Options);
+    assert(input.DispatchButton(state, smkd::PadButton::Cross, now));
+    assert(state.screen == smkd::ScreenId::Queue);
+    smkd::DrawFrame(draw, state, now);
+    assert(input.DispatchButton(state, smkd::PadButton::Circle, now));
+    assert(state.screen == smkd::ScreenId::Settings);
+
+    assert(input.DispatchButton(state, smkd::PadButton::Triangle, now));
+    assert(state.overlay == smkd::OverlayId::Options);
+    assert(input.DispatchButton(state, smkd::PadButton::Down, now));
     assert(input.DispatchButton(state, smkd::PadButton::Cross, now));
     assert(state.screen == smkd::ScreenId::Filters);
     smkd::DrawFrame(draw, state, now);
