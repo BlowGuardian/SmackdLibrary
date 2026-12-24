@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
 env:
   DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
   OO_PS4_TOOLCHAIN: ${{ github.workspace }}/.oo-cache/openorbis

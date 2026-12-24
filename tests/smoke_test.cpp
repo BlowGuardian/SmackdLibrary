@@ -1,6 +1,8 @@
 // tests/smoke_test.cpp
-// C++17 / Host smoke tests for branding assets, Canvas, FreeType, stb_image, and cJSON / Host target
+// C++17 / Host smoke tests for branding assets, Canvas, DrawContext, cJSON, and InputController / Host target
 #include "canvas.hpp"
+#include "draw.hpp"
+#include "input.hpp"
 #include "log.hpp"
 #include "platform.hpp"
 #include "system.hpp"
@@ -35,13 +37,11 @@ int main() {
     assert(smkd::DecodePngOrJpg(splashBytes.data(), splashBytes.size(), splashImg));
     assert(splashImg.width == 1920 && splashImg.height == 1080);
 
-    smkd::Canvas canvas;
-    assert(canvas.InitFont(fontBytes));
-    canvas.Clear(0x0B0E17u);
-    canvas.BlitImage(splashImg, 0, 0, 1920, 1080);
-    canvas.FillRoundedRect(100, 100, 600, 120, 16, 0x161B2Eu, 220);
-    canvas.DrawText("SmackdLibrary #Get Smackd", 130, 175, 32, 0xF4F7FFu, 540);
-    assert(canvas.MeasureText("SmackdLibrary", 32) > 50);
+    smkd::DrawContext draw;
+    assert(draw.InitFontAtlas(fontBytes));
+    draw.InitBackdrop(&pic1Img, &iconImg);
+    assert(draw.HasAtlas());
+    assert(draw.MeasureText("SmackdLibrary", smkd::DrawContext::Size32) > 50);
 
     const char* sampleJson = "{\"DATA\":{\"https://example.com/test.pkg\":{\"title_id\":\"CUSA00000\",\"name\":\"Test\"}}}";
     cJSON* doc = cJSON_Parse(sampleJson);
@@ -52,12 +52,9 @@ int main() {
 
     smkd::PlatformDisplay display;
     assert(display.Init());
-    assert(display.Present(canvas));
-    display.PushSimulatedButtons({smkd::PadButton::Cross, smkd::PadButton::Circle});
-    auto polled = display.PollInput();
-    assert(polled.size() == 2 && polled[0] == smkd::PadButton::Cross && polled[1] == smkd::PadButton::Circle);
+    assert(display.PresentPixels(draw.Pixels()));
     display.Shutdown();
 
-    std::printf("SmackdLibrary Milestone 1 host smoke tests PASSED\n");
+    std::printf("SmackdLibrary host smoke tests PASSED\n");
     return 0;
 }

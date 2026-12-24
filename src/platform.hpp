@@ -1,8 +1,7 @@
 // src/platform.hpp
-// C++17 / Display, controller input, and storage abstraction / PS4 + Host / SmackdLibrary target
+// C++17 / Raw display, controller read, timing, and storage abstraction / PS4 + Host / SmackdLibrary target
 #pragma once
 
-#include "canvas.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,6 +25,13 @@ enum class PadButton : uint32_t {
     Options = 1u << 12
 };
 
+struct RawPadState {
+    bool connected = false;
+    uint32_t buttons = 0;
+    int8_t leftX = 0;  // signed [-128..127], 0 = center
+    int8_t leftY = 0;  // signed [-128..127], 0 = center
+};
+
 class PlatformDisplay {
 public:
     PlatformDisplay() = default;
@@ -36,12 +42,13 @@ public:
 
     bool Init();
     void Shutdown();
-    bool Present(const Canvas& canvas);
-    std::vector<PadButton> PollInput();
-
+    bool PresentPixels(const std::vector<uint32_t>& argbPixels);
+    bool ReadRawPad(RawPadState& out);
+    uint64_t NowMicros() const;
     uint64_t FreeSpaceBytes(const std::string& path);
 
 #ifndef __ORBIS__
+    void SetSimulatedRawPad(const RawPadState& raw);
     void PushSimulatedButtons(const std::vector<PadButton>& buttons);
 #endif
 
@@ -57,11 +64,9 @@ private:
     void* buffers_[2]{nullptr, nullptr};
     int activeBuffer_ = 0;
     int64_t flipArg_ = 0;
-    uint32_t prevButtons_ = 0;
-    uint32_t repeatingDir_ = 0;
-    uint64_t nextRepeatUs_ = 0;
 #else
-    std::vector<PadButton> simulatedQueue_;
+    RawPadState simulatedRaw_{};
+    std::vector<PadButton> simulatedButtonQueue_;
 #endif
 };
 

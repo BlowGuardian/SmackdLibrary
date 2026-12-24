@@ -1,0 +1,36 @@
+// src/ui/screens.hpp
+// C++17 / Screen renderers and per-screen input handlers / PS4 + Host / SmackdLibrary target
+#pragma once
+
+#include "draw.hpp"
+#include "platform.hpp"
+#include "state.hpp"
+#include <cstdint>
+
+namespace smkd {
+
+// Chrome
+void RenderChrome(DrawContext& ctx, const AppState& state);
+
+// Screens
+void RenderHomeScreen(DrawContext& ctx, const AppState& state);
+bool HandleHomeInput(AppState& state, PadButton button, uint64_t nowUs);
+
+void RenderBrowseScreen(DrawContext& ctx, const AppState& state);
+bool HandleBrowseInput(AppState& state, PadButton button, uint64_t nowUs);
+
+void RenderDetailModal(DrawContext& ctx, const AppState& state);
+bool HandleDetailInput(AppState& state, PadButton button, uint64_t nowUs);
+
+void RenderSettingsScreen(DrawContext& ctx, const AppState& state);
+bool HandleSettingsInput(AppState& state, PadButton button, uint64_t nowUs);
+
+void RenderAboutScreen(DrawContext& ctx, const AppState& state);
+bool HandleAboutInput(AppState& state, PadButton button, uint64_t nowUs);
+
+// Overlays & Toasts
+void RenderActiveOverlay(DrawContext& ctx, const AppState& state);
+bool HandleOverlayInput(AppState& state, PadButton button, uint64_t nowUs);
+void RenderToast(DrawContext& ctx, const ToastState& toast);
+
+} // namespace smkd

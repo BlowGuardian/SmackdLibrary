@@ -140,6 +140,14 @@ Inspected GitHub tree (`git/trees/main?recursive=1`) and `patches/xml/Bloodborne
 
 ## 3. Architectural Conclusions
 
-1. **Rendering & Platform**: Use direct `sceVideoOut` (triple-buffered 1920x1080 ARGB) + `libSceFreeType` + `libScePad` + `stb_image` behind a small `Platform` interface, allowing both the real PS4 `eboot.bin`/`.pkg` build and a headless/desktop host test harness for CI verification.
+1. **Rendering & Platform**: Use direct `sceVideoOut` (double/triple-buffered 1920x1080 ARGB) + `libSceFreeType` + `libScePad` + `stb_image` behind a small `Platform` interface, allowing both the real PS4 `eboot.bin`/`.pkg` build and a headless/desktop host test harness for CI verification.
 2. **HTTPS & Transfers**: Build `zlib` + `mbedTLS` (v2.28 LTS) + `libcurl` for OpenOrbis in CI (cached via `actions/cache`), bundle Mozilla CA roots in `assets/misc/cacert.pem` (extracted to `/data/SmackdLibrary/cacert.pem` after sandbox escape), enforce `SO_NOSIGPIPE` + `SIG_IGN`, and wrap musl `malloc`/`fopen` locks.
 3. **Resilience**: Never crash on malformed/empty JSON, HTML error pages, missing fields, or offline starts. Cache all fetched catalogs, cheat indexes, and patch trees to `/data/SmackdLibrary/cache/` and serve stale cache when offline.
+
+---
+
+## 4. OpenOrbis Toolchain & Header Patches (CI-Pinned)
+
+- **`include/osreldate.h` stub**: OpenOrbis targets `x86_64-pc-freebsd12-elf`, causing `libcurl`'s `curl.h` to unconditionally `#include <osreldate.h>`, which the OpenOrbis SDK omits; `tools/ci/setup_toolchain.sh` supplies `#define __FreeBSD_version 1200086`.
+- **`IP_BIND_ADDRESS_NO_PORT` disabled in `curl/lib/cf-socket.c`**: OpenOrbis musl headers expose the Linux socket macro `IP_BIND_ADDRESS_NO_PORT` without `SOL_IP`, failing compilation on FreeBSD/PS4 where that Linux option does not exist.
+- **FreeType `<proto-include.h>`**: OpenOrbis provides `libSceFreeType` prototypes through `<proto-include.h>` rather than standard `<ft2build.h>`, which only declares opaque types on the PS4 target.

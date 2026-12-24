@@ -1,12 +1,12 @@
 // src/platform_ps4.cpp
-// C++17 / PS4 sceVideoOut, scePad, and kernel statfs backend / OpenOrbis / PS4 target
+// C++17 / PS4 sceVideoOut (60fps vsync), scePad, and kernel statfs backend / OpenOrbis / PS4 target
 #ifdef __ORBIS__
 
 #include "platform.hpp"
 #include "log.hpp"
+#include "theme.hpp"
 
 #include <array>
-#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <orbis/Pad.h>
@@ -23,36 +23,6 @@ namespace {
 
 constexpr uint32_t MaskOf(PadButton b) {
     return static_cast<uint32_t>(b);
-}
-
-uint32_t ReadPadMask(const OrbisPadData& pad) {
-    uint32_t mask = 0;
-    if (pad.buttons & ORBIS_PAD_BUTTON_UP) mask |= MaskOf(PadButton::Up);
-    if (pad.buttons & ORBIS_PAD_BUTTON_DOWN) mask |= MaskOf(PadButton::Down);
-    if (pad.buttons & ORBIS_PAD_BUTTON_LEFT) mask |= MaskOf(PadButton::Left);
-    if (pad.buttons & ORBIS_PAD_BUTTON_RIGHT) mask |= MaskOf(PadButton::Right);
-    if (pad.buttons & ORBIS_PAD_BUTTON_CROSS) mask |= MaskOf(PadButton::Cross);
-    if (pad.buttons & ORBIS_PAD_BUTTON_CIRCLE) mask |= MaskOf(PadButton::Circle);
-    if (pad.buttons & ORBIS_PAD_BUTTON_SQUARE) mask |= MaskOf(PadButton::Square);
-    if (pad.buttons & ORBIS_PAD_BUTTON_TRIANGLE) mask |= MaskOf(PadButton::Triangle);
-    if (pad.buttons & ORBIS_PAD_BUTTON_L1) mask |= MaskOf(PadButton::L1);
-    if (pad.buttons & ORBIS_PAD_BUTTON_R1) mask |= MaskOf(PadButton::R1);
-    if (pad.buttons & ORBIS_PAD_BUTTON_L2) mask |= MaskOf(PadButton::L2);
-    if (pad.buttons & ORBIS_PAD_BUTTON_R2) mask |= MaskOf(PadButton::R2);
-    if (pad.buttons & ORBIS_PAD_BUTTON_OPTIONS) mask |= MaskOf(PadButton::Options);
-
-    // Left stick digital fallback (0x80 center, 0..255 range)
-    const int lx = static_cast<int>(pad.leftStick.x) - 128;
-    const int ly = static_cast<int>(pad.leftStick.y) - 128;
-    constexpr int kDeadzone = 48;
-    if (std::abs(lx) > kDeadzone || std::abs(ly) > kDeadzone) {
-        if (std::abs(lx) > std::abs(ly)) {
-            mask |= (lx < 0) ? MaskOf(PadButton::Left) : MaskOf(PadButton::Right);
-        } else {
-            mask |= (ly < 0) ? MaskOf(PadButton::Up) : MaskOf(PadButton::Down);
-        }
-    }
-    return mask;
 }
 
 } // namespace
@@ -97,7 +67,7 @@ bool PlatformDisplay::Init() {
     }
 
     constexpr size_t kAlign = 2u * 1024u * 1024u;
-    constexpr size_t kFrameBytes = static_cast<size_t>(Canvas::Width) * Canvas::Height * 4u;
+    constexpr size_t kFrameBytes = static_cast<size_t>(theme::kScreenW) * theme::kScreenH * 4u;
     directMemSize_ = (kFrameBytes * 2u + kAlign - 1u) & ~(kAlign - 1u);
 
     if (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), directMemSize_, kAlign, 3, &directMemOffset_) < 0 ||
@@ -112,15 +82,15 @@ bool PlatformDisplay::Init() {
     buffers_[1] = static_cast<uint8_t*>(directMem_) + kFrameBytes;
 
     OrbisVideoOutBufferAttribute attr{};
-    sceVideoOutSetBufferAttribute(&attr, 0x80000000, 1, 0, Canvas::Width, Canvas::Height, Canvas::Width);
+    sceVideoOutSetBufferAttribute(&attr, 0x80000000, 1, 0, theme::kScreenW, theme::kScreenH, theme::kScreenW);
     if (sceVideoOutRegisterBuffers(videoHandle_, 0, buffers_, 2, &attr) < 0) {
         LogMessage(LogLevel::Error, "sceVideoOutRegisterBuffers failed");
         Shutdown();
         return false;
     }
-    sceVideoOutSetFlipRate(videoHandle_, 1);
+    sceVideoOutSetFlipRate(videoHandle_, 0); // 60Hz vsync target
     initialized_ = true;
-    LogMessage(LogLevel::Info, "PS4 display + pad initialized (1920x1080)");
+    LogMessage(LogLevel::Info, "PS4 display + pad initialized (1920x1080 @ 60Hz vsync)");
     return true;
 }
 
@@ -145,11 +115,11 @@ void PlatformDisplay::Shutdown() {
     initialized_ = false;
 }
 
-bool PlatformDisplay::Present(const Canvas& canvas) {
-    if (!initialized_ || !buffers_[activeBuffer_]) {
+bool PlatformDisplay::PresentPixels(const std::vector<uint32_t>& argbPixels) {
+    if (!initialized_ || !buffers_[activeBuffer_] || argbPixels.empty()) {
         return false;
     }
-    std::memcpy(buffers_[activeBuffer_], canvas.Pixels().data(), canvas.Pixels().size() * 4u);
+    std::memcpy(buffers_[activeBuffer_], argbPixels.data(), argbPixels.size() * 4u);
     if (sceVideoOutSubmitFlip(videoHandle_, activeBuffer_, ORBIS_VIDEO_OUT_FLIP_VSYNC, flipArg_) < 0) {
         return false;
     }
@@ -165,47 +135,44 @@ bool PlatformDisplay::Present(const Canvas& canvas) {
         if (sceKernelGetProcessTime() > deadline) {
             return false;
         }
-        sceKernelUsleep(1000);
+        sceKernelUsleep(500);
     } while (true);
     activeBuffer_ ^= 1;
     ++flipArg_;
     return true;
 }
 
-std::vector<PadButton> PlatformDisplay::PollInput() {
-    std::vector<PadButton> out;
+bool PlatformDisplay::ReadRawPad(RawPadState& out) {
+    out = RawPadState{};
     if (!initialized_ || padHandle_ < 0) {
-        return out;
+        return false;
     }
-    OrbisPadData data{};
-    if (scePadReadState(padHandle_, &data) < 0 || !data.connected) {
-        prevButtons_ = 0;
-        repeatingDir_ = 0;
-        return out;
+    OrbisPadData pad{};
+    if (scePadReadState(padHandle_, &pad) < 0 || !pad.connected) {
+        return false;
     }
-    const uint32_t held = ReadPadMask(data);
-    uint32_t pressed = held & ~prevButtons_;
+    out.connected = true;
+    if (pad.buttons & ORBIS_PAD_BUTTON_UP) out.buttons |= MaskOf(PadButton::Up);
+    if (pad.buttons & ORBIS_PAD_BUTTON_DOWN) out.buttons |= MaskOf(PadButton::Down);
+    if (pad.buttons & ORBIS_PAD_BUTTON_LEFT) out.buttons |= MaskOf(PadButton::Left);
+    if (pad.buttons & ORBIS_PAD_BUTTON_RIGHT) out.buttons |= MaskOf(PadButton::Right);
+    if (pad.buttons & ORBIS_PAD_BUTTON_CROSS) out.buttons |= MaskOf(PadButton::Cross);
+    if (pad.buttons & ORBIS_PAD_BUTTON_CIRCLE) out.buttons |= MaskOf(PadButton::Circle);
+    if (pad.buttons & ORBIS_PAD_BUTTON_SQUARE) out.buttons |= MaskOf(PadButton::Square);
+    if (pad.buttons & ORBIS_PAD_BUTTON_TRIANGLE) out.buttons |= MaskOf(PadButton::Triangle);
+    if (pad.buttons & ORBIS_PAD_BUTTON_L1) out.buttons |= MaskOf(PadButton::L1);
+    if (pad.buttons & ORBIS_PAD_BUTTON_R1) out.buttons |= MaskOf(PadButton::R1);
+    if (pad.buttons & ORBIS_PAD_BUTTON_L2) out.buttons |= MaskOf(PadButton::L2);
+    if (pad.buttons & ORBIS_PAD_BUTTON_R2) out.buttons |= MaskOf(PadButton::R2);
+    if (pad.buttons & ORBIS_PAD_BUTTON_OPTIONS) out.buttons |= MaskOf(PadButton::Options);
 
-    const uint32_t dirMask = MaskOf(PadButton::Up) | MaskOf(PadButton::Down) | MaskOf(PadButton::Left) | MaskOf(PadButton::Right);
-    const uint32_t heldDirs = held & dirMask;
-    const uint64_t now = sceKernelGetProcessTime();
-    if (heldDirs != repeatingDir_) {
-        repeatingDir_ = heldDirs;
-        nextRepeatUs_ = now + 350000ull;
-    } else if (heldDirs != 0 && now >= nextRepeatUs_) {
-        pressed |= heldDirs;
-        nextRepeatUs_ = now + 90000ull;
-    }
-    prevButtons_ = held;
+    out.leftX = static_cast<int8_t>(static_cast<int>(pad.leftStick.x) - 128);
+    out.leftY = static_cast<int8_t>(static_cast<int>(pad.leftStick.y) - 128);
+    return true;
+}
 
-    for (PadButton b : {PadButton::Circle, PadButton::Options, PadButton::Cross, PadButton::Square,
-                        PadButton::Triangle, PadButton::Up, PadButton::Down, PadButton::Left,
-                        PadButton::Right, PadButton::L1, PadButton::R1, PadButton::L2, PadButton::R2}) {
-        if (pressed & MaskOf(b)) {
-            out.push_back(b);
-        }
-    }
-    return out;
+uint64_t PlatformDisplay::NowMicros() const {
+    return sceKernelGetProcessTime();
 }
 
 uint64_t PlatformDisplay::FreeSpaceBytes(const std::string& path) {
