@@ -39,6 +39,7 @@ std::string ReadPkgContentId(const std::string& path);
 
 // Free space via sceAppInstUtilGetFreeSize (falls back to platform _fstatfs / statvfs).
 uint64_t InstallerGetFreeSize(const std::string& path);
+uint64_t InstallerGetAppSize(const std::string& titleId);
 
 // Primary path: sceBgftServiceIntDebugDownloadRegisterPkg (remote URL or local path).
 // Only returns needsLocalDownload=true on 0x80990033 ("Not supported extension").

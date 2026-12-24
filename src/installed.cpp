@@ -1,6 +1,7 @@
 // src/installed.cpp
 // C++17 / Installed PS4 title enumeration (/user/appmeta + param.json + param.sfo + AppInstUtil) / PS4 + Host / SmackdLibrary target
 #include "installed.hpp"
+#include "installer.hpp"
 #include "mods.hpp"
 #include "system.hpp"
 #include "updates_eval.hpp"
@@ -12,12 +13,6 @@
 #include <dirent.h>
 #include <memory>
 #include <unordered_set>
-
-#ifdef __ORBIS__
-extern "C" {
-int sceAppInstUtilAppGetSize(const char* titleId, uint64_t* size);
-}
-#endif
 
 namespace smkd {
 namespace {
@@ -100,12 +95,7 @@ void ScanOneRoot(const std::string& root,
             }
         }
 
-#ifdef __ORBIS__
-        uint64_t appSz = 0;
-        if (sceAppInstUtilAppGetSize(item.titleId.c_str(), &appSz) >= 0) {
-            item.sizeBytes = appSz;
-        }
-#endif
+        item.sizeBytes = InstallerGetAppSize(item.titleId);
 
         if (catalog) {
             const auto matches = GetLinkedIndicesByCategory(*catalog, item.titleId, "games");

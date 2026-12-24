@@ -91,6 +91,7 @@ FnBgftProgress g_bgftProgress = nullptr;
 FnVoid g_appInit = nullptr;
 FnVoid g_appTerm = nullptr;
 FnAppFreeSize g_appFreeSize = nullptr;
+FnAppFreeSize g_appGetSize = nullptr;
 FnAppLaunch g_appLaunch = nullptr;
 FnAppUninstall g_appUninstall = nullptr;
 FnAppTitleFromPkg g_appTitleFromPkg = nullptr;
@@ -127,6 +128,7 @@ bool InstallerInit() {
         ResolveSym(appMod, "sceAppInstUtilInitialize", g_appInit);
         ResolveSym(appMod, "sceAppInstUtilTerminate", g_appTerm);
         ResolveSym(appMod, "sceAppInstUtilGetFreeSize", g_appFreeSize);
+        ResolveSym(appMod, "sceAppInstUtilAppGetSize", g_appGetSize);
         ResolveSym(appMod, "sceAppInstUtilLaunchApp", g_appLaunch);
         ResolveSym(appMod, "sceAppInstUtilAppUnInstall", g_appUninstall);
         ResolveSym(appMod, "sceAppInstUtilGetTitleIdFromPkg", g_appTitleFromPkg);
@@ -479,6 +481,19 @@ bool InstallerUninstallTitle(const std::string& titleId, std::string& outError) 
     (void)titleId;
     outError.clear();
     return true;
+#endif
+}
+
+uint64_t InstallerGetAppSize(const std::string& titleId) {
+#ifdef __ORBIS__
+    uint64_t bytes = 0;
+    if (g_appGetSize && !titleId.empty() && g_appGetSize(titleId.c_str(), &bytes) == 0) {
+        return bytes;
+    }
+    return 0;
+#else
+    (void)titleId;
+    return 0;
 #endif
 }
 
