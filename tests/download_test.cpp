@@ -200,13 +200,9 @@ void TestQueueOrphanCleanupSpaceAnd0x80990033Fallback() {
     };
     qm.SetHooks(hooks);
 
-    smkd::CatalogEntry ce;
-    smkd::TryPackTitleId("CUSA99999", 9, ce.titleId);
-    ce.name = "GitHub Release Homebrew";
-    ce.url = "https://github.com/user/repo/releases/download/v1/app.pkg";
-    ce.sizeBytes = pkgPayload.size();
-
-    const uint64_t id = qm.Enqueue(ce, "homebrew", smkd::QueueDest::Internal, true, false);
+    const uint64_t id = qm.EnqueueDirect("CUSA99999", "GitHub Release Homebrew",
+                                         "https://github.com/user/repo/releases/download/v1/app.pkg",
+                                         "", "", pkgPayload.size(), "homebrew", smkd::QueueDest::Internal, true, false);
     for (int i = 0; i < 100; ++i) {
         auto snap = qm.Snapshot();
         if (!snap.empty() && snap[0].phase == smkd::QueuePhase::Completed) break;
@@ -219,9 +215,9 @@ void TestQueueOrphanCleanupSpaceAnd0x80990033Fallback() {
     // No-space refusal test
     hooks.freeSpace = [](const std::string&) -> uint64_t { return 1024ull; }; // 1 KB free
     qm.SetHooks(hooks);
-    ce.url = "https://example.com/huge.pkg";
-    ce.sizeBytes = 10ull * 1024 * 1024 * 1024;
-    const uint64_t failId = qm.Enqueue(ce, "games", smkd::QueueDest::Usb0, false, true);
+    const uint64_t failId = qm.EnqueueDirect("CUSA99999", "GitHub Release Homebrew",
+                                             "https://example.com/huge.pkg", "", "",
+                                             10ull * 1024 * 1024 * 1024, "games", smkd::QueueDest::Usb0, false, true);
     for (int i = 0; i < 100; ++i) {
         auto s2 = qm.Snapshot();
         if (s2.size() >= 2 && s2[1].phase == smkd::QueuePhase::Failed) break;

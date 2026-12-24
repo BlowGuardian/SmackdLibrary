@@ -249,11 +249,26 @@ void QueueManager::SaveQueueLocked() const {
     }
 }
 
-uint64_t QueueManager::Enqueue(const CatalogEntry& entry, const std::string& categoryName,
+uint64_t QueueManager::Enqueue(const CatalogSnapshot& snap, const CatalogEntry& entry, const std::string& categoryName,
                                QueueDest dest, bool installAfter, bool forceLocalDownload) {
+    return EnqueueDirect(entry.titleId.CStr(),
+                         snap.EntryName(entry),
+                         snap.EntryUrl(entry),
+                         snap.EntryCoverUrl(entry),
+                         snap.EntrySha256(entry),
+                         entry.sizeBytes,
+                         categoryName,
+                         dest,
+                         installAfter,
+                         forceLocalDownload);
+}
+
+uint64_t QueueManager::EnqueueDirect(const std::string& titleId, const std::string& name, const std::string& url,
+                                     const std::string& coverUrl, const std::string& sha256, uint64_t sizeBytes,
+                                     const std::string& categoryName, QueueDest dest, bool installAfter, bool forceLocalDownload) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& ex : items_) {
-        if (ex.url == entry.url && ex.phase != QueuePhase::Completed &&
+        if (ex.url == url && ex.phase != QueuePhase::Completed &&
             ex.phase != QueuePhase::Cancelled && ex.phase != QueuePhase::Failed) {
             return ex.id;
         }
@@ -261,14 +276,14 @@ uint64_t QueueManager::Enqueue(const CatalogEntry& entry, const std::string& cat
 
     QueueItem qi;
     qi.id = nextId_++;
-    qi.titleId = entry.titleId.CStr();
-    qi.name = entry.name;
-    qi.url = entry.url;
-    qi.coverUrl = entry.coverUrl;
-    qi.sha256 = entry.sha256;
+    qi.titleId = titleId;
+    qi.name = name;
+    qi.url = url;
+    qi.coverUrl = coverUrl;
+    qi.sha256 = sha256;
     qi.category = categoryName;
-    qi.expectedSize = entry.sizeBytes;
-    qi.dlTotal = entry.sizeBytes;
+    qi.expectedSize = sizeBytes;
+    qi.dlTotal = sizeBytes;
     qi.dest = dest;
     const std::string dir = QueueDestDir(dest, internalDlDir_, usbDlDir_);
     qi.localPath = dir + "/" + SanitizePkgFilename(qi.titleId, qi.name);

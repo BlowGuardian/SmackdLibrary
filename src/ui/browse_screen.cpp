@@ -61,8 +61,9 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
     const CatalogEntry& item = state.catalog->entries[state.activeQuery.indices[qIdx]];
 
     std::shared_ptr<const CoverImages> cov;
-    if (state.coverCache && !item.coverUrl.empty()) {
-        cov = state.coverCache->RequestOrGet(item.coverUrl, state.gridFocus, state.gridFocus);
+    const std::string coverUrl = state.catalog->EntryCoverUrl(item);
+    if (state.coverCache && !coverUrl.empty()) {
+        cov = state.coverCache->RequestOrGet(coverUrl, state.gridFocus, state.gridFocus);
     }
     if (cov && !cov->detail.pixels.empty()) {
         ctx.BlitImageBuffer(cov->detail, px + 32, py + 24, 156, 156);
@@ -78,32 +79,38 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
 
     char line[96];
     std::snprintf(line, sizeof(line), "Region: %s  |  FW: %.2f%s",
-                  state.catalog->interner.CStr(item.regionId), item.minFw, item.backport ? " BP" : "");
+                  state.catalog->interner.CStr(item.regionId), item.MinFw(), item.Backport() ? " BP" : "");
     ctx.DrawText(line, px + 208, py + 94, DrawContext::Size18, theme::kTextSecondary, 276);
 
-    std::snprintf(line, sizeof(line), "Ver: %s  |  Size: %s", item.version.c_str(), item.sizeText);
+    std::snprintf(line, sizeof(line), "Ver: %s  |  Size: %s", item.version, item.sizeText);
     ctx.DrawText(line, px + 208, py + 128, DrawContext::Size18, theme::kTextSecondary, 276);
 
-    std::snprintf(line, sizeof(line), "Sources: %zu  |  %s",
-                  item.sourceIds.size(), item.favorite ? "Favorite" : "Square: Fav");
-    ctx.DrawText(line, px + 208, py + 162, DrawContext::Size16, item.favorite ? theme::kAccentSoft : theme::kTextMuted, 276);
+    std::snprintf(line, sizeof(line), "Sources: %u  |  %s",
+                  static_cast<unsigned>(item.sourceCount), item.Favorite() ? "Favorite" : "Square: Fav");
+    ctx.DrawText(line, px + 208, py + 162, DrawContext::Size16, item.Favorite() ? theme::kAccentSoft : theme::kTextMuted, 276);
 
-    ctx.DrawText(item.name.c_str(), px + 32, py + 222, DrawContext::Size26, theme::kTextPrimary, pw - 64);
+    ctx.DrawText(state.catalog->EntryNameCStr(item), px + 32, py + 222, DrawContext::Size26, theme::kTextPrimary, pw - 64);
 
-    std::snprintf(line, sizeof(line), "Title ID: %s%s", item.titleId.CStr(), item.installed ? "  [INSTALLED]" : "");
-    ctx.DrawText(line, px + 32, py + 258, DrawContext::Size18, item.installed ? theme::kStatusOk : theme::kAccentSoft, pw - 64);
+    std::snprintf(line, sizeof(line), "Title ID: %s%s", item.titleId.CStr(), item.Installed() ? "  [INSTALLED]" : "");
+    ctx.DrawText(line, px + 32, py + 258, DrawContext::Size18, item.Installed() ? theme::kStatusOk : theme::kAccentSoft, pw - 64);
 
     if (!state.bgftAvailable) {
         ctx.DrawText(state.bgftBanner.c_str(), px + 32, py + 286, DrawContext::Size16, theme::kStatusError, pw - 64);
-    } else if (!state.detailSidecar.description.empty()) {
+    } else if (state.screen == ScreenId::Detail && !state.detailSidecar.description.empty()) {
         ctx.DrawText(state.detailSidecar.description.c_str(), px + 32, py + 286, DrawContext::Size16, theme::kTextMuted, pw - 64);
     }
 
     int y = py + 306;
     ctx.FillRect(px + 32, y, pw - 64, 1, theme::kBorderSubtle);
     y += 24;
-    std::snprintf(line, sizeof(line), "Linked Updates (%zu)  &  DLC (%zu):",
-                  state.detailGroup.updates.size(), state.detailGroup.dlcs.size());
+    if (state.screen == ScreenId::Detail && !state.detailSidecar.screenshots.empty()) {
+        std::snprintf(line, sizeof(line), "Links: %zu upd, %zu dlc  |  Screenshots: %zu",
+                      state.detailGroup.updates.size(), state.detailGroup.dlcs.size(),
+                      state.detailSidecar.screenshots.size());
+    } else {
+        std::snprintf(line, sizeof(line), "Linked Updates (%zu)  &  DLC (%zu):",
+                      state.detailGroup.updates.size(), state.detailGroup.dlcs.size());
+    }
     ctx.DrawText(line, px + 32, y, DrawContext::Size18, theme::kTextPrimary, pw - 64);
     y += 26;
 
@@ -112,7 +119,7 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
         const auto& ev = state.detailGroup.updates[i];
         const CatalogEntry& u = state.catalog->entries[ev.entryIndex];
         std::snprintf(line, sizeof(line), "UPD v%s [%s] (%s)",
-                      u.version.c_str(), UpdateVerdictLabel(ev.verdict), u.sizeText);
+                      u.version, UpdateVerdictLabel(ev.verdict), u.sizeText);
         uint32_t col = (ev.verdict == UpdateVerdict::Needed || ev.verdict == UpdateVerdict::Backport)
                            ? theme::kAccentSoft
                            : (ev.verdict == UpdateVerdict::Blocked ? theme::kStatusError : theme::kTextMuted);
@@ -122,7 +129,7 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
     for (size_t i = 0; i < state.detailGroup.dlcs.size() && shownLinks < 5; ++i, ++shownLinks) {
         const CatalogEntry& d = state.catalog->entries[state.detailGroup.dlcs[i]];
         const bool inst = (i < state.detailGroup.dlcInstalled.size()) && state.detailGroup.dlcInstalled[i];
-        std::snprintf(line, sizeof(line), "DLC: %s%s", d.name.c_str(), inst ? " [Installed]" : "");
+        std::snprintf(line, sizeof(line), "DLC: %s%s", state.catalog->EntryNameCStr(d), inst ? " [Installed]" : "");
         ctx.DrawText(line, px + 36, y, DrawContext::Size16, inst ? theme::kTextMuted : theme::kTextSecondary, pw - 72);
         y += 22;
     }
@@ -150,6 +157,18 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
 } // namespace
 
 void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
+    if (state.activeTab == TabId::Mods) {
+        RenderModsTab(ctx, state);
+        return;
+    }
+    if (state.activeTab == TabId::Cheats) {
+        RenderCheatsTab(ctx, state);
+        return;
+    }
+    if (state.activeTab == TabId::Installed) {
+        RenderInstalledTab(ctx, state);
+        return;
+    }
     const int gridContainerW = 1288;
     const int gridContainerH = 820;
 
@@ -202,8 +221,9 @@ void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
                                 focused ? theme::kBgSurfaceAlt : theme::kBgCard, 240);
 
             std::shared_ptr<const CoverImages> cov;
-            if (state.coverCache && !item.coverUrl.empty()) {
-                cov = state.coverCache->RequestOrGet(item.coverUrl, qIdx, state.gridFocus);
+            const std::string coverUrl = state.catalog->EntryCoverUrl(item);
+            if (state.coverCache && !coverUrl.empty()) {
+                cov = state.coverCache->RequestOrGet(coverUrl, qIdx, state.gridFocus);
             }
             if (cov && !cov->tile.pixels.empty()) {
                 ctx.BlitImageBuffer(cov->tile, cx + 18, cy + 12, CoverCache::kTileW, CoverCache::kTileH);
@@ -223,7 +243,7 @@ void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
                 ctx.StrokeRoundedRect(cx, cy, theme::kCellW, theme::kCellH, 12, 1, theme::kBorderSubtle);
             }
 
-            ctx.DrawText(item.name.c_str(), cx + 12, cy + 186, DrawContext::Size18,
+            ctx.DrawText(state.catalog->EntryNameCStr(item), cx + 12, cy + 186, DrawContext::Size18,
                          focused ? theme::kTextPrimary : theme::kTextSecondary, theme::kCellW - 24);
             ctx.DrawText(item.titleId.CStr(), cx + 12, cy + 216, DrawContext::Size16, theme::kAccentSoft, 110);
             ctx.DrawText(item.sizeText, cx + 124, cy + 216, DrawContext::Size16, theme::kTextMuted, 68);
@@ -243,6 +263,15 @@ void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
 }
 
 bool HandleBrowseInput(AppState& state, PadButton button, uint64_t nowUs) {
+    if (state.activeTab == TabId::Mods) {
+        return HandleModsInput(state, button, nowUs);
+    }
+    if (state.activeTab == TabId::Cheats) {
+        return HandleCheatsInput(state, button, nowUs);
+    }
+    if (state.activeTab == TabId::Installed) {
+        return HandleInstalledInput(state, button, nowUs);
+    }
     if (state.gridMode == GridStatusMode::Error && button == PadButton::Cross) {
         state.refreshRequested = true;
         state.gridMode = GridStatusMode::Loading;
@@ -275,7 +304,7 @@ bool HandleBrowseInput(AppState& state, PadButton button, uint64_t nowUs) {
         SaveAppConfig(state.dataDir + "/config.json", state.config);
         RefreshActiveQuery(state);
     } else if (button == PadButton::Cross) {
-        RebuildDetailGroup(state);
+        RebuildDetailGroup(state, true);
         state.detailButtonFocus = 0;
         PushScreen(state, ScreenId::Detail);
         return true;
@@ -285,7 +314,7 @@ bool HandleBrowseInput(AppState& state, PadButton button, uint64_t nowUs) {
 
     EnsureGridRowVisible(state);
     if (state.coverCache) state.coverCache->UpdateFocus(state.gridFocus);
-    RebuildDetailGroup(state);
+    RebuildDetailGroup(state, false);
     state.dirty = true;
     return true;
 }
@@ -338,7 +367,7 @@ bool HandleDetailInput(AppState& state, PadButton button, uint64_t nowUs) {
         for (const auto& u : state.detailGroup.updates) {
             if (u.verdict == UpdateVerdict::Needed || u.verdict == UpdateVerdict::Backport) {
                 const CatalogEntry& ue = state.catalog->entries[u.entryIndex];
-                state.queueMgr->Enqueue(ue, "updates", dest, true, false);
+                state.queueMgr->Enqueue(*state.catalog, ue, "updates", dest, true, false);
                 ++queued;
             }
         }
@@ -351,8 +380,8 @@ bool HandleDetailInput(AppState& state, PadButton button, uint64_t nowUs) {
         ShowToast(state, msg, queued ? theme::kStatusOk : theme::kTextSecondary, nowUs);
         if (queued > 0) PushScreen(state, ScreenId::Queue);
     } else if (state.detailButtonFocus == 2) {
-        state.queueMgr->Enqueue(base, state.catalog->interner.Get(base.categoryId), dest, false, true);
-        ShowToast(state, std::string("Download queued: ") + base.name, theme::kStatusOk, nowUs);
+        state.queueMgr->Enqueue(*state.catalog, base, state.catalog->interner.Get(base.categoryId), dest, false, true);
+        ShowToast(state, std::string("Download queued: ") + state.catalog->EntryName(base), theme::kStatusOk, nowUs);
         PushScreen(state, ScreenId::Queue);
     }
     return true;

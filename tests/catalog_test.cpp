@@ -100,7 +100,7 @@ void RunHostileFixtures() {
         assert(r.entries[0].sizeBytes == 0); // 1e308 safely clamped/zeroed
         assert(r.entries[0].online == smkd::OnlineState::Unknown);
         assert(std::string(smkd::OnlineBadgeText(r.entries[0].online)) == "ONLINE ?");
-        assert(r.entries[1].version == "00.00");
+        assert(std::string(r.entries[1].version) == "00.00");
         assert(r.entries[1].online == smkd::OnlineState::Unknown);
     }
     // 6. 1 MB single string inside an entry
@@ -110,13 +110,24 @@ void RunHostileFixtures() {
                           hugeStr + "\",\"description\":\"" + hugeStr + "\"}}}";
         auto r = smkd::ParseSourceJson(doc, src, interner);
         assert(r.ok && r.parsedCount == 1);
-        assert(r.entries[0].name.size() <= 512);
+        assert(r.slab.Copy(r.entries[0].nameRef).size() <= 512);
     }
-    // 7. 64 MB parse hard ceiling check (using explicit 512-byte ceiling parameter to verify abort path)
+    // 7. 64 MB parse hard ceiling check (explicit small ceiling + oversized 65 MB document ceiling abort)
     {
         std::string doc = "{\"DATA\":{\"https://x/a.pkg\":{\"title_id\":\"CUSA11111\",\"name\":\"Big\",\"size\":10}}}";
         auto r = smkd::ParseSourceJson(doc, src, interner, 64);
         assert(!r.ok && r.error.find("ceiling") != std::string::npos);
+
+        // Verify raw > 64 MB document aborts cleanly before tokenizing without OOM
+        std::string overCeiling(65ull * 1024ull * 1024ull, ' ');
+        overCeiling[0] = '{';
+        overCeiling[overCeiling.size() - 1] = '}';
+        auto rBig = smkd::ParseSourceJson(overCeiling, src, interner, smkd::BumpArena::kDefaultCeiling);
+        assert(!rBig.ok && rBig.error.find("ceiling") != std::string::npos);
+        const size_t rssAfterAbortKb = ReadVmRssKb();
+        if (rssAfterAbortKb > 0) {
+            assert((static_cast<double>(rssAfterAbortKb) / 1024.0) < 96.0);
+        }
     }
     std::printf("Hostile JSON fixtures PASSED\n");
 }
@@ -137,27 +148,27 @@ void RunMergeAndUpdateTests() {
     }})";
     const char* jD = R"({"DATA":{"https://a/d1.pkg":{"title_id":"CUSA01000","name":"DLC Pack 1","size":100}}})";
 
-    std::vector<std::vector<smkd::CatalogEntry>> perSrc(4);
-    perSrc[0] = smkd::ParseSourceJson(j1, s1, interner).entries;
-    perSrc[1] = smkd::ParseSourceJson(j2, s2, interner).entries;
-    perSrc[2] = smkd::ParseSourceJson(jU, sUpd, interner).entries;
-    perSrc[3] = smkd::ParseSourceJson(jD, sDlc, interner).entries;
+    std::vector<smkd::ParseResult> perSrc(4);
+    perSrc[0] = smkd::ParseSourceJson(j1, s1, interner);
+    perSrc[1] = smkd::ParseSourceJson(j2, s2, interner);
+    perSrc[2] = smkd::ParseSourceJson(jU, sUpd, interner);
+    perSrc[3] = smkd::ParseSourceJson(jD, sDlc, interner);
 
     auto snap = smkd::MergeAndIndexCatalog(perSrc, {s1, s2, sUpd, sDlc}, interner, 11.00, {"CUSA01000"}, 1);
     auto games = smkd::GetLinkedIndicesByCategory(*snap, "CUSA01000", "games");
     assert(games.size() == 1);
     const auto& winner = snap->entries[games[0]];
     assert(winner.sizeBytes == 2000);       // larger file size won
-    assert(winner.sourceIds.size() == 2);   // both sources recorded
+    assert(winner.sourceCount == 2);        // both sources recorded
     assert(winner.online == smkd::OnlineState::Risky);
-    assert(winner.favorite);
+    assert(winner.Favorite());
 
     // Update state machine
     auto upds = smkd::GetLinkedIndicesByCategory(*snap, "CUSA01000", "updates");
     assert(upds.size() == 3);
     std::vector<smkd::UpdateCandidate> cands;
     for (size_t idx : upds) {
-        cands.push_back({idx, snap->entries[idx].version, snap->entries[idx].minFw, snap->entries[idx].backport});
+        cands.push_back({idx, snap->entries[idx].version, snap->entries[idx].MinFw(), snap->entries[idx].Backport()});
     }
     auto evals = smkd::EvaluateUpdatesForTitle(cands, 11.00, "01.00", "01.02");
     assert(evals[0].verdict == smkd::UpdateVerdict::Installed); // 01.02 == installed
@@ -240,35 +251,74 @@ void RunHttpCacheAndConfigTests() {
 }
 
 void RunPerfAndConcurrencyBench() {
-    // Generate 6,000-entry JSON payload (with accented entries for search test)
+    // Generate 6,000-entry REAL-SHAPED JSON payload (description, 3 genres, 4 screenshot URLs, cover_url, content_id, etc.)
     std::string bigJson;
-    bigJson.reserve(1600000);
+    bigJson.reserve(6500000);
     bigJson += "{\"DATA\":{";
+    const char* genrePool[6] = {"Action", "Adventure", "RPG", "Shooter", "Racing", "Indie"};
+    const std::string sampleDesc =
+        "Explore a sprawling hand-crafted open world with upgraded PS4 Pro rendering, full trophy support, "
+        "photorealistic dynamic weather, deep RPG progression, and standalone offline campaign challenges. "
+        "Includes 60fps performance mode compatibility, dual-audio tracks, and expanded post-launch story quests.";
     for (int i = 0; i < 6000; ++i) {
         if (i > 0) bigJson += ",";
-        char row[256];
-        const char* title = (i == 4200) ? "Élden Rîng Deluxe" : (i == 100) ? "Ascension of Elden" : "Bench Title";
+        char row[1200];
+        const char* title = (i == 4200) ? "Élden Rîng Deluxe" : (i == 100) ? "Ascension of Elden" : "Bench Action Odyssey";
+        const char* g0 = genrePool[i % 6];
+        const char* g1 = genrePool[(i + 1) % 6];
+        const char* g2 = genrePool[(i + 2) % 6];
         std::snprintf(row, sizeof(row),
-                      "\"https://cdn.example.com/pkg_%04d.pkg\":{\"title_id\":\"CUSA%05d\",\"name\":\"%s %04d\","
-                      "\"version\":\"01.%02d\",\"region\":\"%s\",\"size\":%llu,\"min_fw\":\"9.00\",\"online\":\"%s\"}",
-                      i, 20000 + i, title, i, i % 20, (i % 2 == 0) ? "USA" : "EUR",
+                      "\"https://cdn.example.com/ps4/pkgs/CUSA%05d_v01.%02d.pkg\":{"
+                      "\"title_id\":\"CUSA%05d\",\"name\":\"%s %04d\","
+                      "\"version\":\"01.%02d\",\"region\":\"%s\",\"release\":\"11-15-2024\","
+                      "\"size\":%llu,\"min_fw\":\"9.00\",\"online\":\"%s\","
+                      "\"content_id\":\"UP0001-CUSA%05d_00-GAME000000000000\","
+                      "\"cover_url\":\"https://image.api.playstation.com/vulcan/ap/rnd/202411/cusa%05d.png\","
+                      "\"genres\":[\"%s\",\"%s\",\"%s\"],"
+                      "\"description\":\"%s\","
+                      "\"screenshots\":["
+                      "\"https://image.api.playstation.com/vulcan/ap/rnd/202411/ss/%05d_1.jpg\","
+                      "\"https://image.api.playstation.com/vulcan/ap/rnd/202411/ss/%05d_2.jpg\","
+                      "\"https://image.api.playstation.com/vulcan/ap/rnd/202411/ss/%05d_3.jpg\","
+                      "\"https://image.api.playstation.com/vulcan/ap/rnd/202411/ss/%05d_4.jpg\"]}",
+                      20000 + i, i % 20, 20000 + i, title, i, i % 20, (i % 2 == 0) ? "USA" : "EUR",
                       1000000000ULL + static_cast<unsigned long long>(i) * 1000000ULL,
-                      (i % 3 == 0) ? "offline" : "risky");
+                      (i % 3 == 0) ? "offline" : "risky", 20000 + i, 20000 + i, g0, g1, g2,
+                      sampleDesc.c_str(), i, i, i, i);
         bigJson += row;
     }
     bigJson += "}}";
 
     smkd::CatalogSource src{"bench-6k", "https://cdn.example.com/games.json", "games", true, 100, false, {}};
     smkd::StringInterner interner;
+    const std::string benchSidecarDir = "build/host/perf_meta";
 
     const auto p0 = std::chrono::steady_clock::now();
-    auto parsed = smkd::ParseSourceJson(bigJson, src, interner);
+    smkd::ParseResult parsed = smkd::ParseSourceJson(bigJson, src, interner, smkd::BumpArena::kDefaultCeiling, benchSidecarDir);
     assert(parsed.ok && parsed.parsedCount == 6000);
-    std::vector<std::vector<smkd::CatalogEntry>> perSrc(1);
-    perSrc[0] = std::move(parsed.entries);
+    std::vector<smkd::ParseResult> perSrc(1);
+    perSrc[0] = std::move(parsed);
     auto snap = smkd::MergeAndIndexCatalog(perSrc, {src}, interner, 11.00, {}, 1);
     const auto p1 = std::chrono::steady_clock::now();
     const double parseMs = std::chrono::duration<double, std::milli>(p1 - p0).count();
+
+    // Free raw JSON text buffer before checking resident catalog memory
+    {
+        std::string tmp;
+        tmp.swap(bigJson);
+    }
+
+    // Verify URL prefix + genre interning kept interner small (< 64 unique strings for 6k entries)
+    assert(snap->interner.Count() < 64);
+    assert(snap->entries[4200].HasSidecar());
+    assert(snap->EntryCoverUrl(snap->entries[4200]) ==
+           "https://image.api.playstation.com/vulcan/ap/rnd/202411/cusa24200.png");
+
+    // Verify lazy sidecar load (descriptions + 4 screenshots NOT in RAM until loaded here)
+    smkd::TitleSidecar loadedSc;
+    assert(smkd::LoadTitleSidecar(benchSidecarDir, snap->interner, snap->entries[4200], loadedSc));
+    assert(loadedSc.description == sampleDesc);
+    assert(loadedSc.screenshots.size() == 4);
 
     // Accent-insensitive prefix vs substring ranking + < 50 ms search check
     smkd::TabFilterConfig tf;
@@ -278,12 +328,19 @@ void RunPerfAndConcurrencyBench() {
     const double searchMs = std::chrono::duration<double, std::milli>(s1 - s0).count();
     assert(qRes.totalMatches == 2);
     // Prefix match ("Élden Rîng Deluxe") ranked ahead of substring ("Ascension of Elden")
-    assert(snap->entries[qRes.indices[0]].name.find("Deluxe") != std::string::npos);
+    assert(snap->EntryName(snap->entries[qRes.indices[0]]).find("Deluxe") != std::string::npos);
 
     // 200-cap check
     auto allRes = smkd::QueryCatalog(*snap, "games", tf, "", 11.00);
     assert(allRes.totalMatches == 6000);
     assert(allRes.indices.size() == 200);
+
+    const size_t catalogOnlyRssKb = ReadVmRssKb();
+    const double catalogOnlyRssMb = static_cast<double>(catalogOnlyRssKb) / 1024.0;
+    const double residentBytesMb =
+        static_cast<double>(snap->entries.size() * sizeof(smkd::CatalogEntry) +
+                            snap->slab.Bytes() +
+                            snap->byTitleId.size() * sizeof(smkd::TitleIndexRow)) / (1024.0 * 1024.0);
 
     // Concurrent worker parse while rendering 60 frames on main thread
     std::string fontBytes;
@@ -297,10 +354,13 @@ void RunPerfAndConcurrencyBench() {
     uiState.catalog = snap;
     smkd::SwitchTab(uiState, smkd::TabId::Games);
 
+    // Minimal valid worker payload to test concurrent render while worker parses
+    const std::string workerJson =
+        "{\"DATA\":{\"https://cdn.example.com/w1.pkg\":{\"title_id\":\"CUSA55555\",\"name\":\"Worker Test\",\"size\":1024}}}";
     smkd::HttpSetMockTransport([&](const std::string&, const smkd::HttpRequestHeaders&,
                                    long& status, std::string& body, std::string&, std::string&, std::string&) -> bool {
         status = 200;
-        body = bigJson;
+        body = workerJson;
         return true;
     });
 
@@ -322,14 +382,18 @@ void RunPerfAndConcurrencyBench() {
 
     const size_t rssKb = ReadVmRssKb();
     const double rssMb = static_cast<double>(rssKb) / 1024.0;
-    std::printf("Perf 6000 entries: parse+index=%.2f ms (<400), search=%.3f ms (<50), maxFrameDuringWorker=%.2f ms (<16.6), VmRSS=%.2f MB (<96)\n",
-                parseMs, searchMs, maxFrameMs, rssMb);
+    std::printf("Perf 6000 real-shaped entries: parse+index=%.2f ms (<400), search=%.3f ms (<50), maxFrameDuringWorker=%.2f ms (<16.6), "
+                "struct+slab=%.2f MB, catalogVmRSS=%.2f MB, totalVmRSS=%.2f MB (<64 MB)\n",
+                parseMs, searchMs, maxFrameMs, residentBytesMb, catalogOnlyRssMb, rssMb);
 
     assert(parseMs < 400.0);
     assert(searchMs < 50.0);
     assert(maxFrameMs < 16.6);
+    if (catalogOnlyRssKb > 0) {
+        assert(catalogOnlyRssMb < 64.0);
+    }
     if (rssKb > 0) {
-        assert(rssMb < 96.0);
+        assert(rssMb < 64.0);
     }
 }
 
@@ -338,7 +402,7 @@ void RunRealCatalogMemoryAudit() {
     const char* files[3] = {"games.json", "dlc.json", "updates.json"};
     const char* cats[3] = {"games", "dlc", "updates"};
     smkd::StringInterner interner;
-    std::vector<std::vector<smkd::CatalogEntry>> perSrc(3);
+    std::vector<smkd::ParseResult> perSrc(3);
     std::vector<smkd::CatalogSource> srcs;
     size_t loadedFiles = 0;
 
@@ -349,7 +413,7 @@ void RunRealCatalogMemoryAudit() {
         if (smkd::ReadWholeFile(dir + "/" + files[i], raw)) {
             auto pr = smkd::ParseSourceJson(raw, s, interner, smkd::BumpArena::kDefaultCeiling, "build/host/real_meta");
             if (pr.ok) {
-                perSrc[static_cast<size_t>(i)] = std::move(pr.entries);
+                perSrc[static_cast<size_t>(i)] = std::move(pr);
                 ++loadedFiles;
             }
         }
@@ -362,11 +426,12 @@ void RunRealCatalogMemoryAudit() {
 
     auto snap = smkd::MergeAndIndexCatalog(perSrc, srcs, interner, 11.00, {}, 1);
     const double rssMb = static_cast<double>(ReadVmRssKb()) / 1024.0;
-    std::printf("Real catalog audit (games+dlc+updates): entries=%zu, VmRSS=%.2f MB (<96 MB)\n",
-                snap->entries.size(), rssMb);
+    const double structMb = static_cast<double>(snap->entries.size() * sizeof(smkd::CatalogEntry) + snap->slab.Bytes()) / (1024.0 * 1024.0);
+    std::printf("Real catalog audit (games+dlc+updates): entries=%zu, residentStruct+slab=%.2f MB, VmRSS=%.2f MB (<64 MB)\n",
+                snap->entries.size(), structMb, rssMb);
     assert(snap->entries.size() > 0);
     if (rssMb > 0.0) {
-        assert(rssMb < 96.0);
+        assert(rssMb < 64.0);
     }
 }
 

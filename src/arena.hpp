@@ -1,5 +1,5 @@
 // src/arena.hpp
-// C++17 / Single bump-region arena allocator, string interner, and packed Title ID / PS4 + Host / SmackdLibrary target
+// C++17 / Single bump-region arena allocator, string interner, contiguous string slab, and packed Title ID / PS4 + Host / SmackdLibrary target
 #pragma once
 
 #include <cctype>
@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -29,7 +30,6 @@ inline bool TryPackTitleId(const char* raw, size_t len, PackedTitleId& out) {
     if (!raw || len == 0) {
         return false;
     }
-    // Extract first 4 ASCII letters + 5 ASCII digits (handles "CUSA12345", "CUSA-12345", "UP0001-CUSA12345_00-...").
     char cleaned[64];
     size_t n = 0;
     for (size_t i = 0; i < len && n < sizeof(cleaned); ++i) {
@@ -109,7 +109,7 @@ private:
     size_t ceiling_ = kDefaultCeiling;
 };
 
-// Interns repeated strings (region, category, genres, source ids) into uint16_t handles.
+// Interns repeated strings (region, category, genres, source ids, URL host prefixes) into uint16_t handles.
 class StringInterner {
 public:
     StringInterner() {
@@ -117,6 +117,9 @@ public:
     }
 
     uint16_t Intern(const std::string& s) {
+        if (s.empty()) {
+            return 0;
+        }
         auto it = index_.find(s);
         if (it != index_.end()) {
             return it->second;
@@ -153,5 +156,104 @@ private:
     std::vector<std::string> pool_;
     std::unordered_map<std::string, uint16_t> index_;
 };
+
+// Reference into a contiguous NUL-terminated StringSlab (zero per-string heap allocs).
+struct StrRef {
+    uint32_t off = 0;
+    uint16_t len = 0;
+
+    bool Empty() const { return off == 0 || len == 0; }
+};
+
+class StringSlab {
+public:
+    StringSlab() {
+        data_.push_back('\0'); // offset 0 is empty C-string
+    }
+
+    StrRef Add(const char* s, size_t n) {
+        if (!s || n == 0) {
+            return {0, 0};
+        }
+        const size_t clamped = n > 65535 ? 65535 : n;
+        const uint32_t off = static_cast<uint32_t>(data_.size());
+        data_.insert(data_.end(), s, s + clamped);
+        data_.push_back('\0');
+        return {off, static_cast<uint16_t>(clamped)};
+    }
+
+    StrRef Add(const std::string& s) {
+        return Add(s.data(), s.size());
+    }
+
+    StrRef Add(std::string_view sv) {
+        return Add(sv.data(), sv.size());
+    }
+
+    const char* CStr(StrRef r) const {
+        if (r.off == 0 || r.off >= data_.size()) {
+            return "";
+        }
+        return data_.data() + r.off;
+    }
+
+    std::string Copy(StrRef r) const {
+        if (r.off == 0 || r.len == 0 || static_cast<size_t>(r.off) + r.len > data_.size()) {
+            return {};
+        }
+        return std::string(data_.data() + r.off, r.len);
+    }
+
+    std::string_view View(StrRef r) const {
+        if (r.off == 0 || r.len == 0 || static_cast<size_t>(r.off) + r.len > data_.size()) {
+            return {};
+        }
+        return std::string_view(data_.data() + r.off, r.len);
+    }
+
+    size_t Bytes() const { return data_.size(); }
+    void Reserve(size_t bytes) { data_.reserve(bytes); }
+    void ShrinkToFit() { data_.shrink_to_fit(); }
+    void Clear() {
+        data_.clear();
+        data_.push_back('\0');
+    }
+
+private:
+    std::vector<char> data_;
+};
+
+// Splits URL at directory boundary so scheme+host+path-prefix is interned once.
+inline std::string InternUrlPrefix(const std::string& full, StringInterner& interner, uint16_t& outPrefixId) {
+    if (full.empty()) {
+        outPrefixId = 0;
+        return {};
+    }
+    const size_t schemeEnd = full.find("://");
+    if (schemeEnd == std::string::npos) {
+        outPrefixId = 0;
+        return full;
+    }
+    const size_t lastSlash = full.rfind('/');
+    const size_t splitPos = (lastSlash != std::string::npos && lastSlash > schemeEnd + 2)
+                                ? (lastSlash + 1)
+                                : full.size();
+    outPrefixId = interner.Intern(full.substr(0, splitPos));
+    return full.substr(splitPos);
+}
+
+inline std::string ResolveInternedUrl(const StringInterner& interner, const StringSlab& slab,
+                                      uint16_t prefixId, StrRef suffixRef) {
+    const std::string& pfx = interner.Get(prefixId);
+    const std::string_view sfx = slab.View(suffixRef);
+    if (pfx.empty() && sfx.empty()) {
+        return {};
+    }
+    std::string out;
+    out.reserve(pfx.size() + sfx.size());
+    out.append(pfx);
+    out.append(sfx.data(), sfx.size());
+    return out;
+}
 
 } // namespace smkd

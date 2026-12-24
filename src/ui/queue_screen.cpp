@@ -28,12 +28,15 @@ void RenderQueueScreen(DrawContext& ctx, const AppState& state) {
     ctx.FillRoundedRect(48, 168, 1824, 820, 16, theme::kBgSurface, 235);
     ctx.StrokeRoundedRect(48, 168, 1824, 820, 16, 1, theme::kBorderSubtle);
 
-    char hdr[160];
+    char hdr[192];
     char speedBuf[32];
     FormatSpeed(state.queueThroughputBps, speedBuf, sizeof(speedBuf));
-    std::snprintf(hdr, sizeof(hdr), "Download & Install Queue (%zu items)   |   Aggregate: %s",
-                  state.queueSnapshot.size(), speedBuf);
-    ctx.DrawText(hdr, 88, 222, DrawContext::Size32, theme::kTextPrimary, 1200);
+    std::snprintf(hdr, sizeof(hdr),
+                  "Download & Install Queue (%zu)  |  %s  |  DL max %.2fms / BGFT max %.2fms",
+                  state.queueSnapshot.size(), speedBuf,
+                  static_cast<double>(state.dlMaxFrameUs) / 1000.0,
+                  static_cast<double>(state.instMaxFrameUs) / 1000.0);
+    ctx.DrawText(hdr, 88, 222, DrawContext::Size26, theme::kTextPrimary, 1744);
 
     if (!state.bgftAvailable) {
         ctx.FillRoundedRect(88, 244, 1744, 42, 8, theme::kStatusError, 45);

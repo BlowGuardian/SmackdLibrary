@@ -145,6 +145,7 @@ bool HandleSourcesInput(AppState& state, PadButton button, uint64_t nowUs) {
     if (state.sourcesActionFocus == 8) { // Restore Defaults
         RestoreDefaultSources(srcPath, state.sources);
         RecomputeSourcePriorities(state.sources, srcPath, state);
+        SyncSettingsFromConfig(state);
         state.sourcesFocus = 0;
         state.refreshRequested = true;
         ShowToast(state, "Default sources restored & refreshing", theme::kStatusOk, nowUs);
@@ -164,6 +165,7 @@ bool HandleSourcesInput(AppState& state, PadButton button, uint64_t nowUs) {
         case 0: // Toggle
             cur.enabled = !cur.enabled;
             RecomputeSourcePriorities(state.sources, srcPath, state);
+            SyncSettingsFromConfig(state);
             state.refreshRequested = true;
             ShowToast(state, cur.id + (cur.enabled ? " enabled" : " disabled"), theme::kAccent, nowUs);
             break;
@@ -202,6 +204,7 @@ bool HandleSourcesInput(AppState& state, PadButton button, uint64_t nowUs) {
                 --state.sourcesFocus;
             }
             RecomputeSourcePriorities(state.sources, srcPath, state);
+            SyncSettingsFromConfig(state);
             state.refreshRequested = true;
             ShowToast(state, "Source deleted", theme::kStatusWarn, nowUs);
             break;

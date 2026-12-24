@@ -17,6 +17,15 @@ bool HandleHomeInput(AppState& state, PadButton button, uint64_t nowUs);
 void RenderBrowseScreen(DrawContext& ctx, const AppState& state);
 bool HandleBrowseInput(AppState& state, PadButton button, uint64_t nowUs);
 
+void RenderModsTab(DrawContext& ctx, const AppState& state);
+bool HandleModsInput(AppState& state, PadButton button, uint64_t nowUs);
+
+void RenderCheatsTab(DrawContext& ctx, const AppState& state);
+bool HandleCheatsInput(AppState& state, PadButton button, uint64_t nowUs);
+
+void RenderInstalledTab(DrawContext& ctx, const AppState& state);
+bool HandleInstalledInput(AppState& state, PadButton button, uint64_t nowUs);
+
 void RenderDetailModal(DrawContext& ctx, const AppState& state);
 bool HandleDetailInput(AppState& state, PadButton button, uint64_t nowUs);
 

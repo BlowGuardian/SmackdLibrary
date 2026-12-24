@@ -49,12 +49,12 @@ void EnqueueBundleChoice(AppState& state, int choice, uint64_t nowUs) {
                                : QueueDest::Internal;
 
     size_t count = 1;
-    state.queueMgr->Enqueue(base, state.catalog->interner.Get(base.categoryId), dest, true, false);
+    state.queueMgr->Enqueue(*state.catalog, base, state.catalog->interner.Get(base.categoryId), dest, true, false);
 
     if (choice >= 1) {
         for (const auto& u : state.detailGroup.updates) {
             if (u.verdict == UpdateVerdict::Needed || u.verdict == UpdateVerdict::Backport) {
-                state.queueMgr->Enqueue(state.catalog->entries[u.entryIndex], "updates", dest, true, false);
+                state.queueMgr->Enqueue(*state.catalog, state.catalog->entries[u.entryIndex], "updates", dest, true, false);
                 ++count;
                 break;
             }
@@ -64,7 +64,7 @@ void EnqueueBundleChoice(AppState& state, int choice, uint64_t nowUs) {
         for (size_t i = 0; i < state.detailGroup.dlcs.size(); ++i) {
             const bool installed = (i < state.detailGroup.dlcInstalled.size()) && state.detailGroup.dlcInstalled[i];
             if (!installed) {
-                state.queueMgr->Enqueue(state.catalog->entries[state.detailGroup.dlcs[i]], "dlc", dest, true, false);
+                state.queueMgr->Enqueue(*state.catalog, state.catalog->entries[state.detailGroup.dlcs[i]], "dlc", dest, true, false);
                 ++count;
             }
         }

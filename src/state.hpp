@@ -3,8 +3,11 @@
 #pragma once
 
 #include "catalog.hpp"
+#include "cheats.hpp"
 #include "config.hpp"
 #include "covers.hpp"
+#include "installed.hpp"
+#include "mods.hpp"
 #include "queue.hpp"
 #include "sources.hpp"
 #include "updates_eval.hpp"
@@ -136,6 +139,16 @@ struct AppState {
     int filtersFocus = 0;
     int queueFocus = 0;
     int queueActionFocus = 0;
+    int modsFocus = 0;
+    int modsScroll = 0;
+    int modsActionFocus = 0;
+    int cheatsFocus = 0;
+    int cheatsScroll = 0;
+    int cheatsActionFocus = 0;
+    bool cheatsInstalledOnly = false;
+    int installedFocus = 0;
+    int installedScroll = 0;
+    int installedActionFocus = 0;
     int bundleChoiceFocus = 0;
     int optionsFocus = 0;
 
@@ -179,10 +192,23 @@ struct AppState {
     bool bgftAvailable = true;
     std::string bgftBanner;
 
+    // Mods, Cheats & Installed tab state (Milestone 5)
+    std::string goldhenDir = "/data/GoldHEN";
+    ModsManager* modsMgr = nullptr;
+    std::vector<ModPatchEntry> modsSnapshot;
+    ModPatchEntry activeModDetail;
+    CheatsManager* cheatsMgr = nullptr;
+    std::vector<CheatEntry> cheatsSnapshot;
+    std::vector<std::string> activeCheatModNames;
+    std::string activeCheatFile;
+    std::vector<InstalledTitle> installedTitles;
+
     // Animation & performance telemetry
     float focusAnimPhase = 0.0f;
     uint64_t lastFrameUs = 0;
     uint64_t maxFrameUs = 0;
+    uint64_t dlMaxFrameUs = 0;
+    uint64_t instMaxFrameUs = 0;
     uint64_t frameCounter = 0;
     bool dirty = true;
 
@@ -198,7 +224,7 @@ const char* ScreenName(ScreenId screen);
 void InitAppState(AppState& state, const std::string& fw, double consoleFw, uint64_t freeBytes,
                   const std::string& dataDir = "/data/SmackdLibrary");
 void RefreshActiveQuery(AppState& state);
-void RebuildDetailGroup(AppState& state);
+void RebuildDetailGroup(AppState& state, bool loadSidecar = false);
 void SyncSettingsFromConfig(AppState& state);
 void SyncConfigFromSettings(AppState& state);
 

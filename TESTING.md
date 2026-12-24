@@ -31,5 +31,13 @@
 - [ ] **Deliberate No-Space Refusal**: Queue a large title when free space is below required size; confirm pre-flight `sceAppInstUtilGetFreeSize` check refuses before starting transfer with `[DISK]` error.
 - [ ] **SHA-256 Hash-Mismatch Rejection**: Point a test catalog entry at a `.pkg` with a mismatched `sha256` field; verify downloader rejects and deletes the file with `[HASH]` error.
 - [ ] **No GoldHEN / BGFT Banner**: Test on un-jailbroken / non-BGFT environment (if applicable); verify Install actions are disabled cleanly with explanatory banner.
+- [ ] **Hardware Frame Time During Download & BGFT Install**: Observe the top-right header & Queue header (`DL max X.XXms / BGFT max Y.YYms`) while actively downloading and installing via BGFT, and verify `dlMaxFrameUs` / `instMaxFrameUs` recorded in `/data/SmackdLibrary/smackd.log` stay <= 16.67 ms (60fps target).
+
+## Milestone 5 — Mods, Cheats, Installed Tab & Release
+- [ ] **Settings Opt-In Alternate Sources**: Toggle `Alt Source: Pegasus Catalog`, `Alt Source: HuggingFace DB`, and `Alt Source: Local/e1z0 Server` in `Settings`, confirm coverage warnings are visible, and verify `sources.json` persists enabled state.
+- [ ] **Mods Tab (`illusionyy/PS-Game-Patch`)**: Open `Mods`, inspect a title XML (`60 FPS` / resolution / `AppVer`), press `Install XML`, and verify `<TITLEID>.xml` is written to `/data/GoldHEN/patches/json/` and `/data/GoldHEN/patches/xml/`. Press `Delete XML` to confirm removal, and check GoldHEN Patches Plugin on-screen note.
+- [ ] **Cheats Tab (`GoldHEN_Cheat_Repository`)**: Open `Cheats`, toggle `Filter: INSTALLED`, `View Cheats` to inspect cheat names, `Install Cheat` to write JSON/SHN/MC4 under `/data/GoldHEN/cheats/{json,shn,mc4}/`, and launch the game using GoldHEN's in-game Cheat Menu (`SHARE`).
+- [ ] **Installed Tab**: Open `Installed`, verify installed games from `/user/appmeta/<TID>` + `param.sfo` appear with size/version and `[UPDATE AVAIL]` / `[MODDED]` / `[CHEATS]` tags, test `Launch`, `Find Updates`, `Find Mods`, `Find Cheats`, and `Uninstall`.
+
 
 

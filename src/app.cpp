@@ -3,12 +3,15 @@
 #include "app.hpp"
 #include "canvas.hpp"
 #include "catalog.hpp"
+#include "cheats.hpp"
 #include "covers.hpp"
 #include "draw.hpp"
 #include "ime.hpp"
 #include "input.hpp"
+#include "installed.hpp"
 #include "installer.hpp"
 #include "log.hpp"
+#include "mods.hpp"
 #include "platform.hpp"
 #include "queue.hpp"
 #include "state.hpp"
@@ -116,6 +119,22 @@ int RunApplication(const SystemAssets& assets) {
     CatalogEngine catalogEngine;
     catalogEngine.StartRefresh(state.sources, state.cacheDir, state.caFile, state.consoleFw, state.config.favorites);
 
+    ModsManager modsMgr;
+    state.modsMgr = &modsMgr;
+    CheatsManager cheatsMgr;
+    state.cheatsMgr = &cheatsMgr;
+
+    std::string patchUrl, cheatUrl;
+    for (const auto& s : state.sources) {
+        if (s.category == "patches" && s.enabled && patchUrl.empty()) patchUrl = s.url;
+        if (s.category == "cheats" && s.enabled && cheatUrl.empty()) cheatUrl = s.url;
+    }
+    modsMgr.StartRefresh(patchUrl, state.cacheDir, state.caFile, state.goldhenDir);
+    cheatsMgr.StartRefresh(cheatUrl, state.cacheDir, state.caFile, state.goldhenDir);
+
+    state.installedTitles = ScanInstalledTitles(nullptr, "/user/appmeta", "/system_data/priv/appmeta", state.goldhenDir);
+    state.status.installedCount = static_cast<int>(state.installedTitles.size());
+
     InputController input;
 
 #ifdef __ORBIS__
@@ -132,11 +151,22 @@ int RunApplication(const SystemAssets& assets) {
             state.catalog = latestSnap;
             state.catalogVersionSeen = latestSnap->versionSeq;
             state.sources = latestSnap->sources;
+            state.installedTitles = ScanInstalledTitles(state.catalog.get(), "/user/appmeta", "/system_data/priv/appmeta", state.goldhenDir);
+            state.status.installedCount = static_cast<int>(state.installedTitles.size());
             RefreshActiveQuery(state);
-            RebuildDetailGroup(state);
+            RebuildDetailGroup(state, false);
             if (latestSnap->anyStaleCache) {
                 ShowToast(state, "OFFLINE CACHE: serving cached catalogs", theme::kStatusWarn, frameStartUs);
             }
+        }
+
+        if (state.modsSnapshot.empty() && !modsMgr.IsLoading()) {
+            auto ms = modsMgr.Snapshot(state.searchQuery);
+            if (!ms.empty()) state.modsSnapshot = std::move(ms);
+        }
+        if (state.cheatsSnapshot.empty() && !cheatsMgr.IsLoading()) {
+            auto cs = cheatsMgr.Snapshot(state.searchQuery, state.cheatsInstalledOnly);
+            if (!cs.empty()) state.cheatsSnapshot = std::move(cs);
         }
 
         if (state.refreshRequested && !catalogEngine.IsLoading()) {
@@ -147,7 +177,7 @@ int RunApplication(const SystemAssets& assets) {
         if (state.searchDirty && frameStartUs >= state.searchDebounceAtUs) {
             state.searchDirty = false;
             RefreshActiveQuery(state);
-            RebuildDetailGroup(state);
+            RebuildDetailGroup(state, false);
         }
 
         if (frameStartUs - lastQueuePollUs >= 150000ull) {
@@ -187,6 +217,13 @@ int RunApplication(const SystemAssets& assets) {
         if (frameElapsedUs > state.maxFrameUs) {
             state.maxFrameUs = frameElapsedUs;
         }
+        for (const auto& qi : state.queueSnapshot) {
+            if (qi.phase == QueuePhase::Downloading && frameElapsedUs > state.dlMaxFrameUs) {
+                state.dlMaxFrameUs = frameElapsedUs;
+            } else if (qi.phase == QueuePhase::Installing && frameElapsedUs > state.instMaxFrameUs) {
+                state.instMaxFrameUs = frameElapsedUs;
+            }
+        }
         ++state.frameCounter;
 
 #ifndef __ORBIS__
@@ -197,10 +234,13 @@ int RunApplication(const SystemAssets& assets) {
     queueMgr.Shutdown();
     coverCache.Shutdown();
     InstallerShutdown();
-    LogMessage(LogLevel::Info, "Exiting cleanly (frames=%llu, lastFrameUs=%llu, maxFrameUs=%llu)",
+    LogMessage(LogLevel::Info,
+               "Exiting cleanly (frames=%llu, lastFrameUs=%llu, maxFrameUs=%llu, dlMaxFrameUs=%llu, instMaxFrameUs=%llu)",
                static_cast<unsigned long long>(state.frameCounter),
                static_cast<unsigned long long>(state.lastFrameUs),
-               static_cast<unsigned long long>(state.maxFrameUs));
+               static_cast<unsigned long long>(state.maxFrameUs),
+               static_cast<unsigned long long>(state.dlMaxFrameUs),
+               static_cast<unsigned long long>(state.instMaxFrameUs));
     display.Shutdown();
     return 0;
 }

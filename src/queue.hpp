@@ -96,8 +96,11 @@ public:
     void SetHooks(QueueHooks hooks);
     void SetMaxConnections(int maxConns);
 
-    uint64_t Enqueue(const CatalogEntry& entry, const std::string& categoryName,
+    uint64_t Enqueue(const CatalogSnapshot& snap, const CatalogEntry& entry, const std::string& categoryName,
                      QueueDest dest, bool installAfter, bool forceLocalDownload);
+    uint64_t EnqueueDirect(const std::string& titleId, const std::string& name, const std::string& url,
+                           const std::string& coverUrl, const std::string& sha256, uint64_t sizeBytes,
+                           const std::string& categoryName, QueueDest dest, bool installAfter, bool forceLocalDownload);
     bool PauseItem(uint64_t id);
     bool ResumeItem(uint64_t id);
     bool CancelItem(uint64_t id);

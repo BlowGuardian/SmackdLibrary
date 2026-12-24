@@ -19,12 +19,39 @@ constexpr const char* kTabCategories[static_cast<int>(TabId::Count)] = {
     "themes", "demos", "homebrew", "mods", "cheats", "installed", "settings"
 };
 
-void InitSettingsRows(std::vector<SettingRow>& rows, const AppConfig& cfg) {
+bool IsSourceEnabled(const std::vector<CatalogSource>& sources, const char* id) {
+    for (const auto& s : sources) {
+        if (s.id == id) return s.enabled;
+    }
+    return false;
+}
+
+bool SetSourceEnabled(std::vector<CatalogSource>& sources, const char* id, bool enabled) {
+    for (auto& s : sources) {
+        if (s.id == id) {
+            if (s.enabled == enabled) return false;
+            s.enabled = enabled;
+            return true;
+        }
+    }
+    return false;
+}
+
+void InitSettingsRows(std::vector<SettingRow>& rows, const AppConfig& cfg, const std::vector<CatalogSource>& sources) {
     rows.clear();
 
     rows.push_back({SettingGroup::Sources, SettingRowKind::SectionHeader, "Sources", "Catalog, cheat, and patch endpoints", false, 0, {}, ""});
     rows.push_back({SettingGroup::Sources, SettingRowKind::Action, "Manage Catalog Sources", "Add, edit, toggle, reorder, retry & clear cache", false, 0, {}, ""});
     rows.push_back({SettingGroup::Sources, SettingRowKind::Action, "Refresh All Catalogs", "Fetch latest JSONs and update cache", false, 0, {}, ""});
+    rows.push_back({SettingGroup::Sources, SettingRowKind::Toggle, "Alt Source: Pegasus Catalog",
+                    "WARNING: Opt-in coverage (866+ pkgs); slow hoster/archive links, extra RAM",
+                    IsSourceEnabled(sources, "alt-pegasus"), 0, {}, ""});
+    rows.push_back({SettingGroup::Sources, SettingRowKind::Toggle, "Alt Source: HuggingFace DB",
+                    "WARNING: Opt-in coverage (6k+ pkgs); third-party filehosts, links can rot",
+                    IsSourceEnabled(sources, "alt-hf-db"), 0, {}, ""});
+    rows.push_back({SettingGroup::Sources, SettingRowKind::Toggle, "Alt Source: Local/e1z0 Server",
+                    "WARNING: Opt-in LAN server endpoint (192.168.1.10:3000); edit in Sources",
+                    IsSourceEnabled(sources, "alt-custom"), 0, {}, ""});
     rows.push_back({SettingGroup::Sources, SettingRowKind::Toggle, "PS Store Metadata API", "Optional descriptions & screenshots", cfg.psStoreMetadata, 0, {}, ""});
 
     rows.push_back({SettingGroup::Downloads, SettingRowKind::SectionHeader, "Downloads", "Parallel transfer & destination paths", false, 0, {}, ""});
@@ -109,18 +136,22 @@ void InitAppState(AppState& state, const std::string& fw, double consoleFw, uint
         if (s.enabled) ++enabledCount;
     }
     state.status.sourceCount = enabledCount;
-    InitSettingsRows(state.settingsRows, state.config);
+    InitSettingsRows(state.settingsRows, state.config, state.sources);
     state.dirty = true;
 }
 
 void SyncSettingsFromConfig(AppState& state) {
-    InitSettingsRows(state.settingsRows, state.config);
+    InitSettingsRows(state.settingsRows, state.config, state.sources);
 }
 
 void SyncConfigFromSettings(AppState& state) {
+    bool sourcesChanged = false;
     for (const auto& row : state.settingsRows) {
         const std::string lbl(row.label);
         if (lbl == "PS Store Metadata API") state.config.psStoreMetadata = row.boolVal;
+        else if (lbl == "Alt Source: Pegasus Catalog") sourcesChanged |= SetSourceEnabled(state.sources, "alt-pegasus", row.boolVal);
+        else if (lbl == "Alt Source: HuggingFace DB") sourcesChanged |= SetSourceEnabled(state.sources, "alt-hf-db", row.boolVal);
+        else if (lbl == "Alt Source: Local/e1z0 Server") sourcesChanged |= SetSourceEnabled(state.sources, "alt-custom", row.boolVal);
         else if (lbl == "Download Destination" && !row.cycleOptions.empty()) {
             state.config.downloadPath = row.cycleOptions[static_cast<size_t>(std::clamp(row.cycleIdx, 0, 1))];
         } else if (lbl == "Max Parallel Connections") {
@@ -134,10 +165,41 @@ void SyncConfigFromSettings(AppState& state) {
             state.config.showWatermark = row.boolVal;
         }
     }
+    if (sourcesChanged) {
+        int enabledCount = 0;
+        for (const auto& s : state.sources) {
+            if (s.enabled) ++enabledCount;
+        }
+        state.status.sourceCount = enabledCount;
+        SaveSources(state.dataDir + "/sources.json", state.sources);
+        state.refreshRequested = true;
+    }
     SaveAppConfig(state.dataDir + "/config.json", state.config);
 }
 
 void RefreshActiveQuery(AppState& state) {
+    if (state.activeTab == TabId::Mods && state.modsMgr) {
+        state.modsSnapshot = state.modsMgr->Snapshot(state.searchQuery);
+        state.modsFocus = 0;
+        state.modsScroll = 0;
+        state.dirty = true;
+        return;
+    }
+    if (state.activeTab == TabId::Cheats && state.cheatsMgr) {
+        state.cheatsSnapshot = state.cheatsMgr->Snapshot(state.searchQuery, state.cheatsInstalledOnly);
+        state.cheatsFocus = 0;
+        state.cheatsScroll = 0;
+        state.dirty = true;
+        return;
+    }
+    if (state.activeTab == TabId::Installed) {
+        state.installedTitles = ScanInstalledTitles(state.catalog.get(), "/user/appmeta", "/system_data/priv/appmeta", state.goldhenDir);
+        state.status.installedCount = static_cast<int>(state.installedTitles.size());
+        state.installedFocus = 0;
+        state.installedScroll = 0;
+        state.dirty = true;
+        return;
+    }
     if (!state.catalog) {
         state.activeQuery = QueryResult{};
         state.gridMode = GridStatusMode::Loading;
@@ -172,8 +234,9 @@ void RefreshActiveQuery(AppState& state) {
     state.dirty = true;
 }
 
-void RebuildDetailGroup(AppState& state) {
+void RebuildDetailGroup(AppState& state, bool loadSidecar) {
     state.detailGroup = DetailGroupData{};
+    state.detailSidecar = TitleSidecar{};
     if (!state.catalog || state.activeQuery.indices.empty()) {
         return;
     }
@@ -188,7 +251,7 @@ void RebuildDetailGroup(AppState& state) {
     cands.reserve(updIndices.size());
     for (size_t idx : updIndices) {
         const CatalogEntry& u = state.catalog->entries[idx];
-        cands.push_back({idx, u.version, u.minFw, u.backport});
+        cands.push_back({idx, u.version, u.MinFw(), u.Backport()});
     }
     state.detailGroup.updates = EvaluateUpdatesForTitle(cands, state.consoleFw, base.version, state.detailGroup.installedVersion);
 
@@ -196,13 +259,13 @@ void RebuildDetailGroup(AppState& state) {
     state.detailGroup.dlcInstalled.reserve(state.detailGroup.dlcs.size());
     for (size_t idx : state.detailGroup.dlcs) {
         const CatalogEntry& d = state.catalog->entries[idx];
-        std::string label = d.contentId.size() >= 20 ? d.contentId.substr(20) : "";
+        const std::string cid = state.catalog->EntryContentId(d);
+        std::string label = cid.size() >= 20 ? cid.substr(20) : "";
         state.detailGroup.dlcInstalled.push_back(IsDlcInstalledOnDisk(state.detailGroup.titleId, label));
     }
 
-    state.detailSidecar = TitleSidecar{};
-    if (base.hasSidecar) {
-        LoadTitleSidecar(state.cacheDir + "/meta", state.detailGroup.titleId, state.detailSidecar);
+    if (loadSidecar && base.HasSidecar()) {
+        LoadTitleSidecar(state.cacheDir + "/meta", state.catalog->interner, base, state.detailSidecar);
     }
 }
 

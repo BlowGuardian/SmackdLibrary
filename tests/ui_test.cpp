@@ -44,28 +44,30 @@ int main() {
 
     // Populate a 5,000-entry catalog snapshot to exercise virtualized browse + filters + detail grouping
     smkd::StringInterner interner;
-    std::vector<std::vector<smkd::CatalogEntry>> perSrc(1);
-    perSrc[0].resize(5000);
+    std::vector<smkd::ParseResult> perSrc(1);
+    perSrc[0].entries.resize(5000);
     const uint16_t catGames = interner.Intern("games");
     const uint16_t regUsa = interner.Intern("USA");
     const uint16_t srcId = interner.Intern("dinos-games");
+    const uint16_t urlPfx = interner.Intern("https://example.com/");
     for (size_t i = 0; i < 5000; ++i) {
-        auto& e = perSrc[0][i];
+        auto& e = perSrc[0].entries[i];
         char buf[64];
         std::snprintf(buf, sizeof(buf), "Test Title #%04zu", i + 1);
-        e.name = buf;
-        e.foldedName = smkd::FoldAccentLower(e.name);
+        e.nameRef = perSrc[0].slab.Add(buf);
+        e.foldedNameRef = perSrc[0].slab.Add(smkd::FoldAccentLower(buf));
         std::snprintf(buf, sizeof(buf), "CUSA%05zu", 10000 + i);
         smkd::TryPackTitleId(buf, 9, e.titleId);
-        e.url = std::string("https://example.com/") + buf + ".pkg";
+        e.urlPrefixId = urlPfx;
+        e.urlSuffix = perSrc[0].slab.Add(std::string(buf) + ".pkg");
         e.categoryId = catGames;
         e.regionId = regUsa;
-        e.sourceIds.push_back(srcId);
-        e.version = "01.00";
+        e.AddSourceId(srcId);
+        e.SetVersion("01.00");
         e.versionKey = 100;
         e.sizeBytes = 2ull * 1024 * 1024 * 1024;
         std::snprintf(e.sizeText, sizeof(e.sizeText), "2.0 GB");
-        e.minFw = 9.00;
+        e.SetMinFw(9.00);
     }
     state.catalog = smkd::MergeAndIndexCatalog(perSrc, state.sources, interner, 11.00, {}, 1);
     smkd::RefreshActiveQuery(state);

@@ -1,5 +1,5 @@
 // src/catalog.cpp
-// C++17 / Lean jsmn arena catalog parser, lazy sidecars, merge/dedupe, search, and worker / PS4 + Host / SmackdLibrary target
+// C++17 / Lean jsmn arena catalog parser, packed disk sidecars, slab-backed entries, merge/dedupe, search / PS4 + Host / SmackdLibrary target
 #include "catalog.hpp"
 #include "http.hpp"
 #include "log.hpp"
@@ -19,6 +19,8 @@
 
 namespace smkd {
 namespace {
+
+constexpr uint32_t kSidecarMagic = 0x534B5343u; // "SKSC"
 
 void FormatSizeTextBuf(uint64_t bytes, char* buf, size_t cap) {
     if (bytes == 0) {
@@ -158,26 +160,73 @@ OnlineState ParseOnlineToken(const char* js, const jsmntok_t& tok) {
     return OnlineState::Unknown;
 }
 
-void SaveTitleSidecar(const std::string& sidecarDir, const std::string& titleId, const TitleSidecar& sc) {
-    if (sidecarDir.empty() || (sc.description.empty() && sc.screenshots.empty())) {
-        return;
-    }
-    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_CreateObject(), cJSON_Delete);
-    if (!root) return;
-    if (!sc.description.empty()) {
-        cJSON_AddStringToObject(root.get(), "description", sc.description.c_str());
-    }
-    if (!sc.screenshots.empty()) {
-        cJSON* arr = cJSON_AddArrayToObject(root.get(), "screenshots");
-        for (size_t i = 0; i < sc.screenshots.size() && i < 4; ++i) {
-            cJSON_AddItemToArray(arr, cJSON_CreateString(sc.screenshots[i].c_str()));
+// Extract Region/Min FW/Size hints from Pegasus-style description when explicit fields are missing.
+void ExtractDescriptionHints(const std::string& desc,
+                             std::string& rawRegion,
+                             uint64_t& sizeBytes,
+                             double& minFw) {
+    if (rawRegion == "UNK") {
+        const size_t pos = desc.find("Region:");
+        if (pos != std::string::npos) {
+            size_t s = pos + 7;
+            while (s < desc.size() && desc[s] == ' ') ++s;
+            std::string reg;
+            while (s < desc.size() && std::isalpha(static_cast<unsigned char>(desc[s])) && reg.size() < 6) {
+                reg.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(desc[s]))));
+                ++s;
+            }
+            if (!reg.empty()) rawRegion = reg;
         }
     }
-    char* txt = cJSON_PrintUnformatted(root.get());
-    if (txt) {
-        WriteWholeFile(sidecarDir + "/" + titleId + ".json", txt);
-        cJSON_free(txt);
+    if (minFw <= 0.0) {
+        const size_t pos = desc.find("Min FW:");
+        if (pos != std::string::npos) {
+            minFw = ParseFwValue(desc.substr(pos + 7, 12));
+        }
     }
+    if (sizeBytes == 0) {
+        const size_t pos = desc.find("Size:");
+        if (pos != std::string::npos) {
+            char* end = nullptr;
+            const double val = std::strtod(desc.c_str() + pos + 5, &end);
+            if (end && std::isfinite(val) && val > 0.0) {
+                while (*end == ' ') ++end;
+                if (*end == 'G' || *end == 'g') {
+                    sizeBytes = static_cast<uint64_t>(val * 1024.0 * 1024.0 * 1024.0);
+                } else if (*end == 'M' || *end == 'm') {
+                    sizeBytes = static_cast<uint64_t>(val * 1024.0 * 1024.0);
+                }
+            }
+        }
+    }
+}
+
+uint32_t AppendPackedSidecar(FILE* fp, uint32_t& fileCursor, const TitleSidecar& sc) {
+    if (!fp || (sc.description.empty() && sc.screenshots.empty())) {
+        return 0;
+    }
+    const uint32_t recordOffset = fileCursor;
+    const uint16_t descLen = static_cast<uint16_t>(std::min<size_t>(sc.description.size(), 2048));
+    const uint8_t shotCount = static_cast<uint8_t>(std::min<size_t>(sc.screenshots.size(), 4));
+
+    std::fwrite(&kSidecarMagic, sizeof(kSidecarMagic), 1, fp);
+    std::fwrite(&descLen, sizeof(descLen), 1, fp);
+    if (descLen > 0) {
+        std::fwrite(sc.description.data(), 1, descLen, fp);
+    }
+    std::fwrite(&shotCount, sizeof(shotCount), 1, fp);
+    fileCursor += sizeof(kSidecarMagic) + sizeof(descLen) + descLen + sizeof(shotCount);
+
+    for (uint8_t i = 0; i < shotCount; ++i) {
+        const std::string& u = sc.screenshots[i];
+        const uint16_t uLen = static_cast<uint16_t>(std::min<size_t>(u.size(), 512));
+        std::fwrite(&uLen, sizeof(uLen), 1, fp);
+        if (uLen > 0) {
+            std::fwrite(u.data(), 1, uLen, fp);
+        }
+        fileCursor += sizeof(uLen) + uLen;
+    }
+    return recordOffset;
 }
 
 bool ParseEntryObject(const char* js,
@@ -189,7 +238,10 @@ bool ParseEntryObject(const char* js,
                       uint16_t catId,
                       uint16_t srcId,
                       StringInterner& interner,
-                      const std::string& sidecarDir,
+                      StringSlab& slab,
+                      FILE* sidecarFp,
+                      uint32_t& sidecarCursor,
+                      uint16_t sidecarFileId,
                       CatalogEntry& outEntry,
                       int& outNextIdx) {
     const jsmntok_t& obj = toks[objIdx];
@@ -200,15 +252,22 @@ bool ParseEntryObject(const char* js,
 
     outEntry = CatalogEntry{};
     outEntry.categoryId = catId;
-    outEntry.url = defaultUrl;
-    outEntry.topPriority = source.priority;
-    outEntry.sourceIds.push_back(srcId);
+    outEntry.topPriority = static_cast<int16_t>(source.priority);
+    outEntry.AddSourceId(srcId);
     outEntry.online = OnlineState::Unknown;
-    outEntry.backport = false;
 
     std::string rawTitleId;
     std::string rawRegion = "UNK";
+    std::string url = defaultUrl;
+    std::string name;
+    std::string version;
+    std::string release;
+    std::string coverUrl;
+    std::string contentId;
+    std::string sha256;
+    double minFw = 0.0;
     TitleSidecar sidecar;
+    bool hasAnySidecarData = false;
     int cur = objIdx + 1;
 
     for (int p = 0; p < obj.size && cur < outNextIdx; ++p) {
@@ -222,11 +281,11 @@ bool ParseEntryObject(const char* js,
             if (vTok.type == JSMN_STRING) rawTitleId = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "name") || TokenEquals(js, kTok, "title")) {
             if (vTok.type == JSMN_STRING) {
-                outEntry.name = UnescapeJsonString(js, vTok.start, vTok.end);
-                if (outEntry.name.size() > 512) outEntry.name.resize(512);
+                name = UnescapeJsonString(js, vTok.start, vTok.end);
+                if (name.size() > 512) name.resize(512);
             }
         } else if (TokenEquals(js, kTok, "version")) {
-            if (vTok.type == JSMN_STRING) outEntry.version = UnescapeJsonString(js, vTok.start, vTok.end);
+            if (vTok.type == JSMN_STRING) version = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "region")) {
             if (vTok.type == JSMN_STRING) {
                 std::string r = UnescapeJsonString(js, vTok.start, vTok.end);
@@ -234,37 +293,39 @@ bool ParseEntryObject(const char* js,
                 if (!r.empty()) rawRegion = r;
             }
         } else if (TokenEquals(js, kTok, "release")) {
-            if (vTok.type == JSMN_STRING) outEntry.release = UnescapeJsonString(js, vTok.start, vTok.end);
+            if (vTok.type == JSMN_STRING) release = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "size")) {
             outEntry.sizeBytes = ParseSizeToken(js, vTok);
         } else if (TokenEquals(js, kTok, "min_fw")) {
             if (vTok.type == JSMN_STRING || vTok.type == JSMN_PRIMITIVE) {
-                outEntry.minFw = ParseFwValue(std::string(js + vTok.start, static_cast<size_t>(vTok.end - vTok.start)));
+                minFw = ParseFwValue(std::string(js + vTok.start, static_cast<size_t>(vTok.end - vTok.start)));
             }
         } else if (TokenEquals(js, kTok, "cover_url") || TokenEquals(js, kTok, "posterUrl")) {
-            if (vTok.type == JSMN_STRING) outEntry.coverUrl = UnescapeJsonString(js, vTok.start, vTok.end);
+            if (vTok.type == JSMN_STRING) coverUrl = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "content_id")) {
-            if (vTok.type == JSMN_STRING) outEntry.contentId = UnescapeJsonString(js, vTok.start, vTok.end);
+            if (vTok.type == JSMN_STRING) contentId = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "sha256") || TokenEquals(js, kTok, "pkg_sha256")) {
-            if (vTok.type == JSMN_STRING) outEntry.sha256 = FoldAccentLower(UnescapeJsonString(js, vTok.start, vTok.end));
+            if (vTok.type == JSMN_STRING) sha256 = FoldAccentLower(UnescapeJsonString(js, vTok.start, vTok.end));
         } else if (TokenEquals(js, kTok, "backport")) {
-            outEntry.backport = ParseBoolToken(js, vTok, false);
+            outEntry.SetBackport(ParseBoolToken(js, vTok, false));
         } else if (TokenEquals(js, kTok, "online")) {
             outEntry.online = ParseOnlineToken(js, vTok);
         } else if (TokenEquals(js, kTok, "downloadSource")) {
-            if (vTok.type == JSMN_STRING && outEntry.url.empty()) {
-                outEntry.url = UnescapeJsonString(js, vTok.start, vTok.end);
+            if (vTok.type == JSMN_STRING && url.empty()) {
+                url = UnescapeJsonString(js, vTok.start, vTok.end);
             }
         } else if (TokenEquals(js, kTok, "description")) {
-            if (vTok.type == JSMN_STRING && !sidecarDir.empty()) {
+            if (vTok.type == JSMN_STRING) {
                 sidecar.description = UnescapeJsonString(js, vTok.start, vTok.end);
-                if (sidecar.description.size() > 4096) sidecar.description.resize(4096);
+                if (sidecar.description.size() > 2048) sidecar.description.resize(2048);
+                if (!sidecar.description.empty()) hasAnySidecarData = true;
             }
-        } else if (TokenEquals(js, kTok, "screenshots") && vTok.type == JSMN_ARRAY && !sidecarDir.empty()) {
+        } else if (TokenEquals(js, kTok, "screenshots") && vTok.type == JSMN_ARRAY) {
             int sCur = valIdx + 1;
             for (int s = 0; s < vTok.size && sCur < nextCur && sidecar.screenshots.size() < 4; ++s) {
                 if (toks[sCur].type == JSMN_STRING) {
                     sidecar.screenshots.push_back(UnescapeJsonString(js, toks[sCur].start, toks[sCur].end));
+                    hasAnySidecarData = true;
                 }
                 sCur = SkipTokenSubtree(toks, tokCount, sCur);
             }
@@ -272,7 +333,7 @@ bool ParseEntryObject(const char* js,
             int gCur = valIdx + 1;
             for (int g = 0; g < vTok.size && gCur < nextCur; ++g) {
                 if (toks[gCur].type == JSMN_STRING) {
-                    outEntry.genreIds.push_back(interner.Intern(UnescapeJsonString(js, toks[gCur].start, toks[gCur].end)));
+                    outEntry.AddGenreId(interner.Intern(UnescapeJsonString(js, toks[gCur].start, toks[gCur].end)));
                 }
                 gCur = SkipTokenSubtree(toks, tokCount, gCur);
             }
@@ -280,35 +341,48 @@ bool ParseEntryObject(const char* js,
         cur = nextCur;
     }
 
-    if (outEntry.url.empty() || outEntry.name.empty()) {
+    if (url.empty() || name.empty()) {
         return false;
     }
     if (!TryPackTitleId(rawTitleId.data(), rawTitleId.size(), outEntry.titleId)) {
         return false;
     }
-    if (outEntry.version.empty()) {
-        outEntry.version = "00.00";
-    }
-    outEntry.regionId = interner.Intern(rawRegion);
-    outEntry.versionKey = ParseVersionKey(outEntry.version);
-    outEntry.releaseKey = ParseReleaseKey(outEntry.release);
-    FormatSizeTextBuf(outEntry.sizeBytes, outEntry.sizeText, sizeof(outEntry.sizeText));
-    outEntry.foldedName = FoldAccentLower(outEntry.name);
 
-    if (!sidecarDir.empty() && (!sidecar.description.empty() || !sidecar.screenshots.empty())) {
-        SaveTitleSidecar(sidecarDir, outEntry.titleId.CStr(), sidecar);
-        outEntry.hasSidecar = true;
+    if (!sidecar.description.empty()) {
+        ExtractDescriptionHints(sidecar.description, rawRegion, outEntry.sizeBytes, minFw);
+    }
+
+    outEntry.SetVersion(version.c_str());
+    outEntry.regionId = interner.Intern(rawRegion);
+    outEntry.versionKey = static_cast<int32_t>(ParseVersionKey(outEntry.version));
+    outEntry.releaseKey = ParseReleaseKey(release);
+    outEntry.SetMinFw(minFw);
+    FormatSizeTextBuf(outEntry.sizeBytes, outEntry.sizeText, sizeof(outEntry.sizeText));
+
+    const std::string urlSfx = InternUrlPrefix(url, interner, outEntry.urlPrefixId);
+    const std::string covSfx = InternUrlPrefix(coverUrl, interner, outEntry.coverPrefixId);
+    outEntry.urlSuffix = slab.Add(urlSfx);
+    outEntry.nameRef = slab.Add(name);
+    outEntry.foldedNameRef = slab.Add(FoldAccentLower(name));
+    outEntry.coverSuffix = slab.Add(covSfx);
+    outEntry.contentIdRef = slab.Add(contentId);
+    outEntry.sha256Ref = slab.Add(sha256);
+
+    if (sidecarFp && hasAnySidecarData) {
+        outEntry.sidecarOffset = AppendPackedSidecar(sidecarFp, sidecarCursor, sidecar);
+        outEntry.sidecarFileId = sidecarFileId;
+        outEntry.SetHasSidecar(true);
     }
     return true;
 }
 
-std::string MakeMergeKey(const CatalogEntry& e, const StringInterner& interner) {
+std::string MakeMergeKey(const CatalogEntry& e, const StringSlab& slab, const StringInterner& interner) {
     const std::string& cat = interner.Get(e.categoryId);
     if (cat == "updates") {
         return cat + "|" + e.titleId.CStr() + "|" + std::to_string(e.versionKey);
     }
     if (cat == "dlc") {
-        return cat + "|" + e.titleId.CStr() + "|" + e.foldedName;
+        return cat + "|" + e.titleId.CStr() + "|" + slab.Copy(e.foldedNameRef);
     }
     return cat + "|" + e.titleId.CStr();
 }
@@ -328,6 +402,17 @@ bool TitleIdContainsCaseInsensitive(const char* titleId, const std::string& qLow
         low[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(titleId[i])));
     }
     return std::string(low).find(qLower) != std::string::npos;
+}
+
+CatalogEntry CopyEntryWithSlab(const CatalogEntry& src, const StringSlab& srcSlab, StringSlab& dstSlab) {
+    CatalogEntry dst = src;
+    dst.urlSuffix = dstSlab.Add(srcSlab.View(src.urlSuffix));
+    dst.nameRef = dstSlab.Add(srcSlab.View(src.nameRef));
+    dst.foldedNameRef = dstSlab.Add(srcSlab.View(src.foldedNameRef));
+    dst.coverSuffix = dstSlab.Add(srcSlab.View(src.coverSuffix));
+    dst.contentIdRef = dstSlab.Add(srcSlab.View(src.contentIdRef));
+    dst.sha256Ref = dstSlab.Add(srcSlab.View(src.sha256Ref));
+    return dst;
 }
 
 } // namespace
@@ -378,11 +463,48 @@ const char* OnlineBadgeText(OnlineState s) {
     return "ONLINE ?";
 }
 
-bool LoadTitleSidecar(const std::string& sidecarDir, const std::string& titleId, TitleSidecar& out) {
+bool LoadTitleSidecar(const std::string& sidecarDir,
+                      const StringInterner& interner,
+                      const CatalogEntry& entry,
+                      TitleSidecar& out) {
     out = TitleSidecar{};
-    if (sidecarDir.empty() || titleId.empty()) return false;
+    if (sidecarDir.empty()) return false;
+
+    if (entry.sidecarFileId != 0) {
+        const std::string path = sidecarDir + "/" + interner.Get(entry.sidecarFileId);
+        FILE* fp = std::fopen(path.c_str(), "rb");
+        if (fp) {
+            bool ok = false;
+            if (std::fseek(fp, static_cast<long>(entry.sidecarOffset), SEEK_SET) == 0) {
+                uint32_t magic = 0;
+                uint16_t descLen = 0;
+                if (std::fread(&magic, sizeof(magic), 1, fp) == 1 && magic == kSidecarMagic &&
+                    std::fread(&descLen, sizeof(descLen), 1, fp) == 1) {
+                    if (descLen > 0 && descLen <= 4096) {
+                        out.description.resize(descLen);
+                        std::fread(&out.description[0], 1, descLen, fp);
+                    }
+                    uint8_t shotCount = 0;
+                    if (std::fread(&shotCount, sizeof(shotCount), 1, fp) == 1) {
+                        for (uint8_t i = 0; i < shotCount && i < 4; ++i) {
+                            uint16_t uLen = 0;
+                            if (std::fread(&uLen, sizeof(uLen), 1, fp) != 1 || uLen > 2048) break;
+                            std::string s(uLen, '\0');
+                            if (uLen > 0) std::fread(&s[0], 1, uLen, fp);
+                            out.screenshots.push_back(std::move(s));
+                        }
+                    }
+                    ok = true;
+                }
+            }
+            std::fclose(fp);
+            if (ok) return true;
+        }
+    }
+
+    // Legacy per-title JSON fallback
     std::string raw;
-    if (!ReadWholeFile(sidecarDir + "/" + titleId + ".json", raw)) return false;
+    if (!ReadWholeFile(sidecarDir + "/" + entry.titleId.CStr() + ".json", raw)) return false;
     std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_ParseWithLength(raw.c_str(), raw.size()), cJSON_Delete);
     if (!root || !cJSON_IsObject(root.get())) return false;
     if (const cJSON* d = cJSON_GetObjectItemCaseSensitive(root.get(), "description"); cJSON_IsString(d) && d->valuestring) {
@@ -408,9 +530,9 @@ ParseResult ParseSourceJson(const std::string& jsonText,
         res.error = "Empty JSON document";
         return res;
     }
-
-    if (!sidecarDir.empty()) {
-        EnsureDirectoryTree(sidecarDir);
+    if (jsonText.size() > arenaCeiling) {
+        res.error = "Parse exceeded 64 MB ceiling";
+        return res;
     }
 
     const char* js = jsonText.data();
@@ -442,7 +564,7 @@ ParseResult ParseSourceJson(const std::string& jsonText,
     }
 
     const size_t bytesNeeded = static_cast<size_t>(neededTokens) * sizeof(jsmntok_t);
-    if (bytesNeeded > arenaCeiling) {
+    if (bytesNeeded > arenaCeiling || (len + bytesNeeded) > (arenaCeiling + arenaCeiling / 2)) {
         res.error = "Parse exceeded 64 MB ceiling";
         return res;
     }
@@ -466,6 +588,20 @@ ParseResult ParseSourceJson(const std::string& jsonText,
         return res;
     }
 
+    FILE* sidecarFp = nullptr;
+    uint32_t sidecarCursor = 4; // reserve byte 0..3 so offset 0 stays invalid sentinel
+    uint16_t sidecarFileId = 0;
+    if (!sidecarDir.empty()) {
+        EnsureDirectoryTree(sidecarDir);
+        const std::string scName = "sc_" + SourceCacheHash(source) + ".bin";
+        const std::string scPath = sidecarDir + "/" + scName;
+        sidecarFp = std::fopen(scPath.c_str(), "wb");
+        if (sidecarFp) {
+            std::fwrite(&kSidecarMagic, sizeof(kSidecarMagic), 1, sidecarFp);
+            sidecarFileId = interner.Intern(scName);
+        }
+    }
+
     const uint16_t catId = interner.Intern(source.category);
     const uint16_t srcId = interner.Intern(source.id);
 
@@ -481,6 +617,7 @@ ParseResult ParseSourceJson(const std::string& jsonText,
         if (TokenEquals(js, keyTok, "DATA") && valTok.type == JSMN_OBJECT) {
             foundContainer = true;
             res.entries.reserve(static_cast<size_t>(valTok.size));
+            res.slab.Reserve(static_cast<size_t>(valTok.size) * 96);
             int eCur = valIdx + 1;
             for (int e = 0; e < valTok.size && eCur < nextCur; ++e) {
                 const jsmntok_t& urlTok = toks[eCur];
@@ -489,8 +626,9 @@ ParseResult ParseSourceJson(const std::string& jsonText,
                 std::string pkgUrl = (urlTok.type == JSMN_STRING) ? UnescapeJsonString(js, urlTok.start, urlTok.end) : "";
                 CatalogEntry entry;
                 int afterObj = objIdx;
-                if (ParseEntryObject(js, toks, tokCount, objIdx, pkgUrl, source, catId, srcId, interner, sidecarDir, entry, afterObj)) {
-                    res.entries.push_back(std::move(entry));
+                if (ParseEntryObject(js, toks, tokCount, objIdx, pkgUrl, source, catId, srcId, interner, res.slab,
+                                     sidecarFp, sidecarCursor, sidecarFileId, entry, afterObj)) {
+                    res.entries.push_back(entry);
                 } else {
                     ++res.skippedCount;
                 }
@@ -502,12 +640,14 @@ ParseResult ParseSourceJson(const std::string& jsonText,
         if (TokenEquals(js, keyTok, "packages") && valTok.type == JSMN_ARRAY) {
             foundContainer = true;
             res.entries.reserve(static_cast<size_t>(valTok.size));
+            res.slab.Reserve(static_cast<size_t>(valTok.size) * 96);
             int eCur = valIdx + 1;
             for (int e = 0; e < valTok.size && eCur < nextCur; ++e) {
                 CatalogEntry entry;
                 int afterObj = eCur;
-                if (ParseEntryObject(js, toks, tokCount, eCur, "", source, catId, srcId, interner, sidecarDir, entry, afterObj)) {
-                    res.entries.push_back(std::move(entry));
+                if (ParseEntryObject(js, toks, tokCount, eCur, "", source, catId, srcId, interner, res.slab,
+                                     sidecarFp, sidecarCursor, sidecarFileId, entry, afterObj)) {
+                    res.entries.push_back(entry);
                 } else {
                     ++res.skippedCount;
                 }
@@ -519,17 +659,24 @@ ParseResult ParseSourceJson(const std::string& jsonText,
         cur = nextCur;
     }
 
+    if (sidecarFp) {
+        std::fclose(sidecarFp);
+        sidecarFp = nullptr;
+    }
+
     if (!foundContainer) {
         res.error = "Missing DATA object";
         return res;
     }
 
+    res.slab.ShrinkToFit();
+    res.entries.shrink_to_fit();
     res.ok = true;
     res.parsedCount = res.entries.size();
     return res;
 }
 
-std::shared_ptr<CatalogSnapshot> MergeAndIndexCatalog(std::vector<std::vector<CatalogEntry>>& perSourceEntries,
+std::shared_ptr<CatalogSnapshot> MergeAndIndexCatalog(std::vector<ParseResult>& perSourceResults,
                                                       const std::vector<CatalogSource>& sources,
                                                       StringInterner& interner,
                                                       double consoleFw,
@@ -541,42 +688,68 @@ std::shared_ptr<CatalogSnapshot> MergeAndIndexCatalog(std::vector<std::vector<Ca
     snap->sources = sources;
     snap->versionSeq = versionSeq;
 
-    std::unordered_map<std::string, size_t> mergedIndex;
-    for (auto& list : perSourceEntries) {
-        for (auto& e : list) {
-            const std::string key = MakeMergeKey(e, snap->interner);
+    size_t estEntries = 0;
+    size_t estSlab = 16;
+    for (const auto& pr : perSourceResults) {
+        estEntries += pr.entries.size();
+        estSlab += pr.slab.Bytes();
+    }
+    snap->entries.reserve(estEntries);
+    snap->slab.Reserve(estSlab);
+
+    std::unordered_map<std::string, uint32_t> mergedIndex;
+    mergedIndex.reserve(estEntries);
+
+    for (auto& pr : perSourceResults) {
+        for (const auto& e : pr.entries) {
+            const std::string key = MakeMergeKey(e, pr.slab, snap->interner);
             auto found = mergedIndex.find(key);
             if (found == mergedIndex.end()) {
-                const size_t newIdx = snap->entries.size();
+                const uint32_t newIdx = static_cast<uint32_t>(snap->entries.size());
                 mergedIndex.emplace(key, newIdx);
-                snap->entries.push_back(std::move(e));
+                snap->entries.push_back(CopyEntryWithSlab(e, pr.slab, snap->slab));
             } else {
                 CatalogEntry& cur = snap->entries[found->second];
-                const uint16_t incomingSrc = e.sourceIds.empty() ? 0 : e.sourceIds[0];
-                if (incomingSrc != 0 &&
-                    std::find(cur.sourceIds.begin(), cur.sourceIds.end(), incomingSrc) == cur.sourceIds.end()) {
-                    cur.sourceIds.push_back(incomingSrc);
+                for (uint8_t si = 0; si < e.sourceCount; ++si) {
+                    cur.AddSourceId(e.sourceIds[si]);
                 }
                 const bool preferNew =
                     (e.sizeBytes > cur.sizeBytes) ||
                     (e.sizeBytes == cur.sizeBytes && e.versionKey > cur.versionKey) ||
                     (e.sizeBytes == cur.sizeBytes && e.versionKey == cur.versionKey && e.topPriority > cur.topPriority);
                 if (preferNew) {
-                    auto keptSources = std::move(cur.sourceIds);
-                    cur = std::move(e);
-                    cur.sourceIds = std::move(keptSources);
+                    CatalogEntry winner = CopyEntryWithSlab(e, pr.slab, snap->slab);
+                    for (uint8_t si = 0; si < cur.sourceCount; ++si) {
+                        winner.AddSourceId(cur.sourceIds[si]);
+                    }
+                    cur = winner;
                 }
             }
         }
+        // Release source parse memory immediately as we fold sources sequentially
+        pr.entries.clear();
+        pr.entries.shrink_to_fit();
+        pr.slab.Clear();
+        pr.slab.ShrinkToFit();
     }
 
-    for (size_t i = 0; i < snap->entries.size(); ++i) {
+    snap->entries.shrink_to_fit();
+    snap->slab.ShrinkToFit();
+    snap->byTitleId.reserve(snap->entries.size());
+
+    for (uint32_t i = 0; i < static_cast<uint32_t>(snap->entries.size()); ++i) {
         CatalogEntry& e = snap->entries[i];
-        e.installed = IsTitleInstalledOnDisk(e.titleId.CStr());
-        e.favorite = std::find(favorites.begin(), favorites.end(), e.titleId.CStr()) != favorites.end();
-        snap->byTitleId[e.titleId.CStr()].push_back(i);
+        e.SetInstalled(IsTitleInstalledOnDisk(e.titleId.CStr()));
+        e.SetFavorite(std::find(favorites.begin(), favorites.end(), e.titleId.CStr()) != favorites.end());
+        snap->byTitleId.push_back({e.titleId, i});
         snap->byCategory[snap->interner.Get(e.categoryId)].push_back(i);
     }
+
+    std::sort(snap->byTitleId.begin(), snap->byTitleId.end(),
+              [](const TitleIndexRow& a, const TitleIndexRow& b) {
+                  return a.titleId < b.titleId;
+              });
+    snap->byTitleId.shrink_to_fit();
     return snap;
 }
 
@@ -593,22 +766,22 @@ QueryResult QueryCatalog(const CatalogSnapshot& snap,
 
     const std::string qFolded = FoldAccentLower(searchQuery);
     struct RankedIdx {
-        size_t idx;
+        uint32_t idx;
         int rank;
     };
     std::vector<RankedIdx> matches;
     matches.reserve(catIt->second.size());
 
-    for (size_t idx : catIt->second) {
+    for (uint32_t idx : catIt->second) {
         const CatalogEntry& e = snap.entries[idx];
 
-        if (!filter.showBlockedFw && consoleFw > 0.0 && e.minFw > consoleFw + 0.001 && !e.backport) {
+        if (!filter.showBlockedFw && consoleFw > 0.0 && e.MinFw() > consoleFw + 0.001 && !e.Backport()) {
             continue;
         }
-        if (filter.backportOnly && !e.backport) {
+        if (filter.backportOnly && !e.Backport()) {
             continue;
         }
-        if (filter.hideInstalled && e.installed) {
+        if (filter.hideInstalled && e.Installed()) {
             continue;
         }
         if (filter.region != "ALL" && snap.interner.Get(e.regionId) != filter.region) {
@@ -631,11 +804,12 @@ QueryResult QueryCatalog(const CatalogSnapshot& snap,
 
         int rank = 0;
         if (!qFolded.empty()) {
-            const bool namePrefix = e.foldedName.compare(0, qFolded.size(), qFolded) == 0;
+            const std::string_view fn = snap.EntryFoldedName(e);
+            const bool namePrefix = fn.size() >= qFolded.size() && fn.compare(0, qFolded.size(), qFolded) == 0;
             const bool idPrefix = TitleIdStartsWithCaseInsensitive(e.titleId.CStr(), qFolded);
             if (namePrefix || idPrefix) {
                 rank = 0;
-            } else if (e.foldedName.find(qFolded) != std::string::npos ||
+            } else if (fn.find(qFolded) != std::string_view::npos ||
                        TitleIdContainsCaseInsensitive(e.titleId.CStr(), qFolded)) {
                 rank = 1;
             } else {
@@ -654,7 +828,7 @@ QueryResult QueryCatalog(const CatalogSnapshot& snap,
         int cmp = 0;
         switch (filter.sortField) {
             case SortField::Name:
-                cmp = ea.foldedName.compare(eb.foldedName);
+                cmp = snap.EntryFoldedName(ea).compare(snap.EntryFoldedName(eb));
                 break;
             case SortField::Release:
                 cmp = (ea.releaseKey < eb.releaseKey) ? -1 : (ea.releaseKey > eb.releaseKey ? 1 : 0);
@@ -667,7 +841,7 @@ QueryResult QueryCatalog(const CatalogSnapshot& snap,
                 break;
         }
         if (cmp == 0) {
-            cmp = ea.foldedName.compare(eb.foldedName);
+            cmp = snap.EntryFoldedName(ea).compare(snap.EntryFoldedName(eb));
         }
         return filter.sortAscending ? (cmp < 0) : (cmp > 0);
     });
@@ -685,14 +859,19 @@ std::vector<size_t> GetLinkedIndicesByCategory(const CatalogSnapshot& snap,
                                                const std::string& titleId,
                                                const std::string& category) {
     std::vector<size_t> out;
-    auto it = snap.byTitleId.find(titleId);
-    if (it == snap.byTitleId.end()) {
+    PackedTitleId needle;
+    if (!TryPackTitleId(titleId.data(), titleId.size(), needle)) {
         return out;
     }
-    for (size_t idx : it->second) {
-        if (snap.interner.Get(snap.entries[idx].categoryId) == category) {
-            out.push_back(idx);
+    auto it = std::lower_bound(snap.byTitleId.begin(), snap.byTitleId.end(), needle,
+                               [](const TitleIndexRow& row, const PackedTitleId& id) {
+                                   return row.titleId < id;
+                               });
+    while (it != snap.byTitleId.end() && it->titleId == needle) {
+        if (snap.interner.Get(snap.entries[it->entryIdx].categoryId) == category) {
+            out.push_back(it->entryIdx);
         }
+        ++it;
     }
     return out;
 }
@@ -730,7 +909,7 @@ void CatalogEngine::StartRefresh(const std::vector<CatalogSource>& sources,
 
     worker_ = std::thread([this, srcList = sources, cacheDir, caFile, consoleFw, favorites]() mutable {
         StringInterner interner;
-        std::vector<std::vector<CatalogEntry>> perSource(srcList.size());
+        std::vector<ParseResult> perSource(srcList.size());
         bool anyStale = false;
         int enabledCatalogSources = 0;
         int failedCatalogSources = 0;
@@ -775,7 +954,7 @@ void CatalogEngine::StartRefresh(const std::vector<CatalogSource>& sources,
                 continue;
             }
             src.diag.lastError.clear();
-            perSource[i] = std::move(pr.entries);
+            perSource[i] = std::move(pr);
         }
 
         auto snap = MergeAndIndexCatalog(perSource, srcList, interner, consoleFw, favorites, seq_.fetch_add(1) + 1);

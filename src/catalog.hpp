@@ -1,5 +1,5 @@
 // src/catalog.hpp
-// C++17 / Lean jsmn arena catalog parser, lazy sidecars, merge/dedupe, search, and worker / PS4 + Host / SmackdLibrary target
+// C++17 / Lean jsmn arena catalog parser, packed disk sidecars, slab-backed entries, merge/dedupe, search / PS4 + Host / SmackdLibrary target
 #pragma once
 
 #include "arena.hpp"
@@ -9,9 +9,12 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -24,39 +27,88 @@ enum class OnlineState : uint8_t {
     Risky
 };
 
+// Fixed-size, zero-heap-allocation resident entry (~144 bytes); variable strings live in StringSlab.
 struct CatalogEntry {
+    static constexpr uint8_t kMaxGenres = 4;
+    static constexpr uint8_t kMaxSources = 4;
+
     PackedTitleId titleId;
+    char version[12]{};
+    char sizeText[12]{};
+
     uint16_t categoryId = 0;
     uint16_t regionId = 0;
-    std::vector<uint16_t> genreIds;
-    std::vector<uint16_t> sourceIds;
+    uint16_t urlPrefixId = 0;
+    uint16_t coverPrefixId = 0;
+    uint16_t sidecarFileId = 0;
+    uint16_t genreIds[kMaxGenres]{};
+    uint16_t sourceIds[kMaxSources]{};
 
-    std::string url;
-    std::string name;
-    std::string foldedName; // pre-folded lowercase + accent-stripped at index time
-    std::string version;
-    std::string release;
-    std::string coverUrl;
-    std::string contentId;
-    std::string sha256;     // optional package sha256 when provided by catalog
-    char sizeText[16]{};
+    uint8_t genreCount = 0;
+    uint8_t sourceCount = 0;
+    OnlineState online = OnlineState::Unknown;
+    uint8_t flags = 0; // bit0=backport, bit1=installed, bit2=favorite, bit3=hasSidecar
+
+    uint32_t sidecarOffset = 0;
+    uint32_t minFwX100 = 0;
+    int32_t versionKey = -1;
+    int16_t topPriority = 0;
+    uint16_t reserved = 0;
 
     uint64_t sizeBytes = 0;
-    double minFw = 0.0;
-    long versionKey = -1;
     uint64_t releaseKey = 0;
-    int topPriority = 0;
 
-    bool backport = false;
-    bool installed = false;
-    bool favorite = false;
-    bool hasSidecar = false; // description & up to 4 screenshots stored lazily on disk
-    OnlineState online = OnlineState::Unknown;
+    StrRef urlSuffix;
+    StrRef nameRef;
+    StrRef foldedNameRef;
+    StrRef coverSuffix;
+    StrRef contentIdRef;
+    StrRef sha256Ref;
+
+    bool Backport() const { return (flags & 0x01u) != 0; }
+    bool Installed() const { return (flags & 0x02u) != 0; }
+    bool Favorite() const { return (flags & 0x04u) != 0; }
+    bool HasSidecar() const { return (flags & 0x08u) != 0; }
+
+    void SetBackport(bool v) { flags = v ? (flags | 0x01u) : (flags & ~0x01u); }
+    void SetInstalled(bool v) { flags = v ? (flags | 0x02u) : (flags & ~0x02u); }
+    void SetFavorite(bool v) { flags = v ? (flags | 0x04u) : (flags & ~0x04u); }
+    void SetHasSidecar(bool v) { flags = v ? (flags | 0x08u) : (flags & ~0x08u); }
+
+    double MinFw() const { return static_cast<double>(minFwX100) / 100.0; }
+    void SetMinFw(double fw) {
+        minFwX100 = (fw > 0.0 && fw < 100.0) ? static_cast<uint32_t>(fw * 100.0 + 0.5) : 0u;
+    }
+
+    void SetVersion(const char* v) {
+        std::snprintf(version, sizeof(version), "%s", (v && v[0]) ? v : "00.00");
+    }
+
+    void AddGenreId(uint16_t gid) {
+        if (gid != 0 && genreCount < kMaxGenres) {
+            genreIds[genreCount++] = gid;
+        }
+    }
+
+    void AddSourceId(uint16_t sid) {
+        if (sid == 0) return;
+        for (uint8_t i = 0; i < sourceCount; ++i) {
+            if (sourceIds[i] == sid) return;
+        }
+        if (sourceCount < kMaxSources) {
+            sourceIds[sourceCount++] = sid;
+        }
+    }
 };
 
 struct TitleSidecar {
     std::string description;
     std::vector<std::string> screenshots; // capped at 4 URLs
+};
+
+struct TitleIndexRow {
+    PackedTitleId titleId;
+    uint32_t entryIdx = 0;
 };
 
 struct ParseResult {
@@ -65,18 +117,32 @@ struct ParseResult {
     size_t skippedCount = 0;
     std::string error;
     std::vector<CatalogEntry> entries;
+    StringSlab slab;
 };
 
 struct CatalogSnapshot {
     std::vector<CatalogEntry> entries;
+    StringSlab slab;
     StringInterner interner;
     std::vector<CatalogSource> sources;
-    std::unordered_map<std::string, std::vector<size_t>> byTitleId;
-    std::unordered_map<std::string, std::vector<size_t>> byCategory;
+    std::vector<TitleIndexRow> byTitleId; // sorted by titleId for O(log N) binary lookup
+    std::unordered_map<std::string, std::vector<uint32_t>> byCategory;
     bool anyStaleCache = false;
     bool allFailed = false;
     std::string errorBanner;
     uint64_t versionSeq = 0;
+
+    const char* EntryNameCStr(const CatalogEntry& e) const { return slab.CStr(e.nameRef); }
+    std::string EntryName(const CatalogEntry& e) const { return slab.Copy(e.nameRef); }
+    std::string_view EntryFoldedName(const CatalogEntry& e) const { return slab.View(e.foldedNameRef); }
+    std::string EntryUrl(const CatalogEntry& e) const {
+        return ResolveInternedUrl(interner, slab, e.urlPrefixId, e.urlSuffix);
+    }
+    std::string EntryCoverUrl(const CatalogEntry& e) const {
+        return ResolveInternedUrl(interner, slab, e.coverPrefixId, e.coverSuffix);
+    }
+    std::string EntryContentId(const CatalogEntry& e) const { return slab.Copy(e.contentIdRef); }
+    std::string EntrySha256(const CatalogEntry& e) const { return slab.Copy(e.sha256Ref); }
 };
 
 struct QueryResult {
@@ -89,16 +155,20 @@ std::string FoldAccentLower(const std::string& input);
 const char* OnlineBadgeText(OnlineState s);
 
 // Parses one source JSON document using jsmn + a single BumpArena (64 MB hard ceiling).
-// Optional sidecarDir writes descriptions + <=4 screenshots to disk lazily instead of keeping them in RAM.
+// Descriptions and <=4 screenshot URLs are packed sequentially to disk sidecarDir/sc_<hash>.bin (zero resident RAM).
 ParseResult ParseSourceJson(const std::string& jsonText,
                             const CatalogSource& source,
                             StringInterner& interner,
                             size_t arenaCeiling = BumpArena::kDefaultCeiling,
                             const std::string& sidecarDir = "");
 
-bool LoadTitleSidecar(const std::string& sidecarDir, const std::string& titleId, TitleSidecar& out);
+// Lazy sidecar loader called only on Detail open. Supports packed .bin offset records or legacy <TID>.json.
+bool LoadTitleSidecar(const std::string& sidecarDir,
+                      const StringInterner& interner,
+                      const CatalogEntry& entry,
+                      TitleSidecar& out);
 
-std::shared_ptr<CatalogSnapshot> MergeAndIndexCatalog(std::vector<std::vector<CatalogEntry>>& perSourceEntries,
+std::shared_ptr<CatalogSnapshot> MergeAndIndexCatalog(std::vector<ParseResult>& perSourceResults,
                                                       const std::vector<CatalogSource>& sources,
                                                       StringInterner& interner,
                                                       double consoleFw,
