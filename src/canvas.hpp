@@ -7,8 +7,12 @@
 #include <unordered_map>
 #include <vector>
 
+#ifdef __ORBIS__
+#include <proto-include.h>
+#else
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#endif
 
 namespace smkd {
 

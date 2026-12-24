@@ -259,6 +259,7 @@ void SendSystemNotification(const std::string& message) {
 }
 
 [[noreturn]] void ExitApplication(int code) {
+    (void)code;
     LogFlush();
     LogClose();
     RestoreSandbox();
