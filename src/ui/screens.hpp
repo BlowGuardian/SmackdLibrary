@@ -32,6 +32,9 @@ bool HandleFiltersInput(AppState& state, PadButton button, uint64_t nowUs);
 void RenderOnlineInfoScreen(DrawContext& ctx, const AppState& state);
 bool HandleOnlineInfoInput(AppState& state, PadButton button, uint64_t nowUs);
 
+void RenderQueueScreen(DrawContext& ctx, const AppState& state);
+bool HandleQueueInput(AppState& state, PadButton button, uint64_t nowUs);
+
 void RenderAboutScreen(DrawContext& ctx, const AppState& state);
 bool HandleAboutInput(AppState& state, PadButton button, uint64_t nowUs);
 

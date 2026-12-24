@@ -242,6 +242,26 @@ void DrawContext::DrawFocusRing(int x, int y, int w, int h, int radius, float an
                       radius + 2, theme::kFocusRingPx, theme::kAccent, alpha);
 }
 
+void DrawContext::BlitImageBuffer(const ImageBuffer& img, int x, int y, int w, int h) {
+    if (img.width <= 0 || img.height <= 0 || img.pixels.empty() || w <= 0 || h <= 0) {
+        BlitPlaceholderCover(x, y, w, h);
+        return;
+    }
+    const int x0 = std::max(0, x);
+    const int y0 = std::max(0, y);
+    const int x1 = std::min(kWidth, x + w);
+    const int y1 = std::min(kHeight, y + h);
+    for (int row = y0; row < y1; ++row) {
+        const int sy = std::min(img.height - 1, ((row - y) * img.height) / h);
+        const uint32_t* srcRow = img.pixels.data() + static_cast<size_t>(sy) * img.width;
+        uint32_t* dstRow = pixels_.data() + static_cast<size_t>(row) * kWidth;
+        for (int col = x0; col < x1; ++col) {
+            const int sx = std::min(img.width - 1, ((col - x) * img.width) / w);
+            dstRow[col] = srcRow[sx];
+        }
+    }
+}
+
 void DrawContext::BlitPlaceholderCover(int x, int y, int w, int h) {
     if (placeholderCover_.width <= 0 || placeholderCover_.height <= 0 || placeholderCover_.pixels.empty()) {
         FillRoundedRect(x, y, w, h, 8, theme::kBgSurfaceAlt);
@@ -362,6 +382,9 @@ void DrawFrame(DrawContext& ctx, const AppState& state, uint64_t nowUs) {
             break;
         case ScreenId::OnlineInfo:
             RenderOnlineInfoScreen(ctx, state);
+            break;
+        case ScreenId::Queue:
+            RenderQueueScreen(ctx, state);
             break;
         case ScreenId::About:
             RenderAboutScreen(ctx, state);

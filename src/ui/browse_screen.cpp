@@ -1,5 +1,5 @@
 // src/ui/browse_screen.cpp
-// C++17 / Virtualized 6-column catalog grid, grouping (updates + DLC), online badges, and detail actions / PS4 + Host / SmackdLibrary target
+// C++17 / Virtualized 6-column catalog grid with async CoverCache, grouping, and real Queue/Install actions / PS4 + Host / SmackdLibrary target
 #include "ui/screens.hpp"
 #include "input.hpp"
 #include "theme.hpp"
@@ -13,9 +13,9 @@ namespace {
 constexpr int kGridCols = theme::kGridCols;
 constexpr int kVisibleRows = theme::kGridVisibleRows;
 constexpr const char* kDetailBtnLabels[4] = {
-    "Queue Game + Update + DLC",
+    "Install (Game / +Upd / +DLC)",
     "Install Needed Updates",
-    "Download Package",
+    "Download Package Only",
     "Online Play Risk Info"
 };
 
@@ -37,6 +37,10 @@ uint32_t BadgeColor(OnlineState s) {
     return theme::kTextSecondary;
 }
 
+QueueDest DefaultDestFromConfig(const AppState& state) {
+    return (state.config.downloadPath.find("/mnt/usb0") != std::string::npos) ? QueueDest::Usb0 : QueueDest::Internal;
+}
+
 void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
     const int px = theme::kDetailX;
     const int py = theme::kDetailY;
@@ -48,7 +52,7 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
 
     if (state.gridMode != GridStatusMode::Normal || !state.catalog || state.activeQuery.indices.empty()) {
         ctx.DrawText("No Title Selected", px + 32, py + 70, DrawContext::Size26, theme::kTextSecondary, pw - 64);
-        ctx.DrawText("Switch tabs with L1/R1 or press Triangle for Search, Filters & Sources.",
+        ctx.DrawText("Switch tabs with L1/R1 or press Triangle for Search, Filters & Queue.",
                      px + 32, py + 118, DrawContext::Size18, theme::kTextMuted, pw - 64);
         return;
     }
@@ -56,10 +60,17 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
     const size_t qIdx = std::min(static_cast<size_t>(state.gridFocus), state.activeQuery.indices.size() - 1);
     const CatalogEntry& item = state.catalog->entries[state.activeQuery.indices[qIdx]];
 
-    ctx.BlitPlaceholderCover(px + 32, py + 24, 156, 156);
+    std::shared_ptr<const CoverImages> cov;
+    if (state.coverCache && !item.coverUrl.empty()) {
+        cov = state.coverCache->RequestOrGet(item.coverUrl, state.gridFocus, state.gridFocus);
+    }
+    if (cov && !cov->detail.pixels.empty()) {
+        ctx.BlitImageBuffer(cov->detail, px + 32, py + 24, 156, 156);
+    } else {
+        ctx.BlitPlaceholderCover(px + 32, py + 24, 156, 156);
+    }
     ctx.StrokeRoundedRect(px + 32, py + 24, 156, 156, 10, 1, theme::kBorderSubtle);
 
-    // Online badge
     const char* badge = OnlineBadgeText(item.online);
     const uint32_t bCol = BadgeColor(item.online);
     ctx.FillRoundedRect(px + 208, py + 28, 178, 34, 8, bCol, 40);
@@ -70,11 +81,11 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
                   state.catalog->interner.CStr(item.regionId), item.minFw, item.backport ? " BP" : "");
     ctx.DrawText(line, px + 208, py + 94, DrawContext::Size18, theme::kTextSecondary, 276);
 
-    std::snprintf(line, sizeof(line), "Ver: %s  |  Size: %s", item.version.c_str(), item.sizeText.c_str());
+    std::snprintf(line, sizeof(line), "Ver: %s  |  Size: %s", item.version.c_str(), item.sizeText);
     ctx.DrawText(line, px + 208, py + 128, DrawContext::Size18, theme::kTextSecondary, 276);
 
     std::snprintf(line, sizeof(line), "Sources: %zu  |  %s",
-                  item.sourceIds.size(), item.favorite ? "Favorite" : "Press Square: Fav");
+                  item.sourceIds.size(), item.favorite ? "Favorite" : "Square: Fav");
     ctx.DrawText(line, px + 208, py + 162, DrawContext::Size16, item.favorite ? theme::kAccentSoft : theme::kTextMuted, 276);
 
     ctx.DrawText(item.name.c_str(), px + 32, py + 222, DrawContext::Size26, theme::kTextPrimary, pw - 64);
@@ -82,51 +93,57 @@ void RenderRightDetailPanel(DrawContext& ctx, const AppState& state) {
     std::snprintf(line, sizeof(line), "Title ID: %s%s", item.titleId.CStr(), item.installed ? "  [INSTALLED]" : "");
     ctx.DrawText(line, px + 32, py + 258, DrawContext::Size18, item.installed ? theme::kStatusOk : theme::kAccentSoft, pw - 64);
 
-    // Linked Updates + DLC summary (expanded grouping)
-    int y = py + 296;
+    if (!state.bgftAvailable) {
+        ctx.DrawText(state.bgftBanner.c_str(), px + 32, py + 286, DrawContext::Size16, theme::kStatusError, pw - 64);
+    } else if (!state.detailSidecar.description.empty()) {
+        ctx.DrawText(state.detailSidecar.description.c_str(), px + 32, py + 286, DrawContext::Size16, theme::kTextMuted, pw - 64);
+    }
+
+    int y = py + 306;
     ctx.FillRect(px + 32, y, pw - 64, 1, theme::kBorderSubtle);
-    y += 26;
+    y += 24;
     std::snprintf(line, sizeof(line), "Linked Updates (%zu)  &  DLC (%zu):",
                   state.detailGroup.updates.size(), state.detailGroup.dlcs.size());
     ctx.DrawText(line, px + 32, y, DrawContext::Size18, theme::kTextPrimary, pw - 64);
-    y += 28;
+    y += 26;
 
     int shownLinks = 0;
     for (size_t i = 0; i < state.detailGroup.updates.size() && shownLinks < 3; ++i, ++shownLinks) {
         const auto& ev = state.detailGroup.updates[i];
         const CatalogEntry& u = state.catalog->entries[ev.entryIndex];
         std::snprintf(line, sizeof(line), "UPD v%s [%s] (%s)",
-                      u.version.c_str(), UpdateVerdictLabel(ev.verdict), u.sizeText.c_str());
+                      u.version.c_str(), UpdateVerdictLabel(ev.verdict), u.sizeText);
         uint32_t col = (ev.verdict == UpdateVerdict::Needed || ev.verdict == UpdateVerdict::Backport)
                            ? theme::kAccentSoft
                            : (ev.verdict == UpdateVerdict::Blocked ? theme::kStatusError : theme::kTextMuted);
         ctx.DrawText(line, px + 36, y, DrawContext::Size16, col, pw - 72);
-        y += 24;
+        y += 22;
     }
     for (size_t i = 0; i < state.detailGroup.dlcs.size() && shownLinks < 5; ++i, ++shownLinks) {
         const CatalogEntry& d = state.catalog->entries[state.detailGroup.dlcs[i]];
         const bool inst = (i < state.detailGroup.dlcInstalled.size()) && state.detailGroup.dlcInstalled[i];
         std::snprintf(line, sizeof(line), "DLC: %s%s", d.name.c_str(), inst ? " [Installed]" : "");
         ctx.DrawText(line, px + 36, y, DrawContext::Size16, inst ? theme::kTextMuted : theme::kTextSecondary, pw - 72);
-        y += 24;
+        y += 22;
     }
     if (shownLinks == 0) {
         ctx.DrawText("No linked updates or DLC in enabled sources.", px + 36, y, DrawContext::Size16, theme::kTextMuted, pw - 72);
     }
 
-    // Action buttons
     for (int b = 0; b < 4; ++b) {
         const int bx = px + 32;
         const int by = py + 528 + b * 68;
         const int bw = pw - 64;
         const int bh = 54;
         const bool isFocused = (state.screen == ScreenId::Detail && state.detailButtonFocus == b);
-        const uint32_t bg = isFocused ? theme::kAccent : theme::kBgSurfaceAlt;
+        const bool disabled = (!state.bgftAvailable && (b == 0 || b == 1));
+        const uint32_t bg = disabled ? theme::kBgCard : (isFocused ? theme::kAccent : theme::kBgSurfaceAlt);
         ctx.FillRoundedRect(bx, by, bw, bh, 10, bg, 240);
         if (isFocused) {
             ctx.DrawFocusRing(bx, by, bw, bh, 10, state.focusAnimPhase);
         }
-        ctx.DrawText(kDetailBtnLabels[b], bx + 20, by + 35, DrawContext::Size18, theme::kTextPrimary, bw - 40);
+        ctx.DrawText(kDetailBtnLabels[b], bx + 20, by + 35, DrawContext::Size18,
+                     disabled ? theme::kTextMuted : theme::kTextPrimary, bw - 40);
     }
 }
 
@@ -165,7 +182,6 @@ void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
         return;
     }
 
-    // Virtualized 6-column grid over capped query results (max 200 rendered, zero per-frame allocations).
     const int totalItems = static_cast<int>(state.activeQuery.indices.size());
     const int totalRows = (totalItems + kGridCols - 1) / kGridCols;
     const int startRow = std::clamp(state.gridTopRow, 0, std::max(0, totalRows - kVisibleRows));
@@ -175,9 +191,8 @@ void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
         const int visRow = r - startRow;
         for (int c = 0; c < kGridCols; ++c) {
             const int qIdx = r * kGridCols + c;
-            if (qIdx >= totalItems) {
-                break;
-            }
+            if (qIdx >= totalItems) break;
+
             const CatalogEntry& item = state.catalog->entries[state.activeQuery.indices[static_cast<size_t>(qIdx)]];
             const int cx = theme::kGridX + c * (theme::kCellW + theme::kCellGapX);
             const int cy = theme::kGridY + visRow * (theme::kCellH + theme::kCellGapY);
@@ -185,9 +200,17 @@ void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
 
             ctx.FillRoundedRect(cx, cy, theme::kCellW, theme::kCellH, 12,
                                 focused ? theme::kBgSurfaceAlt : theme::kBgCard, 240);
-            ctx.BlitPlaceholderCover(cx + 18, cy + 12, theme::kCellW - 36, 146);
 
-            // Compact online badge pill on top-right of card
+            std::shared_ptr<const CoverImages> cov;
+            if (state.coverCache && !item.coverUrl.empty()) {
+                cov = state.coverCache->RequestOrGet(item.coverUrl, qIdx, state.gridFocus);
+            }
+            if (cov && !cov->tile.pixels.empty()) {
+                ctx.BlitImageBuffer(cov->tile, cx + 18, cy + 12, CoverCache::kTileW, CoverCache::kTileH);
+            } else {
+                ctx.BlitPlaceholderCover(cx + 18, cy + 12, CoverCache::kTileW, CoverCache::kTileH);
+            }
+
             const uint32_t bCol = BadgeColor(item.online);
             ctx.FillRoundedRect(cx + 114, cy + 16, 74, 22, 6, bCol, 220);
             const char* shortBadge = item.online == OnlineState::Offline ? "OFFLINE"
@@ -203,11 +226,10 @@ void RenderBrowseScreen(DrawContext& ctx, const AppState& state) {
             ctx.DrawText(item.name.c_str(), cx + 12, cy + 186, DrawContext::Size18,
                          focused ? theme::kTextPrimary : theme::kTextSecondary, theme::kCellW - 24);
             ctx.DrawText(item.titleId.CStr(), cx + 12, cy + 216, DrawContext::Size16, theme::kAccentSoft, 110);
-            ctx.DrawText(item.sizeText.c_str(), cx + 124, cy + 216, DrawContext::Size16, theme::kTextMuted, 68);
+            ctx.DrawText(item.sizeText, cx + 124, cy + 216, DrawContext::Size16, theme::kTextMuted, 68);
         }
     }
 
-    // Virtual scrollbar
     const int sbX = theme::kGridX + gridContainerW + 10;
     const int sbH = gridContainerH;
     ctx.FillRoundedRect(sbX, theme::kGridY, 8, sbH, 4, theme::kBgSurfaceAlt);
@@ -262,6 +284,7 @@ bool HandleBrowseInput(AppState& state, PadButton button, uint64_t nowUs) {
     }
 
     EnsureGridRowVisible(state);
+    if (state.coverCache) state.coverCache->UpdateFocus(state.gridFocus);
     RebuildDetailGroup(state);
     state.dirty = true;
     return true;
@@ -276,39 +299,58 @@ bool HandleDetailInput(AppState& state, PadButton button, uint64_t nowUs) {
     if (button == PadButton::Up) {
         state.detailButtonFocus = WrapIndex(state.detailButtonFocus, -1, 4);
         state.dirty = true;
-    } else if (button == PadButton::Down) {
+        return true;
+    }
+    if (button == PadButton::Down) {
         state.detailButtonFocus = WrapIndex(state.detailButtonFocus, +1, 4);
         state.dirty = true;
-    } else if (button == PadButton::Cross) {
-        if (state.detailButtonFocus == 3) {
-            PushScreen(state, ScreenId::OnlineInfo);
+        return true;
+    }
+    if (button != PadButton::Cross) {
+        return true;
+    }
+
+    if (state.detailButtonFocus == 3) {
+        PushScreen(state, ScreenId::OnlineInfo);
+        return true;
+    }
+    if (!state.catalog || state.activeQuery.indices.empty() || !state.queueMgr) {
+        return true;
+    }
+    const size_t qIdx = std::min(static_cast<size_t>(state.gridFocus), state.activeQuery.indices.size() - 1);
+    const CatalogEntry& base = state.catalog->entries[state.activeQuery.indices[qIdx]];
+    const QueueDest dest = DefaultDestFromConfig(state);
+
+    if (state.detailButtonFocus == 0) {
+        if (!state.bgftAvailable) {
+            ShowToast(state, state.bgftBanner, theme::kStatusError, nowUs);
             return true;
         }
-        if (state.detailButtonFocus == 0) {
-            size_t neededUpd = 0;
-            for (const auto& u : state.detailGroup.updates) {
-                if (u.verdict == UpdateVerdict::Needed || u.verdict == UpdateVerdict::Backport) ++neededUpd;
-            }
-            size_t missingDlc = 0;
-            for (bool inst : state.detailGroup.dlcInstalled) {
-                if (!inst) ++missingDlc;
-            }
-            char msg[128];
-            std::snprintf(msg, sizeof(msg), "Bundle queued (M4): %s + %zu update(s) + %zu DLC",
-                          state.detailGroup.titleId.c_str(), neededUpd, missingDlc);
-            ShowToast(state, msg, theme::kStatusOk, nowUs);
-        } else if (state.detailButtonFocus == 1) {
-            size_t neededUpd = 0;
-            for (const auto& u : state.detailGroup.updates) {
-                if (u.verdict == UpdateVerdict::Needed || u.verdict == UpdateVerdict::Backport) ++neededUpd;
-            }
-            char msg[128];
-            std::snprintf(msg, sizeof(msg), "%zu needed update(s) ready for %s (M4 installer)",
-                          neededUpd, state.detailGroup.titleId.c_str());
-            ShowToast(state, msg, neededUpd ? theme::kStatusOk : theme::kTextSecondary, nowUs);
-        } else {
-            ShowToast(state, std::string("Download queued (M4): ") + state.detailGroup.titleId, theme::kStatusOk, nowUs);
+        state.bundleChoiceFocus = 0;
+        state.overlay = OverlayId::BundleSelect;
+        state.dirty = true;
+    } else if (state.detailButtonFocus == 1) {
+        if (!state.bgftAvailable) {
+            ShowToast(state, state.bgftBanner, theme::kStatusError, nowUs);
+            return true;
         }
+        size_t queued = 0;
+        for (const auto& u : state.detailGroup.updates) {
+            if (u.verdict == UpdateVerdict::Needed || u.verdict == UpdateVerdict::Backport) {
+                const CatalogEntry& ue = state.catalog->entries[u.entryIndex];
+                state.queueMgr->Enqueue(ue, "updates", dest, true, false);
+                ++queued;
+            }
+        }
+        char msg[128];
+        std::snprintf(msg, sizeof(msg), queued ? "Queued %zu needed update(s) for %s" : "No needed updates for %s",
+                      queued, base.titleId.CStr());
+        ShowToast(state, msg, queued ? theme::kStatusOk : theme::kTextSecondary, nowUs);
+        if (queued > 0) PushScreen(state, ScreenId::Queue);
+    } else if (state.detailButtonFocus == 2) {
+        state.queueMgr->Enqueue(base, state.catalog->interner.Get(base.categoryId), dest, false, true);
+        ShowToast(state, std::string("Download queued: ") + base.name, theme::kStatusOk, nowUs);
+        PushScreen(state, ScreenId::Queue);
     }
     return true;
 }

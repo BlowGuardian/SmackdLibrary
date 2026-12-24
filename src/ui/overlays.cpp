@@ -1,5 +1,5 @@
 // src/ui/overlays.cpp
-// C++17 / Triangle Options modal, unified OSK overlay (Search, Sources, Settings), and Toast renderer / PS4 + Host / SmackdLibrary target
+// C++17 / Triangle Options, Bundle Select (Game / +Update / +Update+DLC), OSK, and Toast / PS4 + Host / SmackdLibrary target
 #include "ui/screens.hpp"
 #include "ime.hpp"
 #include "input.hpp"
@@ -12,16 +12,22 @@ namespace smkd {
 namespace {
 
 constexpr const char* kOptionsLabels[] = {
+    "Download & Install Queue",
     "Search & Filters",
     "Online Play Risk Info",
     "Sources & Diagnostics",
     "Refresh All Catalogs",
     "Go to Home",
     "Open Settings",
-    "Open About",
-    "Close Options"
+    "Open About"
 };
 constexpr int kOptionsCount = static_cast<int>(sizeof(kOptionsLabels) / sizeof(kOptionsLabels[0]));
+
+constexpr const char* kBundleLabels[3] = {
+    "Game Only",
+    "Game + Needed Update",
+    "Game + Needed Update + Uninstalled DLC"
+};
 
 constexpr const char* kOskRows[4] = {
     "1234567890-/:.",
@@ -31,6 +37,45 @@ constexpr const char* kOskRows[4] = {
 };
 constexpr int kOskCols = 14;
 constexpr int kOskRowCount = 4;
+
+void EnqueueBundleChoice(AppState& state, int choice, uint64_t nowUs) {
+    if (!state.catalog || state.activeQuery.indices.empty() || !state.queueMgr) {
+        return;
+    }
+    const size_t qIdx = std::min(static_cast<size_t>(state.gridFocus), state.activeQuery.indices.size() - 1);
+    const CatalogEntry& base = state.catalog->entries[state.activeQuery.indices[qIdx]];
+    const QueueDest dest = (state.config.downloadPath.find("/mnt/usb0") != std::string::npos)
+                               ? QueueDest::Usb0
+                               : QueueDest::Internal;
+
+    size_t count = 1;
+    state.queueMgr->Enqueue(base, state.catalog->interner.Get(base.categoryId), dest, true, false);
+
+    if (choice >= 1) {
+        for (const auto& u : state.detailGroup.updates) {
+            if (u.verdict == UpdateVerdict::Needed || u.verdict == UpdateVerdict::Backport) {
+                state.queueMgr->Enqueue(state.catalog->entries[u.entryIndex], "updates", dest, true, false);
+                ++count;
+                break;
+            }
+        }
+    }
+    if (choice >= 2) {
+        for (size_t i = 0; i < state.detailGroup.dlcs.size(); ++i) {
+            const bool installed = (i < state.detailGroup.dlcInstalled.size()) && state.detailGroup.dlcInstalled[i];
+            if (!installed) {
+                state.queueMgr->Enqueue(state.catalog->entries[state.detailGroup.dlcs[i]], "dlc", dest, true, false);
+                ++count;
+            }
+        }
+    }
+
+    char msg[96];
+    std::snprintf(msg, sizeof(msg), "Queued %zu package(s) for %s", count, base.titleId.CStr());
+    ShowToast(state, msg, theme::kStatusOk, nowUs);
+    state.overlay = OverlayId::None;
+    PushScreen(state, ScreenId::Queue);
+}
 
 void ApplyOskText(AppState& state, const std::string& confirmedText, uint64_t nowUs) {
     if (state.oskTarget == OskTarget::SettingRow &&
@@ -44,7 +89,7 @@ void ApplyOskText(AppState& state, const std::string& confirmedText, uint64_t no
     } else if (state.oskTarget == OskTarget::SearchQuery) {
         state.searchQuery = confirmedText;
         state.searchDirty = true;
-        state.searchDebounceAtUs = nowUs + 120000ull; // 120ms debounce
+        state.searchDebounceAtUs = nowUs + 120000ull;
         ShowToast(state, confirmedText.empty() ? "Search cleared" : ("Searching: " + confirmedText), theme::kAccent, nowUs);
     } else if (state.oskTarget == OskTarget::SourceEditUrl &&
                state.oskTargetIdx >= 0 &&
@@ -118,6 +163,31 @@ void RenderActiveOverlay(DrawContext& ctx, const AppState& state) {
         return;
     }
 
+    if (state.overlay == OverlayId::BundleSelect) {
+        const int mw = 680;
+        const int mh = 340;
+        const int mx = (theme::kScreenW - mw) / 2;
+        const int my = (theme::kScreenH - mh) / 2;
+
+        ctx.FillRoundedRect(mx, my, mw, mh, 18, theme::kBgSurface, 250);
+        ctx.StrokeRoundedRect(mx, my, mw, mh, 18, 2, theme::kAccent);
+        ctx.DrawText("Select Install Bundle", mx + 36, my + 58, DrawContext::Size32, theme::kTextPrimary, 500);
+
+        for (int i = 0; i < 3; ++i) {
+            const int rx = mx + 36;
+            const int ry = my + 94 + i * 68;
+            const int rw = mw - 72;
+            const int rh = 54;
+            const bool focused = (i == state.bundleChoiceFocus);
+            ctx.FillRoundedRect(rx, ry, rw, rh, 10, focused ? theme::kBgSurfaceAlt : theme::kBgCard, 240);
+            if (focused) {
+                ctx.DrawFocusRing(rx, ry, rw, rh, 10, state.focusAnimPhase);
+            }
+            ctx.DrawText(kBundleLabels[i], rx + 20, ry + 35, DrawContext::Size22, theme::kTextPrimary, rw - 40);
+        }
+        return;
+    }
+
     if (state.overlay == OverlayId::Keyboard) {
         const int kw = 1040;
         const int kh = 520;
@@ -161,6 +231,22 @@ void RenderActiveOverlay(DrawContext& ctx, const AppState& state) {
 }
 
 bool HandleOverlayInput(AppState& state, PadButton button, uint64_t nowUs) {
+    if (state.overlay == OverlayId::BundleSelect) {
+        if (button == PadButton::Up) {
+            state.bundleChoiceFocus = WrapIndex(state.bundleChoiceFocus, -1, 3);
+            state.dirty = true;
+        } else if (button == PadButton::Down) {
+            state.bundleChoiceFocus = WrapIndex(state.bundleChoiceFocus, +1, 3);
+            state.dirty = true;
+        } else if (button == PadButton::Circle) {
+            state.overlay = OverlayId::None;
+            state.dirty = true;
+        } else if (button == PadButton::Cross) {
+            EnqueueBundleChoice(state, state.bundleChoiceFocus, nowUs);
+        }
+        return true;
+    }
+
     if (state.overlay == OverlayId::Options) {
         if (button == PadButton::Up) {
             state.optionsFocus = WrapIndex(state.optionsFocus, -1, kOptionsCount);
@@ -181,31 +267,28 @@ bool HandleOverlayInput(AppState& state, PadButton button, uint64_t nowUs) {
             state.overlay = OverlayId::None;
             switch (state.optionsFocus) {
                 case 0:
-                    PushScreen(state, ScreenId::Filters);
+                    if (state.queueMgr) state.queueSnapshot = state.queueMgr->Snapshot();
+                    PushScreen(state, ScreenId::Queue);
                     break;
-                case 1:
-                    PushScreen(state, ScreenId::OnlineInfo);
-                    break;
-                case 2:
-                    PushScreen(state, ScreenId::Sources);
-                    break;
-                case 3:
+                case 1: PushScreen(state, ScreenId::Filters); break;
+                case 2: PushScreen(state, ScreenId::OnlineInfo); break;
+                case 3: PushScreen(state, ScreenId::Sources); break;
+                case 4:
                     state.refreshRequested = true;
                     ShowToast(state, "Refreshing catalog sources...", theme::kAccent, nowUs);
                     break;
-                case 4:
+                case 5:
                     state.backStack.clear();
                     state.screen = ScreenId::Home;
                     break;
-                case 5:
+                case 6:
                     PushScreen(state, ScreenId::Settings);
                     state.activeTab = TabId::Settings;
                     break;
-                case 6:
+                case 7:
                     PushScreen(state, ScreenId::About);
                     break;
-                default:
-                    break;
+                default: break;
             }
             state.dirty = true;
             return true;
@@ -214,9 +297,7 @@ bool HandleOverlayInput(AppState& state, PadButton button, uint64_t nowUs) {
     }
 
     if (state.overlay == OverlayId::Keyboard) {
-        if (state.oskNativeActive) {
-            return true;
-        }
+        if (state.oskNativeActive) return true;
         if (button == PadButton::Circle) {
             CancelOsk(state, nowUs);
             return true;

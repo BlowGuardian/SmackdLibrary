@@ -22,3 +22,14 @@
 - [ ] **Search Over the Real Catalog**: Open `Triangle -> Search & Filters`, search by partial name, accented characters, and `CUSA` Title ID via `sceImeDialog`. Verify 120 ms debounce responsiveness, prefix results ranked before substring matches, true match count vs 200-item display cap, and per-tab filter/sort persistence across relaunch.
 - [ ] **Grouping, Update Verdicts & Online Badges**: Focus a game with updates/DLC, press `Cross` to inspect linked updates (`Needed` / `Installed` / `Not Needed` / `Backport` / `Blocked`) and installed DLC greyed out; verify `OFFLINE` / `ONLINE RISKY` / `ONLINE ?` badges and `Online Play Risk Info` sheet.
 
+## Milestone 4 — Covers, Downloader, Queue & BGFT Install
+- [ ] **Async Covers & Smooth Scrolling**: Scroll rapidly through `Games`; confirm placeholder shows smoothly without flicker while loading, covers appear once decoded, and scrolling stays at 60fps.
+- [ ] **End-to-End Real Game Install**: Select a base game (`Game Only` or `Game + Update + DLC`), observe separate Download vs BGFT Install progress bars in `Queue`, confirm game installs, and verify `Launch` (`sceAppInstUtilLaunchApp`) and `Uninstall` (`sceAppInstUtilAppUnInstall`).
+- [ ] **0x80990033 GitHub-Hosted PKG Fallback**: Queue a GitHub-hosted `.pkg` (redirecting URL, e.g. Homebrew tab). Verify `smackd.log` records `0x80990033`, Queue switches automatically to direct ranged download to `.part`, verifies `\x7FCNT`, registers locally with BGFT, and completes install.
+- [ ] **Pause -> Reboot -> Resume**: Pause an active download in `Queue` (verify `.part` stays on disk), reboot or exit/relaunch `SmackdLibrary`, verify item resumes from `.part` via HTTP `206` + `Content-Range` / `ETag` validation.
+- [ ] **USB Destination**: Toggle destination to `/mnt/usb0/SmackdLibrary/dl/` (per-item or in Settings) with a FAT/exFAT drive inserted on `usb0` and confirm download writes to USB.
+- [ ] **Deliberate No-Space Refusal**: Queue a large title when free space is below required size; confirm pre-flight `sceAppInstUtilGetFreeSize` check refuses before starting transfer with `[DISK]` error.
+- [ ] **SHA-256 Hash-Mismatch Rejection**: Point a test catalog entry at a `.pkg` with a mismatched `sha256` field; verify downloader rejects and deletes the file with `[HASH]` error.
+- [ ] **No GoldHEN / BGFT Banner**: Test on un-jailbroken / non-BGFT environment (if applicable); verify Install actions are disabled cleanly with explanatory banner.
+
+

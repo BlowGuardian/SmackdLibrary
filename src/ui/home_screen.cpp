@@ -21,11 +21,11 @@ constexpr HomeAction kHomeActions[] = {
     {"Browse Games", "Commercial FPKG catalog", TabId::Games, ScreenId::Browse, false},
     {"Updates", "FW-checked title patches", TabId::Updates, ScreenId::Browse, false},
     {"DLC", "Add-on packages & status", TabId::DLC, ScreenId::Browse, false},
+    {"Download Queue", "Progress, pause/resume & BGFT", TabId::Games, ScreenId::Queue, true},
     {"Mods", "GoldHEN XML game patches", TabId::Mods, ScreenId::Browse, false},
     {"Cheats", "JSON / SHN / MC4 cheat drops", TabId::Cheats, ScreenId::Browse, false},
     {"Sources & Cache", "Edit URLs, retry & diagnostics", TabId::Settings, ScreenId::Sources, true},
-    {"Settings", "Paths, filters & preferences", TabId::Settings, ScreenId::Settings, false},
-    {"About", "Build info & legal notice", TabId::Games, ScreenId::About, true}
+    {"Settings", "Paths, filters & preferences", TabId::Settings, ScreenId::Settings, false}
 };
 constexpr int kHomeActionCount = static_cast<int>(sizeof(kHomeActions) / sizeof(kHomeActions[0]));
 

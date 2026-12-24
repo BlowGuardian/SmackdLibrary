@@ -21,6 +21,9 @@ void RenderChrome(DrawContext& ctx, const AppState& state) {
     if (state.offlineCacheBanner) {
         ctx.FillRoundedRect(482, 22, 190, 36, 10, theme::kStatusWarn, 45);
         ctx.DrawText("OFFLINE CACHE", 500, 47, DrawContext::Size18, theme::kStatusWarn, 160);
+    } else if (!state.bgftAvailable) {
+        ctx.FillRoundedRect(482, 22, 230, 36, 10, theme::kStatusError, 45);
+        ctx.DrawText("NO GOLDHEN / BGFT", 496, 47, DrawContext::Size18, theme::kStatusError, 200);
     }
 
     char rightHud[160];

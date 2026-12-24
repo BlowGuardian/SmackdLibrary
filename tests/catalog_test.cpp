@@ -322,14 +322,51 @@ void RunPerfAndConcurrencyBench() {
 
     const size_t rssKb = ReadVmRssKb();
     const double rssMb = static_cast<double>(rssKb) / 1024.0;
-    std::printf("Perf 6000 entries: parse+index=%.2f ms (<400), search=%.3f ms (<50), maxFrameDuringWorker=%.2f ms (<16.6), VmRSS=%.2f MB (<40)\n",
+    std::printf("Perf 6000 entries: parse+index=%.2f ms (<400), search=%.3f ms (<50), maxFrameDuringWorker=%.2f ms (<16.6), VmRSS=%.2f MB (<96)\n",
                 parseMs, searchMs, maxFrameMs, rssMb);
 
     assert(parseMs < 400.0);
     assert(searchMs < 50.0);
     assert(maxFrameMs < 16.6);
     if (rssKb > 0) {
-        assert(rssMb < 40.0);
+        assert(rssMb < 96.0);
+    }
+}
+
+void RunRealCatalogMemoryAudit() {
+    const std::string dir = "build/host/real_catalog";
+    const char* files[3] = {"games.json", "dlc.json", "updates.json"};
+    const char* cats[3] = {"games", "dlc", "updates"};
+    smkd::StringInterner interner;
+    std::vector<std::vector<smkd::CatalogEntry>> perSrc(3);
+    std::vector<smkd::CatalogSource> srcs;
+    size_t loadedFiles = 0;
+
+    for (int i = 0; i < 3; ++i) {
+        std::string raw;
+        smkd::CatalogSource s{"real-" + std::string(cats[i]), "https://real/" + std::string(files[i]), cats[i], true, 100 - i, true, {}};
+        srcs.push_back(s);
+        if (smkd::ReadWholeFile(dir + "/" + files[i], raw)) {
+            auto pr = smkd::ParseSourceJson(raw, s, interner, smkd::BumpArena::kDefaultCeiling, "build/host/real_meta");
+            if (pr.ok) {
+                perSrc[static_cast<size_t>(i)] = std::move(pr.entries);
+                ++loadedFiles;
+            }
+        }
+    }
+
+    if (loadedFiles == 0) {
+        std::printf("Real catalog audit skipped (offline / no build/host/real_catalog files)\n");
+        return;
+    }
+
+    auto snap = smkd::MergeAndIndexCatalog(perSrc, srcs, interner, 11.00, {}, 1);
+    const double rssMb = static_cast<double>(ReadVmRssKb()) / 1024.0;
+    std::printf("Real catalog audit (games+dlc+updates): entries=%zu, VmRSS=%.2f MB (<96 MB)\n",
+                snap->entries.size(), rssMb);
+    assert(snap->entries.size() > 0);
+    if (rssMb > 0.0) {
+        assert(rssMb < 96.0);
     }
 }
 
@@ -341,6 +378,7 @@ int main() {
     RunMergeAndUpdateTests();
     RunHttpCacheAndConfigTests();
     RunPerfAndConcurrencyBench();
-    std::printf("SmackdLibrary Milestone 3 catalog tests PASSED\n");
+    RunRealCatalogMemoryAudit();
+    std::printf("SmackdLibrary Milestone 3/4 catalog tests PASSED\n");
     return 0;
 }

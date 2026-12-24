@@ -143,6 +143,8 @@ bool InputController::DispatchButton(AppState& state, PadButton button, uint64_t
             return HandleFiltersInput(state, button, nowUs);
         case ScreenId::OnlineInfo:
             return HandleOnlineInfoInput(state, button, nowUs);
+        case ScreenId::Queue:
+            return HandleQueueInput(state, button, nowUs);
         case ScreenId::About:
             return HandleAboutInput(state, button, nowUs);
     }

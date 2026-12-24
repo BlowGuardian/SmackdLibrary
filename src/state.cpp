@@ -68,6 +68,7 @@ const char* ScreenName(ScreenId screen) {
         case ScreenId::Sources: return "Sources";
         case ScreenId::Filters: return "Filters";
         case ScreenId::OnlineInfo: return "Online Info";
+        case ScreenId::Queue: return "Queue";
         case ScreenId::About: return "About";
     }
     return "Home";
@@ -197,6 +198,11 @@ void RebuildDetailGroup(AppState& state) {
         const CatalogEntry& d = state.catalog->entries[idx];
         std::string label = d.contentId.size() >= 20 ? d.contentId.substr(20) : "";
         state.detailGroup.dlcInstalled.push_back(IsDlcInstalledOnDisk(state.detailGroup.titleId, label));
+    }
+
+    state.detailSidecar = TitleSidecar{};
+    if (base.hasSidecar) {
+        LoadTitleSidecar(state.cacheDir + "/meta", state.detailGroup.titleId, state.detailSidecar);
     }
 }
 

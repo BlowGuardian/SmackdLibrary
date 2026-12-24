@@ -40,6 +40,7 @@ public:
     void FillRoundedRect(int x, int y, int w, int h, int radius, uint32_t rgb, uint8_t alpha = 255);
     void StrokeRoundedRect(int x, int y, int w, int h, int radius, int thickness, uint32_t rgb, uint8_t alpha = 255);
     void DrawFocusRing(int x, int y, int w, int h, int radius, float animPhase);
+    void BlitImageBuffer(const ImageBuffer& img, int x, int y, int w, int h);
     void BlitPlaceholderCover(int x, int y, int w, int h);
 
     int MeasureText(const char* text, FontSizeIdx sizeIdx) const;

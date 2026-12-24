@@ -1,5 +1,5 @@
 // src/catalog.hpp
-// C++17 / jsmn arena catalog parser, merge/dedupe, accent-folded search, grouping, and background worker / PS4 + Host / SmackdLibrary target
+// C++17 / Lean jsmn arena catalog parser, lazy sidecars, merge/dedupe, search, and worker / PS4 + Host / SmackdLibrary target
 #pragma once
 
 #include "arena.hpp"
@@ -34,23 +34,29 @@ struct CatalogEntry {
     std::string url;
     std::string name;
     std::string foldedName; // pre-folded lowercase + accent-stripped at index time
-    std::string foldedId;   // lowercase titleId
     std::string version;
     std::string release;
     std::string coverUrl;
     std::string contentId;
-    std::string sizeText;
+    std::string sha256;     // optional package sha256 when provided by catalog
+    char sizeText[16]{};
 
     uint64_t sizeBytes = 0;
     double minFw = 0.0;
     long versionKey = -1;
-    uint64_t releaseKey = 0; // YYYYMMDD for fast sort
+    uint64_t releaseKey = 0;
     int topPriority = 0;
 
     bool backport = false;
     bool installed = false;
     bool favorite = false;
+    bool hasSidecar = false; // description & up to 4 screenshots stored lazily on disk
     OnlineState online = OnlineState::Unknown;
+};
+
+struct TitleSidecar {
+    std::string description;
+    std::vector<std::string> screenshots; // capped at 4 URLs
 };
 
 struct ParseResult {
@@ -83,12 +89,15 @@ std::string FoldAccentLower(const std::string& input);
 const char* OnlineBadgeText(OnlineState s);
 
 // Parses one source JSON document using jsmn + a single BumpArena (64 MB hard ceiling).
+// Optional sidecarDir writes descriptions + <=4 screenshots to disk lazily instead of keeping them in RAM.
 ParseResult ParseSourceJson(const std::string& jsonText,
                             const CatalogSource& source,
                             StringInterner& interner,
-                            size_t arenaCeiling = BumpArena::kDefaultCeiling);
+                            size_t arenaCeiling = BumpArena::kDefaultCeiling,
+                            const std::string& sidecarDir = "");
 
-// Merges parsed entries across enabled sources, builds title_id & category indices, and folds search fields.
+bool LoadTitleSidecar(const std::string& sidecarDir, const std::string& titleId, TitleSidecar& out);
+
 std::shared_ptr<CatalogSnapshot> MergeAndIndexCatalog(std::vector<std::vector<CatalogEntry>>& perSourceEntries,
                                                       const std::vector<CatalogSource>& sources,
                                                       StringInterner& interner,
@@ -96,7 +105,6 @@ std::shared_ptr<CatalogSnapshot> MergeAndIndexCatalog(std::vector<std::vector<Ca
                                                       const std::vector<std::string>& favorites,
                                                       uint64_t versionSeq);
 
-// Queries the active snapshot with filters, accent-insensitive prefix/substring ranking, and sorting.
 QueryResult QueryCatalog(const CatalogSnapshot& snap,
                          const std::string& category,
                          const TabFilterConfig& filter,

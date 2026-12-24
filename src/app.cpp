@@ -1,13 +1,16 @@
 // src/app.cpp
-// C++17 / Application lifecycle, background CatalogEngine worker, 120ms search debounce, and 60fps UI loop / PS4 + Host / SmackdLibrary target
+// C++17 / Application lifecycle, CoverCache, QueueManager, InstallerInit, and 60fps UI loop / PS4 + Host / SmackdLibrary target
 #include "app.hpp"
 #include "canvas.hpp"
 #include "catalog.hpp"
+#include "covers.hpp"
 #include "draw.hpp"
 #include "ime.hpp"
 #include "input.hpp"
+#include "installer.hpp"
 #include "log.hpp"
 #include "platform.hpp"
+#include "queue.hpp"
 #include "state.hpp"
 #include "theme.hpp"
 
@@ -98,6 +101,18 @@ int RunApplication(const SystemAssets& assets) {
     AppState state;
     InitAppState(state, GetFirmwareString(), GetFirmwareNumber(), display.FreeSpaceBytes("/user"), "/data/SmackdLibrary");
 
+    // Check BGFT / GoldHEN availability at startup
+    state.bgftAvailable = InstallerInit();
+    state.bgftBanner = InstallerDisableReason();
+
+    CoverCache coverCache;
+    coverCache.Init(state.dataDir + "/covers", state.caFile);
+    state.coverCache = &coverCache;
+
+    QueueManager queueMgr;
+    queueMgr.Init(state.dataDir, state.caFile, state.config.maxConnections);
+    state.queueMgr = &queueMgr;
+
     CatalogEngine catalogEngine;
     catalogEngine.StartRefresh(state.sources, state.cacheDir, state.caFile, state.consoleFw, state.config.favorites);
 
@@ -107,11 +122,11 @@ int RunApplication(const SystemAssets& assets) {
     sceSystemServiceHideSplashScreen();
 #endif
 
+    uint64_t lastQueuePollUs = 0;
     bool running = true;
     while (running) {
         const uint64_t frameStartUs = display.NowMicros();
 
-        // Sync completed background catalog fetch/parse snapshot
         auto latestSnap = catalogEngine.Snapshot();
         if (latestSnap && latestSnap->versionSeq != state.catalogVersionSeen) {
             state.catalog = latestSnap;
@@ -133,6 +148,13 @@ int RunApplication(const SystemAssets& assets) {
             state.searchDirty = false;
             RefreshActiveQuery(state);
             RebuildDetailGroup(state);
+        }
+
+        if (frameStartUs - lastQueuePollUs >= 150000ull) {
+            lastQueuePollUs = frameStartUs;
+            state.queueSnapshot = queueMgr.Snapshot();
+            state.queueThroughputBps = queueMgr.AggregateThroughputBps();
+            queueMgr.SetMaxConnections(state.config.maxConnections);
         }
 
         PollNativeIme(state, frameStartUs);
@@ -172,6 +194,9 @@ int RunApplication(const SystemAssets& assets) {
 #endif
     }
 
+    queueMgr.Shutdown();
+    coverCache.Shutdown();
+    InstallerShutdown();
     LogMessage(LogLevel::Info, "Exiting cleanly (frames=%llu, lastFrameUs=%llu, maxFrameUs=%llu)",
                static_cast<unsigned long long>(state.frameCounter),
                static_cast<unsigned long long>(state.lastFrameUs),

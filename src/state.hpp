@@ -4,6 +4,8 @@
 
 #include "catalog.hpp"
 #include "config.hpp"
+#include "covers.hpp"
+#include "queue.hpp"
 #include "sources.hpp"
 #include "updates_eval.hpp"
 
@@ -22,13 +24,15 @@ enum class ScreenId {
     Sources,
     Filters,
     OnlineInfo,
+    Queue,
     About
 };
 
 enum class OverlayId {
     None,
     Options,
-    Keyboard
+    Keyboard,
+    BundleSelect
 };
 
 enum class OskTarget {
@@ -130,6 +134,9 @@ struct AppState {
     int sourcesFocus = 0;
     int sourcesActionFocus = 0; // 0=Toggle, 1=Edit URL, 2=Up, 3=Down, 4=Delete, 5=Retry, 6=ClearCache, 7=Add, 8=Restore
     int filtersFocus = 0;
+    int queueFocus = 0;
+    int queueActionFocus = 0;
+    int bundleChoiceFocus = 0;
     int optionsFocus = 0;
 
     // Search + 120ms debounce
@@ -161,7 +168,16 @@ struct AppState {
     uint64_t catalogVersionSeen = 0;
     QueryResult activeQuery;
     DetailGroupData detailGroup;
+    TitleSidecar detailSidecar;
     bool refreshRequested = false;
+
+    // Covers, Queue & BGFT installer status
+    CoverCache* coverCache = nullptr;
+    QueueManager* queueMgr = nullptr;
+    std::vector<QueueItem> queueSnapshot;
+    uint64_t queueThroughputBps = 0;
+    bool bgftAvailable = true;
+    std::string bgftBanner;
 
     // Animation & performance telemetry
     float focusAnimPhase = 0.0f;

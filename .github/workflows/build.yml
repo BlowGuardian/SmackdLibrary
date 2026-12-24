@@ -49,6 +49,14 @@ jobs:
       - name: Setup OpenOrbis toolchain, PkgTool.Core, and libraries
         run: bash tools/ci/setup_toolchain.sh
 
+      - name: Fetch live Dinos17 catalog for memory audit
+        run: |
+          mkdir -p build/host/real_catalog
+          for f in games.json dlc.json updates.json; do
+            curl -fsSL --retry 2 "https://raw.githubusercontent.com/Dinos17/FPKGi-Catalog-Hub/main/ps4/${f}" \
+              -o "build/host/real_catalog/${f}" || true
+          done
+
       - name: Run host unit and asset smoke tests
         run: make host-test
 

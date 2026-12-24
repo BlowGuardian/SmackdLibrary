@@ -1,8 +1,10 @@
 // src/catalog.cpp
-// C++17 / jsmn arena catalog parser, merge/dedupe, accent-folded search, grouping, and background worker / PS4 + Host / SmackdLibrary target
+// C++17 / Lean jsmn arena catalog parser, lazy sidecars, merge/dedupe, search, and worker / PS4 + Host / SmackdLibrary target
 #include "catalog.hpp"
 #include "http.hpp"
 #include "log.hpp"
+#include "system.hpp"
+#include "cJSON.h"
 
 #define JSMN_PARENT_LINKS
 #define JSMN_STATIC
@@ -18,23 +20,21 @@
 namespace smkd {
 namespace {
 
-std::string FormatSizeText(uint64_t bytes) {
-    char buf[32];
+void FormatSizeTextBuf(uint64_t bytes, char* buf, size_t cap) {
     if (bytes == 0) {
-        return "?";
+        std::snprintf(buf, cap, "?");
+        return;
     }
     const double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
     if (gb >= 1.0) {
-        std::snprintf(buf, sizeof(buf), "%.1f GB", gb);
+        std::snprintf(buf, cap, "%.1f GB", gb);
     } else {
         const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
-        std::snprintf(buf, sizeof(buf), "%.0f MB", mb);
+        std::snprintf(buf, cap, "%.0f MB", mb);
     }
-    return buf;
 }
 
 uint64_t ParseReleaseKey(const std::string& rel) {
-    // Supports MM-DD-YYYY or YYYY-MM-DD
     unsigned a = 0, b = 0, c = 0;
     if (std::sscanf(rel.c_str(), "%u-%u-%u", &a, &b, &c) == 3) {
         if (a > 1000) {
@@ -100,7 +100,6 @@ bool TokenEquals(const char* js, const jsmntok_t& tok, const char* lit) {
     return std::strlen(lit) == len && std::strncmp(js + tok.start, lit, len) == 0;
 }
 
-// Advances token index past a complete JSON subtree (scalar, object, or array).
 int SkipTokenSubtree(const jsmntok_t* toks, int count, int idx) {
     if (idx >= count) {
         return count;
@@ -109,8 +108,8 @@ int SkipTokenSubtree(const jsmntok_t* toks, int count, int idx) {
     int cur = idx + 1;
     if (t.type == JSMN_OBJECT) {
         for (int i = 0; i < t.size && cur < count; ++i) {
-            cur = SkipTokenSubtree(toks, count, cur); // key
-            cur = SkipTokenSubtree(toks, count, cur); // val
+            cur = SkipTokenSubtree(toks, count, cur);
+            cur = SkipTokenSubtree(toks, count, cur);
         }
     } else if (t.type == JSMN_ARRAY) {
         for (int i = 0; i < t.size && cur < count; ++i) {
@@ -128,13 +127,9 @@ uint64_t ParseSizeToken(const char* js, const jsmntok_t& tok) {
     if (s.empty() || s == "null" || s[0] == '-') {
         return 0;
     }
-    // Tolerate huge numbers / scientific notation without overflow UB.
     char* end = nullptr;
     const double d = std::strtod(s.c_str(), &end);
-    if (end == s.c_str() || !std::isfinite(d) || d <= 0.0) {
-        return 0;
-    }
-    if (d > 1e15) {
+    if (end == s.c_str() || !std::isfinite(d) || d <= 0.0 || d > 1e15) {
         return 0;
     }
     return static_cast<uint64_t>(d);
@@ -163,6 +158,28 @@ OnlineState ParseOnlineToken(const char* js, const jsmntok_t& tok) {
     return OnlineState::Unknown;
 }
 
+void SaveTitleSidecar(const std::string& sidecarDir, const std::string& titleId, const TitleSidecar& sc) {
+    if (sidecarDir.empty() || (sc.description.empty() && sc.screenshots.empty())) {
+        return;
+    }
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_CreateObject(), cJSON_Delete);
+    if (!root) return;
+    if (!sc.description.empty()) {
+        cJSON_AddStringToObject(root.get(), "description", sc.description.c_str());
+    }
+    if (!sc.screenshots.empty()) {
+        cJSON* arr = cJSON_AddArrayToObject(root.get(), "screenshots");
+        for (size_t i = 0; i < sc.screenshots.size() && i < 4; ++i) {
+            cJSON_AddItemToArray(arr, cJSON_CreateString(sc.screenshots[i].c_str()));
+        }
+    }
+    char* txt = cJSON_PrintUnformatted(root.get());
+    if (txt) {
+        WriteWholeFile(sidecarDir + "/" + titleId + ".json", txt);
+        cJSON_free(txt);
+    }
+}
+
 bool ParseEntryObject(const char* js,
                       const jsmntok_t* toks,
                       int tokCount,
@@ -172,6 +189,7 @@ bool ParseEntryObject(const char* js,
                       uint16_t catId,
                       uint16_t srcId,
                       StringInterner& interner,
+                      const std::string& sidecarDir,
                       CatalogEntry& outEntry,
                       int& outNextIdx) {
     const jsmntok_t& obj = toks[objIdx];
@@ -190,32 +208,25 @@ bool ParseEntryObject(const char* js,
 
     std::string rawTitleId;
     std::string rawRegion = "UNK";
+    TitleSidecar sidecar;
     int cur = objIdx + 1;
 
     for (int p = 0; p < obj.size && cur < outNextIdx; ++p) {
         const jsmntok_t& kTok = toks[cur];
         const int valIdx = cur + 1;
-        if (valIdx >= outNextIdx) {
-            break;
-        }
+        if (valIdx >= outNextIdx) break;
         const jsmntok_t& vTok = toks[valIdx];
         const int nextCur = SkipTokenSubtree(toks, tokCount, valIdx);
 
         if (TokenEquals(js, kTok, "title_id") || TokenEquals(js, kTok, "titleId")) {
-            if (vTok.type == JSMN_STRING) {
-                rawTitleId = UnescapeJsonString(js, vTok.start, vTok.end);
-            }
+            if (vTok.type == JSMN_STRING) rawTitleId = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "name") || TokenEquals(js, kTok, "title")) {
             if (vTok.type == JSMN_STRING) {
                 outEntry.name = UnescapeJsonString(js, vTok.start, vTok.end);
-                if (outEntry.name.size() > 512) {
-                    outEntry.name.resize(512);
-                }
+                if (outEntry.name.size() > 512) outEntry.name.resize(512);
             }
         } else if (TokenEquals(js, kTok, "version")) {
-            if (vTok.type == JSMN_STRING) {
-                outEntry.version = UnescapeJsonString(js, vTok.start, vTok.end);
-            }
+            if (vTok.type == JSMN_STRING) outEntry.version = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "region")) {
             if (vTok.type == JSMN_STRING) {
                 std::string r = UnescapeJsonString(js, vTok.start, vTok.end);
@@ -223,9 +234,7 @@ bool ParseEntryObject(const char* js,
                 if (!r.empty()) rawRegion = r;
             }
         } else if (TokenEquals(js, kTok, "release")) {
-            if (vTok.type == JSMN_STRING) {
-                outEntry.release = UnescapeJsonString(js, vTok.start, vTok.end);
-            }
+            if (vTok.type == JSMN_STRING) outEntry.release = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "size")) {
             outEntry.sizeBytes = ParseSizeToken(js, vTok);
         } else if (TokenEquals(js, kTok, "min_fw")) {
@@ -233,13 +242,11 @@ bool ParseEntryObject(const char* js,
                 outEntry.minFw = ParseFwValue(std::string(js + vTok.start, static_cast<size_t>(vTok.end - vTok.start)));
             }
         } else if (TokenEquals(js, kTok, "cover_url") || TokenEquals(js, kTok, "posterUrl")) {
-            if (vTok.type == JSMN_STRING) {
-                outEntry.coverUrl = UnescapeJsonString(js, vTok.start, vTok.end);
-            }
+            if (vTok.type == JSMN_STRING) outEntry.coverUrl = UnescapeJsonString(js, vTok.start, vTok.end);
         } else if (TokenEquals(js, kTok, "content_id")) {
-            if (vTok.type == JSMN_STRING) {
-                outEntry.contentId = UnescapeJsonString(js, vTok.start, vTok.end);
-            }
+            if (vTok.type == JSMN_STRING) outEntry.contentId = UnescapeJsonString(js, vTok.start, vTok.end);
+        } else if (TokenEquals(js, kTok, "sha256") || TokenEquals(js, kTok, "pkg_sha256")) {
+            if (vTok.type == JSMN_STRING) outEntry.sha256 = FoldAccentLower(UnescapeJsonString(js, vTok.start, vTok.end));
         } else if (TokenEquals(js, kTok, "backport")) {
             outEntry.backport = ParseBoolToken(js, vTok, false);
         } else if (TokenEquals(js, kTok, "online")) {
@@ -247,6 +254,19 @@ bool ParseEntryObject(const char* js,
         } else if (TokenEquals(js, kTok, "downloadSource")) {
             if (vTok.type == JSMN_STRING && outEntry.url.empty()) {
                 outEntry.url = UnescapeJsonString(js, vTok.start, vTok.end);
+            }
+        } else if (TokenEquals(js, kTok, "description")) {
+            if (vTok.type == JSMN_STRING && !sidecarDir.empty()) {
+                sidecar.description = UnescapeJsonString(js, vTok.start, vTok.end);
+                if (sidecar.description.size() > 4096) sidecar.description.resize(4096);
+            }
+        } else if (TokenEquals(js, kTok, "screenshots") && vTok.type == JSMN_ARRAY && !sidecarDir.empty()) {
+            int sCur = valIdx + 1;
+            for (int s = 0; s < vTok.size && sCur < nextCur && sidecar.screenshots.size() < 4; ++s) {
+                if (toks[sCur].type == JSMN_STRING) {
+                    sidecar.screenshots.push_back(UnescapeJsonString(js, toks[sCur].start, toks[sCur].end));
+                }
+                sCur = SkipTokenSubtree(toks, tokCount, sCur);
             }
         } else if (TokenEquals(js, kTok, "genres") && vTok.type == JSMN_ARRAY) {
             int gCur = valIdx + 1;
@@ -272,9 +292,13 @@ bool ParseEntryObject(const char* js,
     outEntry.regionId = interner.Intern(rawRegion);
     outEntry.versionKey = ParseVersionKey(outEntry.version);
     outEntry.releaseKey = ParseReleaseKey(outEntry.release);
-    outEntry.sizeText = FormatSizeText(outEntry.sizeBytes);
+    FormatSizeTextBuf(outEntry.sizeBytes, outEntry.sizeText, sizeof(outEntry.sizeText));
     outEntry.foldedName = FoldAccentLower(outEntry.name);
-    outEntry.foldedId = FoldAccentLower(outEntry.titleId.CStr());
+
+    if (!sidecarDir.empty() && (!sidecar.description.empty() || !sidecar.screenshots.empty())) {
+        SaveTitleSidecar(sidecarDir, outEntry.titleId.CStr(), sidecar);
+        outEntry.hasSidecar = true;
+    }
     return true;
 }
 
@@ -289,6 +313,23 @@ std::string MakeMergeKey(const CatalogEntry& e, const StringInterner& interner) 
     return cat + "|" + e.titleId.CStr();
 }
 
+bool TitleIdStartsWithCaseInsensitive(const char* titleId, const std::string& qLower) {
+    if (qLower.empty() || qLower.size() > 9) return false;
+    for (size_t i = 0; i < qLower.size(); ++i) {
+        const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(titleId[i])));
+        if (c == '\0' || c != qLower[i]) return false;
+    }
+    return true;
+}
+
+bool TitleIdContainsCaseInsensitive(const char* titleId, const std::string& qLower) {
+    char low[10]{};
+    for (int i = 0; i < 9 && titleId[i]; ++i) {
+        low[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(titleId[i])));
+    }
+    return std::string(low).find(qLower) != std::string::npos;
+}
+
 } // namespace
 
 std::string FoldAccentLower(const std::string& input) {
@@ -301,7 +342,6 @@ std::string FoldAccentLower(const std::string& input) {
             ++i;
             continue;
         }
-        // Decode UTF-8 sequence (2..4 bytes) and fold common Latin accented characters to ASCII.
         uint32_t cp = 0;
         size_t len = 1;
         if ((c & 0xE0u) == 0xC0u && i + 1 < input.size()) {
@@ -325,7 +365,6 @@ std::string FoldAccentLower(const std::string& input) {
         else if ((cp >= 0xD9u && cp <= 0xDCu) || (cp >= 0xF9u && cp <= 0xFCu)) out.push_back('u');
         else if (cp == 0xDDu || cp == 0xFDu || cp == 0xFFu) out.push_back('y');
         else if (cp == 0xDFu) { out.push_back('s'); out.push_back('s'); }
-        // Symbols like ™ / ® / emoji are ignored for accent-insensitive search matching.
     }
     return out;
 }
@@ -339,19 +378,43 @@ const char* OnlineBadgeText(OnlineState s) {
     return "ONLINE ?";
 }
 
+bool LoadTitleSidecar(const std::string& sidecarDir, const std::string& titleId, TitleSidecar& out) {
+    out = TitleSidecar{};
+    if (sidecarDir.empty() || titleId.empty()) return false;
+    std::string raw;
+    if (!ReadWholeFile(sidecarDir + "/" + titleId + ".json", raw)) return false;
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_ParseWithLength(raw.c_str(), raw.size()), cJSON_Delete);
+    if (!root || !cJSON_IsObject(root.get())) return false;
+    if (const cJSON* d = cJSON_GetObjectItemCaseSensitive(root.get(), "description"); cJSON_IsString(d) && d->valuestring) {
+        out.description = d->valuestring;
+    }
+    if (const cJSON* arr = cJSON_GetObjectItemCaseSensitive(root.get(), "screenshots"); cJSON_IsArray(arr)) {
+        for (const cJSON* it = arr->child; it && out.screenshots.size() < 4; it = it->next) {
+            if (cJSON_IsString(it) && it->valuestring) {
+                out.screenshots.emplace_back(it->valuestring);
+            }
+        }
+    }
+    return true;
+}
+
 ParseResult ParseSourceJson(const std::string& jsonText,
                             const CatalogSource& source,
                             StringInterner& interner,
-                            size_t arenaCeiling) {
+                            size_t arenaCeiling,
+                            const std::string& sidecarDir) {
     ParseResult res;
     if (jsonText.empty()) {
         res.error = "Empty JSON document";
         return res;
     }
 
+    if (!sidecarDir.empty()) {
+        EnsureDirectoryTree(sidecarDir);
+    }
+
     const char* js = jsonText.data();
     size_t len = jsonText.size();
-    // Strip UTF-8 BOM if present
     if (len >= 3 && static_cast<unsigned char>(js[0]) == 0xEF &&
         static_cast<unsigned char>(js[1]) == 0xBB && static_cast<unsigned char>(js[2]) == 0xBF) {
         js += 3;
@@ -362,7 +425,6 @@ ParseResult ParseSourceJson(const std::string& jsonText,
         return res;
     }
 
-    // Pass 1: count tokens with jsmn without allocating tokens, then allocate ONE BumpArena up to 64MB ceiling.
     jsmn_parser counter;
     jsmn_init(&counter);
     const int neededTokens = jsmn_parse(&counter, js, len, nullptr, 0);
@@ -407,7 +469,6 @@ ParseResult ParseSourceJson(const std::string& jsonText,
     const uint16_t catId = interner.Intern(source.category);
     const uint16_t srcId = interner.Intern(source.id);
 
-    // Find "DATA" object or "packages" array at root
     int cur = 1;
     bool foundContainer = false;
     for (int k = 0; k < toks[0].size && cur < tokCount; ++k) {
@@ -428,7 +489,7 @@ ParseResult ParseSourceJson(const std::string& jsonText,
                 std::string pkgUrl = (urlTok.type == JSMN_STRING) ? UnescapeJsonString(js, urlTok.start, urlTok.end) : "";
                 CatalogEntry entry;
                 int afterObj = objIdx;
-                if (ParseEntryObject(js, toks, tokCount, objIdx, pkgUrl, source, catId, srcId, interner, entry, afterObj)) {
+                if (ParseEntryObject(js, toks, tokCount, objIdx, pkgUrl, source, catId, srcId, interner, sidecarDir, entry, afterObj)) {
                     res.entries.push_back(std::move(entry));
                 } else {
                     ++res.skippedCount;
@@ -445,7 +506,7 @@ ParseResult ParseSourceJson(const std::string& jsonText,
             for (int e = 0; e < valTok.size && eCur < nextCur; ++e) {
                 CatalogEntry entry;
                 int afterObj = eCur;
-                if (ParseEntryObject(js, toks, tokCount, eCur, "", source, catId, srcId, interner, entry, afterObj)) {
+                if (ParseEntryObject(js, toks, tokCount, eCur, "", source, catId, srcId, interner, sidecarDir, entry, afterObj)) {
                     res.entries.push_back(std::move(entry));
                 } else {
                     ++res.skippedCount;
@@ -465,7 +526,7 @@ ParseResult ParseSourceJson(const std::string& jsonText,
 
     res.ok = true;
     res.parsedCount = res.entries.size();
-    return res; // BumpArena frees wholesale on scope exit
+    return res;
 }
 
 std::shared_ptr<CatalogSnapshot> MergeAndIndexCatalog(std::vector<std::vector<CatalogEntry>>& perSourceEntries,
@@ -533,7 +594,7 @@ QueryResult QueryCatalog(const CatalogSnapshot& snap,
     const std::string qFolded = FoldAccentLower(searchQuery);
     struct RankedIdx {
         size_t idx;
-        int rank; // 0 = exact/prefix match, 1 = substring match
+        int rank;
     };
     std::vector<RankedIdx> matches;
     matches.reserve(catIt->second.size());
@@ -571,11 +632,11 @@ QueryResult QueryCatalog(const CatalogSnapshot& snap,
         int rank = 0;
         if (!qFolded.empty()) {
             const bool namePrefix = e.foldedName.compare(0, qFolded.size(), qFolded) == 0;
-            const bool idPrefix = e.foldedId.compare(0, qFolded.size(), qFolded) == 0;
+            const bool idPrefix = TitleIdStartsWithCaseInsensitive(e.titleId.CStr(), qFolded);
             if (namePrefix || idPrefix) {
                 rank = 0;
             } else if (e.foldedName.find(qFolded) != std::string::npos ||
-                       e.foldedId.find(qFolded) != std::string::npos) {
+                       TitleIdContainsCaseInsensitive(e.titleId.CStr(), qFolded)) {
                 rank = 1;
             } else {
                 continue;
@@ -674,6 +735,7 @@ void CatalogEngine::StartRefresh(const std::vector<CatalogSource>& sources,
         int enabledCatalogSources = 0;
         int failedCatalogSources = 0;
         std::string firstError;
+        const std::string sidecarDir = cacheDir + "/meta";
 
         for (size_t i = 0; i < srcList.size(); ++i) {
             if (cancel_.load()) {
@@ -702,7 +764,7 @@ void CatalogEngine::StartRefresh(const std::vector<CatalogSource>& sources,
                 continue;
             }
 
-            ParseResult pr = ParseSourceJson(fetched.body, src, interner);
+            ParseResult pr = ParseSourceJson(fetched.body, src, interner, BumpArena::kDefaultCeiling, sidecarDir);
             src.diag.entryCount = pr.parsedCount;
             src.diag.skippedCount = pr.skippedCount;
             if (!pr.ok) {
