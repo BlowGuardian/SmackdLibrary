@@ -113,7 +113,7 @@ private:
 class StringInterner {
 public:
     StringInterner() {
-        Intern(""); // ID 0 is always empty string
+        pool_.emplace_back(""); // ID 0 is always empty string
     }
 
     uint16_t Intern(const std::string& s) {
@@ -149,7 +149,7 @@ public:
     void Clear() {
         pool_.clear();
         index_.clear();
-        Intern("");
+        pool_.emplace_back("");
     }
 
 private:
