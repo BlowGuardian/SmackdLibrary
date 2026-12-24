@@ -22,7 +22,7 @@ LD          := ld.lld
 PS4_CPPS    := $(filter-out src/platform_host.cpp,$(wildcard src/*.cpp src/ui/*.cpp))
 PS4_OBJS    := $(patsubst src/%.cpp,$(INTDIR)/%.o,$(PS4_CPPS)) $(INTDIR)/cJSON.o
 
-COMMON_INC  := -Isrc -Ithird_party/cjson -Ithird_party/stb -DSMKD_BUILD_COMMIT=\"$(GIT_COMMIT)\"
+COMMON_INC  := -Isrc -Ithird_party/cjson -Ithird_party/stb -Ithird_party/jsmn -DSMKD_BUILD_COMMIT=\"$(GIT_COMMIT)\"
 PS4_FLAGS   := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
                -D__ORBIS__ -D__PS4__ -D_POSIX_C_SOURCE=200809L \
                -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include $(COMMON_INC)
@@ -87,8 +87,10 @@ host-test: | $(HOST_DIR)
 	$(HOST_CC) -O2 -Wall -Wextra -Ithird_party/cjson -c third_party/cjson/cJSON.c -o $(HOST_DIR)/cJSON.o
 	$(HOST_CXX) $(HOST_FLAGS) $(HOST_CPPS) tests/smoke_test.cpp $(HOST_DIR)/cJSON.o -o $(HOST_DIR)/smoke_test $(HOST_LIBS)
 	$(HOST_CXX) $(HOST_FLAGS) $(HOST_CPPS) tests/ui_test.cpp $(HOST_DIR)/cJSON.o -o $(HOST_DIR)/ui_test $(HOST_LIBS)
+	$(HOST_CXX) $(HOST_FLAGS) $(HOST_CPPS) tests/catalog_test.cpp $(HOST_DIR)/cJSON.o -o $(HOST_DIR)/catalog_test $(HOST_LIBS)
 	./$(HOST_DIR)/smoke_test
 	./$(HOST_DIR)/ui_test
+	./$(HOST_DIR)/catalog_test
 
 clean:
 	rm -rf build eboot.bin pkg.gp4 sce_sys/param.sfo *.pkg dist

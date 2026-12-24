@@ -84,12 +84,10 @@ std::vector<PadButton> InputController::ProcessRaw(const RawPadState& raw, uint6
 }
 
 bool InputController::DispatchButton(AppState& state, PadButton button, uint64_t nowUs) {
-    // Active overlay always captures input first
     if (state.overlay != OverlayId::None) {
         return HandleOverlayInput(state, button, nowUs);
     }
 
-    // Global Triangle opens Options overlay on any screen
     if (button == PadButton::Triangle) {
         state.overlay = OverlayId::Options;
         state.optionsFocus = 0;
@@ -97,7 +95,6 @@ bool InputController::DispatchButton(AppState& state, PadButton button, uint64_t
         return true;
     }
 
-    // Global Circle backs out one level; exits cleanly at root Home
     if (button == PadButton::Circle) {
         if (!PopScreen(state)) {
             if (state.screen != ScreenId::Home) {
@@ -110,7 +107,6 @@ bool InputController::DispatchButton(AppState& state, PadButton button, uint64_t
         return true;
     }
 
-    // Tab-level navigation (L1/R1 cycles 1, L2/R2 jumps 5)
     if (state.screen == ScreenId::Browse || state.screen == ScreenId::Settings || state.screen == ScreenId::Home) {
         const int tabCount = static_cast<int>(TabId::Count);
         const int cur = static_cast<int>(state.activeTab);
@@ -141,6 +137,12 @@ bool InputController::DispatchButton(AppState& state, PadButton button, uint64_t
             return HandleDetailInput(state, button, nowUs);
         case ScreenId::Settings:
             return HandleSettingsInput(state, button, nowUs);
+        case ScreenId::Sources:
+            return HandleSourcesInput(state, button, nowUs);
+        case ScreenId::Filters:
+            return HandleFiltersInput(state, button, nowUs);
+        case ScreenId::OnlineInfo:
+            return HandleOnlineInfoInput(state, button, nowUs);
         case ScreenId::About:
             return HandleAboutInput(state, button, nowUs);
     }

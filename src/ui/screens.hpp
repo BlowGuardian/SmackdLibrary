@@ -9,10 +9,8 @@
 
 namespace smkd {
 
-// Chrome
 void RenderChrome(DrawContext& ctx, const AppState& state);
 
-// Screens
 void RenderHomeScreen(DrawContext& ctx, const AppState& state);
 bool HandleHomeInput(AppState& state, PadButton button, uint64_t nowUs);
 
@@ -25,10 +23,18 @@ bool HandleDetailInput(AppState& state, PadButton button, uint64_t nowUs);
 void RenderSettingsScreen(DrawContext& ctx, const AppState& state);
 bool HandleSettingsInput(AppState& state, PadButton button, uint64_t nowUs);
 
+void RenderSourcesScreen(DrawContext& ctx, const AppState& state);
+bool HandleSourcesInput(AppState& state, PadButton button, uint64_t nowUs);
+
+void RenderFiltersScreen(DrawContext& ctx, const AppState& state);
+bool HandleFiltersInput(AppState& state, PadButton button, uint64_t nowUs);
+
+void RenderOnlineInfoScreen(DrawContext& ctx, const AppState& state);
+bool HandleOnlineInfoInput(AppState& state, PadButton button, uint64_t nowUs);
+
 void RenderAboutScreen(DrawContext& ctx, const AppState& state);
 bool HandleAboutInput(AppState& state, PadButton button, uint64_t nowUs);
 
-// Overlays & Toasts
 void RenderActiveOverlay(DrawContext& ctx, const AppState& state);
 bool HandleOverlayInput(AppState& state, PadButton button, uint64_t nowUs);
 void RenderToast(DrawContext& ctx, const ToastState& toast);

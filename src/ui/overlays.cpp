@@ -1,5 +1,5 @@
 // src/ui/overlays.cpp
-// C++17 / Triangle Options modal, fallback controller OSK, and Toast renderer / PS4 + Host / SmackdLibrary target
+// C++17 / Triangle Options modal, unified OSK overlay (Search, Sources, Settings), and Toast renderer / PS4 + Host / SmackdLibrary target
 #include "ui/screens.hpp"
 #include "ime.hpp"
 #include "input.hpp"
@@ -12,11 +12,11 @@ namespace smkd {
 namespace {
 
 constexpr const char* kOptionsLabels[] = {
+    "Search & Filters",
+    "Online Play Risk Info",
+    "Sources & Diagnostics",
+    "Refresh All Catalogs",
     "Go to Home",
-    "Browse: Normal (5,000 rows)",
-    "Browse: Loading State",
-    "Browse: Empty State",
-    "Browse: Error State",
     "Open Settings",
     "Open About",
     "Close Options"
@@ -32,26 +32,56 @@ constexpr const char* kOskRows[4] = {
 constexpr int kOskCols = 14;
 constexpr int kOskRowCount = 4;
 
-void ApplyOskTextToSetting(AppState& state, const std::string& confirmedText, uint64_t nowUs) {
-    if (state.oskTargetSettingRow >= 0 &&
-        state.oskTargetSettingRow < static_cast<int>(state.settingsRows.size())) {
-        SettingRow& row = state.settingsRows[static_cast<size_t>(state.oskTargetSettingRow)];
+void ApplyOskText(AppState& state, const std::string& confirmedText, uint64_t nowUs) {
+    if (state.oskTarget == OskTarget::SettingRow &&
+        state.oskTargetIdx >= 0 &&
+        state.oskTargetIdx < static_cast<int>(state.settingsRows.size())) {
+        SettingRow& row = state.settingsRows[static_cast<size_t>(state.oskTargetIdx)];
         row.textVal = confirmedText;
-        state.settingsFocus = state.oskTargetSettingRow;
+        state.settingsFocus = state.oskTargetIdx;
+        SyncConfigFromSettings(state);
         ShowToast(state, std::string("Updated ") + row.label, theme::kStatusOk, nowUs);
+    } else if (state.oskTarget == OskTarget::SearchQuery) {
+        state.searchQuery = confirmedText;
+        state.searchDirty = true;
+        state.searchDebounceAtUs = nowUs + 120000ull; // 120ms debounce
+        ShowToast(state, confirmedText.empty() ? "Search cleared" : ("Searching: " + confirmedText), theme::kAccent, nowUs);
+    } else if (state.oskTarget == OskTarget::SourceEditUrl &&
+               state.oskTargetIdx >= 0 &&
+               state.oskTargetIdx < static_cast<int>(state.sources.size())) {
+        state.sources[static_cast<size_t>(state.oskTargetIdx)].url = confirmedText;
+        SaveSources(state.dataDir + "/sources.json", state.sources);
+        state.refreshRequested = true;
+        ShowToast(state, "Updated source URL", theme::kStatusOk, nowUs);
+    } else if (state.oskTarget == OskTarget::SourceAddUrl && !confirmedText.empty()) {
+        CatalogSource s;
+        s.id = "custom-" + std::to_string(state.sources.size() + 1);
+        s.url = confirmedText;
+        s.category = "games";
+        s.enabled = true;
+        s.priority = 70;
+        s.isDefault = false;
+        state.sources.push_back(std::move(s));
+        SaveSources(state.dataDir + "/sources.json", state.sources);
+        state.refreshRequested = true;
+        ShowToast(state, "Added custom source", theme::kStatusOk, nowUs);
     }
-    state.oskTargetSettingRow = -1;
+
+    state.oskTarget = OskTarget::None;
+    state.oskTargetIdx = -1;
     state.oskNativeActive = false;
     state.overlay = OverlayId::None;
     state.dirty = true;
 }
 
 void CancelOsk(AppState& state, uint64_t nowUs) {
-    if (state.oskTargetSettingRow >= 0 &&
-        state.oskTargetSettingRow < static_cast<int>(state.settingsRows.size())) {
-        state.settingsFocus = state.oskTargetSettingRow;
+    if (state.oskTarget == OskTarget::SettingRow &&
+        state.oskTargetIdx >= 0 &&
+        state.oskTargetIdx < static_cast<int>(state.settingsRows.size())) {
+        state.settingsFocus = state.oskTargetIdx;
     }
-    state.oskTargetSettingRow = -1;
+    state.oskTarget = OskTarget::None;
+    state.oskTargetIdx = -1;
     state.oskNativeActive = false;
     state.overlay = OverlayId::None;
     ShowToast(state, "Edit cancelled", theme::kTextSecondary, nowUs);
@@ -125,7 +155,7 @@ void RenderActiveOverlay(DrawContext& ctx, const AppState& state) {
                 ctx.DrawText(keyTxt, cx + 24, cy + 38, DrawContext::Size22, theme::kTextPrimary, cellW - 8);
             }
         }
-        ctx.DrawText("Cross: Type / <OK> (bottom-right)   |   Square: Backspace   |   Circle: Cancel",
+        ctx.DrawText("Cross: Type / <OK>   |   Options: Confirm   |   Square: Backspace   |   Circle: Cancel",
                      kx + 36, ky + kh - 32, DrawContext::Size18, theme::kTextSecondary, kw - 72);
     }
 }
@@ -151,24 +181,21 @@ bool HandleOverlayInput(AppState& state, PadButton button, uint64_t nowUs) {
             state.overlay = OverlayId::None;
             switch (state.optionsFocus) {
                 case 0:
-                    state.backStack.clear();
-                    state.screen = ScreenId::Home;
+                    PushScreen(state, ScreenId::Filters);
                     break;
                 case 1:
-                    state.gridMode = GridStatusMode::Normal;
-                    SwitchTab(state, TabId::Games);
+                    PushScreen(state, ScreenId::OnlineInfo);
                     break;
                 case 2:
-                    state.gridMode = GridStatusMode::Loading;
-                    SwitchTab(state, TabId::Games);
+                    PushScreen(state, ScreenId::Sources);
                     break;
                 case 3:
-                    state.gridMode = GridStatusMode::Empty;
-                    SwitchTab(state, TabId::Games);
+                    state.refreshRequested = true;
+                    ShowToast(state, "Refreshing catalog sources...", theme::kAccent, nowUs);
                     break;
                 case 4:
-                    state.gridMode = GridStatusMode::Error;
-                    SwitchTab(state, TabId::Games);
+                    state.backStack.clear();
+                    state.screen = ScreenId::Home;
                     break;
                 case 5:
                     PushScreen(state, ScreenId::Settings);
@@ -212,11 +239,11 @@ bool HandleOverlayInput(AppState& state, PadButton button, uint64_t nowUs) {
             state.oskRow = WrapIndex(state.oskRow, +1, kOskRowCount);
             state.dirty = true;
         } else if (button == PadButton::Options) {
-            ApplyOskTextToSetting(state, state.oskBuffer, nowUs);
+            ApplyOskText(state, state.oskBuffer, nowUs);
         } else if (button == PadButton::Cross) {
             const char ch = kOskRows[state.oskRow][state.oskCol];
             if (state.oskRow == 3 && state.oskCol >= 9 && state.oskCol <= 12) {
-                ApplyOskTextToSetting(state, state.oskBuffer, nowUs);
+                ApplyOskText(state, state.oskBuffer, nowUs);
             } else if (state.oskBuffer.size() < 255) {
                 state.oskBuffer.push_back(ch);
                 state.dirty = true;
@@ -228,7 +255,7 @@ bool HandleOverlayInput(AppState& state, PadButton button, uint64_t nowUs) {
 }
 
 void RenderToast(DrawContext& ctx, const ToastState& toast) {
-    const int tw = std::min(900, std::max(320, ctx.MeasureText(toast.message.c_str(), DrawContext::Size22) + 64));
+    const int tw = std::min(960, std::max(320, ctx.MeasureText(toast.message.c_str(), DrawContext::Size22) + 64));
     const int th = 54;
     const int tx = (theme::kScreenW - tw) / 2;
     const int ty = 936;

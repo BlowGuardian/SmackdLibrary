@@ -1,8 +1,14 @@
 // src/state.hpp
-// C++17 / Application state, screens, tabs, synthetic grid items, and settings / PS4 + Host / SmackdLibrary target
+// C++17 / Application state, screens, 14 tabs, catalog snapshot, filters, and settings / PS4 + Host / SmackdLibrary target
 #pragma once
 
+#include "catalog.hpp"
+#include "config.hpp"
+#include "sources.hpp"
+#include "updates_eval.hpp"
+
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -13,6 +19,9 @@ enum class ScreenId {
     Browse,
     Detail,
     Settings,
+    Sources,
+    Filters,
+    OnlineInfo,
     About
 };
 
@@ -20,6 +29,14 @@ enum class OverlayId {
     None,
     Options,
     Keyboard
+};
+
+enum class OskTarget {
+    None,
+    SettingRow,
+    SearchQuery,
+    SourceEditUrl,
+    SourceAddUrl
 };
 
 enum class TabId : int {
@@ -73,18 +90,6 @@ struct SettingRow {
     std::string textVal;
 };
 
-struct SyntheticItem {
-    char title[64]{};
-    char titleId[16]{};
-    char region[8]{};
-    char version[12]{};
-    char sizeText[16]{};
-    uint64_t sizeBytes = 0;
-    TabId tab = TabId::Games;
-    bool onlineRisky = false;
-    bool favorite = false;
-};
-
 struct StatusStripInfo {
     std::string firmware = "11.00";
     uint64_t freeBytes = 0;
@@ -99,9 +104,15 @@ struct ToastState {
     uint64_t expiresAtUs = 0;
 };
 
-struct AppState {
-    static constexpr size_t kSyntheticCount = 5000;
+struct DetailGroupData {
+    std::string titleId;
+    std::string installedVersion;
+    std::vector<UpdateEvaluation> updates;
+    std::vector<size_t> dlcs;
+    std::vector<bool> dlcInstalled;
+};
 
+struct AppState {
     ScreenId screen = ScreenId::Home;
     std::vector<ScreenId> backStack;
     OverlayId overlay = OverlayId::None;
@@ -113,21 +124,44 @@ struct AppState {
     int homeFocus = 0;
     int gridFocus = 0;
     int gridTopRow = 0;
-    int detailButtonFocus = 0; // 0=Download, 1=Install, 2=Details
-    int settingsFocus = 1;     // skips section header 0
+    int detailButtonFocus = 0; // 0=Queue Game+Update+DLC, 1=Install Needed Updates, 2=Download, 3=Online Info
+    int settingsFocus = 1;
     int settingsScroll = 0;
+    int sourcesFocus = 0;
+    int sourcesActionFocus = 0; // 0=Toggle, 1=Edit URL, 2=Up, 3=Down, 4=Delete, 5=Retry, 6=ClearCache, 7=Add, 8=Restore
+    int filtersFocus = 0;
     int optionsFocus = 0;
 
-    // Fallback OSK cursor state (when sceImeDialog is unavailable)
+    // Search + 120ms debounce
+    std::string searchQuery;
+    bool searchDirty = false;
+    uint64_t searchDebounceAtUs = 0;
+
+    // OSK state
+    OskTarget oskTarget = OskTarget::None;
     int oskRow = 0;
     int oskCol = 0;
     std::string oskTitle;
     std::string oskBuffer;
-    int oskTargetSettingRow = -1;
+    int oskTargetIdx = -1;
     bool oskNativeActive = false;
 
-    GridStatusMode gridMode = GridStatusMode::Normal;
-    std::string gridErrorMessage = "Simulated catalog offline / unreachable (press Triangle -> Normal to restore)";
+    GridStatusMode gridMode = GridStatusMode::Loading;
+    std::string gridErrorMessage;
+    bool offlineCacheBanner = false;
+
+    // Catalog, config, and sources
+    std::string dataDir = "/data/SmackdLibrary";
+    std::string cacheDir = "/data/SmackdLibrary/cache";
+    std::string caFile = "/data/SmackdLibrary/cacert.pem";
+    double consoleFw = 11.00;
+    AppConfig config;
+    std::vector<CatalogSource> sources;
+    std::shared_ptr<const CatalogSnapshot> catalog;
+    uint64_t catalogVersionSeen = 0;
+    QueryResult activeQuery;
+    DetailGroupData detailGroup;
+    bool refreshRequested = false;
 
     // Animation & performance telemetry
     float focusAnimPhase = 0.0f;
@@ -138,14 +172,20 @@ struct AppState {
 
     StatusStripInfo status;
     ToastState toast;
-
-    std::vector<SyntheticItem> syntheticItems;
     std::vector<SettingRow> settingsRows;
 };
 
 const char* TabName(TabId tab);
+const char* TabCategoryKey(TabId tab);
 const char* ScreenName(ScreenId screen);
-void InitAppState(AppState& state, const std::string& fw, uint64_t freeBytes);
+
+void InitAppState(AppState& state, const std::string& fw, double consoleFw, uint64_t freeBytes,
+                  const std::string& dataDir = "/data/SmackdLibrary");
+void RefreshActiveQuery(AppState& state);
+void RebuildDetailGroup(AppState& state);
+void SyncSettingsFromConfig(AppState& state);
+void SyncConfigFromSettings(AppState& state);
+
 void PushScreen(AppState& state, ScreenId next);
 bool PopScreen(AppState& state);
 void SwitchTab(AppState& state, TabId next);

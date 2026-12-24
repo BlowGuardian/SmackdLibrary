@@ -1,7 +1,8 @@
 // src/app.cpp
-// C++17 / Application lifecycle, 60fps UI loop, and frame timing / PS4 + Host / SmackdLibrary target
+// C++17 / Application lifecycle, background CatalogEngine worker, 120ms search debounce, and 60fps UI loop / PS4 + Host / SmackdLibrary target
 #include "app.hpp"
 #include "canvas.hpp"
+#include "catalog.hpp"
 #include "draw.hpp"
 #include "ime.hpp"
 #include "input.hpp"
@@ -18,15 +19,6 @@
 namespace smkd {
 namespace {
 
-bool IsFocusAnimEnabled(const AppState& state) {
-    for (const auto& r : state.settingsRows) {
-        if (r.kind == SettingRowKind::Toggle && std::string(r.label) == "Animate Focus Ring") {
-            return r.boolVal;
-        }
-    }
-    return true;
-}
-
 void PollNativeIme(AppState& state, uint64_t nowUs) {
     if (state.overlay != OverlayId::Keyboard || !state.oskNativeActive) {
         return;
@@ -36,19 +28,44 @@ void PollNativeIme(AppState& state, uint64_t nowUs) {
     if (status == ImePollStatus::Running) {
         return;
     }
-    if (status == ImePollStatus::Confirmed &&
-        state.oskTargetSettingRow >= 0 &&
-        state.oskTargetSettingRow < static_cast<int>(state.settingsRows.size())) {
-        SettingRow& row = state.settingsRows[static_cast<size_t>(state.oskTargetSettingRow)];
-        row.textVal = result;
-        state.settingsFocus = state.oskTargetSettingRow;
-        ShowToast(state, std::string("Updated ") + row.label, theme::kStatusOk, nowUs);
-    } else if (state.oskTargetSettingRow >= 0 &&
-               state.oskTargetSettingRow < static_cast<int>(state.settingsRows.size())) {
-        state.settingsFocus = state.oskTargetSettingRow;
+    if (status == ImePollStatus::Confirmed) {
+        if (state.oskTarget == OskTarget::SettingRow &&
+            state.oskTargetIdx >= 0 &&
+            state.oskTargetIdx < static_cast<int>(state.settingsRows.size())) {
+            SettingRow& row = state.settingsRows[static_cast<size_t>(state.oskTargetIdx)];
+            row.textVal = result;
+            state.settingsFocus = state.oskTargetIdx;
+            SyncConfigFromSettings(state);
+            ShowToast(state, std::string("Updated ") + row.label, theme::kStatusOk, nowUs);
+        } else if (state.oskTarget == OskTarget::SearchQuery) {
+            state.searchQuery = result;
+            state.searchDirty = true;
+            state.searchDebounceAtUs = nowUs + 120000ull;
+        } else if (state.oskTarget == OskTarget::SourceEditUrl &&
+                   state.oskTargetIdx >= 0 &&
+                   state.oskTargetIdx < static_cast<int>(state.sources.size())) {
+            state.sources[static_cast<size_t>(state.oskTargetIdx)].url = result;
+            SaveSources(state.dataDir + "/sources.json", state.sources);
+            state.refreshRequested = true;
+        } else if (state.oskTarget == OskTarget::SourceAddUrl && !result.empty()) {
+            CatalogSource s;
+            s.id = "custom-" + std::to_string(state.sources.size() + 1);
+            s.url = result;
+            s.category = "games";
+            s.enabled = true;
+            s.priority = 70;
+            state.sources.push_back(std::move(s));
+            SaveSources(state.dataDir + "/sources.json", state.sources);
+            state.refreshRequested = true;
+        }
+    } else if (state.oskTarget == OskTarget::SettingRow &&
+               state.oskTargetIdx >= 0 &&
+               state.oskTargetIdx < static_cast<int>(state.settingsRows.size())) {
+        state.settingsFocus = state.oskTargetIdx;
         ShowToast(state, "Edit cancelled", theme::kTextSecondary, nowUs);
     }
-    state.oskTargetSettingRow = -1;
+    state.oskTarget = OskTarget::None;
+    state.oskTargetIdx = -1;
     state.oskNativeActive = false;
     state.overlay = OverlayId::None;
     state.dirty = true;
@@ -79,7 +96,10 @@ int RunApplication(const SystemAssets& assets) {
     draw.InitBackdrop(hasSplash ? &splashImg : nullptr, hasCover ? &placeholderCover : nullptr);
 
     AppState state;
-    InitAppState(state, GetFirmwareString(), display.FreeSpaceBytes("/user"));
+    InitAppState(state, GetFirmwareString(), GetFirmwareNumber(), display.FreeSpaceBytes("/user"), "/data/SmackdLibrary");
+
+    CatalogEngine catalogEngine;
+    catalogEngine.StartRefresh(state.sources, state.cacheDir, state.caFile, state.consoleFw, state.config.favorites);
 
     InputController input;
 
@@ -90,6 +110,30 @@ int RunApplication(const SystemAssets& assets) {
     bool running = true;
     while (running) {
         const uint64_t frameStartUs = display.NowMicros();
+
+        // Sync completed background catalog fetch/parse snapshot
+        auto latestSnap = catalogEngine.Snapshot();
+        if (latestSnap && latestSnap->versionSeq != state.catalogVersionSeen) {
+            state.catalog = latestSnap;
+            state.catalogVersionSeen = latestSnap->versionSeq;
+            state.sources = latestSnap->sources;
+            RefreshActiveQuery(state);
+            RebuildDetailGroup(state);
+            if (latestSnap->anyStaleCache) {
+                ShowToast(state, "OFFLINE CACHE: serving cached catalogs", theme::kStatusWarn, frameStartUs);
+            }
+        }
+
+        if (state.refreshRequested && !catalogEngine.IsLoading()) {
+            state.refreshRequested = false;
+            catalogEngine.StartRefresh(state.sources, state.cacheDir, state.caFile, state.consoleFw, state.config.favorites);
+        }
+
+        if (state.searchDirty && frameStartUs >= state.searchDebounceAtUs) {
+            state.searchDirty = false;
+            RefreshActiveQuery(state);
+            RebuildDetailGroup(state);
+        }
 
         PollNativeIme(state, frameStartUs);
 
@@ -106,7 +150,7 @@ int RunApplication(const SystemAssets& assets) {
             break;
         }
 
-        if (IsFocusAnimEnabled(state)) {
+        if (state.config.animateFocus) {
             state.focusAnimPhase += 0.12f;
             if (state.focusAnimPhase > 6.2831853f) {
                 state.focusAnimPhase -= 6.2831853f;
@@ -124,7 +168,6 @@ int RunApplication(const SystemAssets& assets) {
         ++state.frameCounter;
 
 #ifndef __ORBIS__
-        // Headless host builds exit immediately after one loop unless driven by tests.
         running = false;
 #endif
     }

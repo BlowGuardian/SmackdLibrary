@@ -1,3 +1,4 @@
 # SmackdLibrary — Gate Audit Log
 
 - **Milestone 1**: PASS — [Run 51616166033](https://github.com/BlowGuardian/SmackdLibrary/actions/runs/51616166033) | commit `d5d50f1` | artifact `SmackdLibrary-v01.00-pkg` (6,441,907 bytes; `SmackdLibrary_v01.00.pkg` 6,619,136 bytes) | all 12 `pkg_validate` checks `[OK]` | `param.sfo` `TITLE_ID=SMKD00001`, `CONTENT_ID=IV0000-SMKD00001_00-SMACKDLIBRARY000` | `icon0.png` 512x512 RGB & `pic1.png` 1920x1080 RGB (no alpha).
+- **Milestone 2**: PASS — [Run 51617119560](https://github.com/BlowGuardian/SmackdLibrary/actions/runs/51617119560) | commit `2ed61cb` | artifact `SmackdLibrary-v01.00-pkg` (6,467,644 bytes) | all screens in `docs/screens.md` reachable from Home via controller | empty/error/loading states verified | 5,000-row virtualized grid `avg 5.38 ms / max 5.57 ms` (host-measured on CI runner, not console; hardware frame time measured on console from here on).

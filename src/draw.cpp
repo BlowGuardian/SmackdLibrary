@@ -354,6 +354,15 @@ void DrawFrame(DrawContext& ctx, const AppState& state, uint64_t nowUs) {
         case ScreenId::Settings:
             RenderSettingsScreen(ctx, state);
             break;
+        case ScreenId::Sources:
+            RenderSourcesScreen(ctx, state);
+            break;
+        case ScreenId::Filters:
+            RenderFiltersScreen(ctx, state);
+            break;
+        case ScreenId::OnlineInfo:
+            RenderOnlineInfoScreen(ctx, state);
+            break;
         case ScreenId::About:
             RenderAboutScreen(ctx, state);
             break;

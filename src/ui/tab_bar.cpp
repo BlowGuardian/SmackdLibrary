@@ -1,5 +1,5 @@
 // src/ui/tab_bar.cpp
-// C++17 / Top header, horizontally scrollable 14-tab bar, and footer controller hints / PS4 + Host / SmackdLibrary target
+// C++17 / Top header, OFFLINE CACHE banner, scrollable 14-tab bar, and footer / PS4 + Host / SmackdLibrary target
 #include "ui/screens.hpp"
 #include "theme.hpp"
 
@@ -9,7 +9,6 @@
 namespace smkd {
 
 void RenderChrome(DrawContext& ctx, const AppState& state) {
-    // Top header bar
     ctx.FillRect(0, 0, theme::kScreenW, theme::kHeaderH, theme::kBgSurface, 240);
     ctx.FillRect(0, theme::kHeaderH - 2, theme::kScreenW, 2, theme::kBorderSubtle);
 
@@ -19,13 +18,22 @@ void RenderChrome(DrawContext& ctx, const AppState& state) {
     ctx.FillRoundedRect(298, 22, 166, 36, 10, theme::kAccent, 255);
     ctx.DrawText("#Get Smackd", 316, 47, DrawContext::Size18, theme::kTextPrimary, 140);
 
-    // Right side status & frame telemetry
-    char rightHud[128];
+    if (state.offlineCacheBanner) {
+        ctx.FillRoundedRect(482, 22, 190, 36, 10, theme::kStatusWarn, 45);
+        ctx.DrawText("OFFLINE CACHE", 500, 47, DrawContext::Size18, theme::kStatusWarn, 160);
+    }
+
+    char rightHud[160];
     const double frameMs = static_cast<double>(state.lastFrameUs) / 1000.0;
-    std::snprintf(rightHud, sizeof(rightHud), "Screen: %s  |  FW %s  |  Frame %.2f ms",
-                  ScreenName(state.screen), state.status.firmware.c_str(), frameMs);
+    if (state.screen == ScreenId::Browse && state.catalog) {
+        std::snprintf(rightHud, sizeof(rightHud), "Matches: %zu (cap 200)  |  FW %s  |  %.2f ms",
+                      state.activeQuery.totalMatches, state.status.firmware.c_str(), frameMs);
+    } else {
+        std::snprintf(rightHud, sizeof(rightHud), "Screen: %s  |  FW %s  |  Frame %.2f ms",
+                      ScreenName(state.screen), state.status.firmware.c_str(), frameMs);
+    }
     const int hudW = ctx.MeasureText(rightHud, DrawContext::Size18);
-    ctx.DrawText(rightHud, theme::kScreenW - 48 - hudW, 47, DrawContext::Size18, theme::kTextSecondary, 760);
+    ctx.DrawText(rightHud, theme::kScreenW - 48 - hudW, 47, DrawContext::Size18, theme::kTextSecondary, 860);
 
     // Horizontally scrollable 14-tab bar
     ctx.FillRect(0, theme::kTabBarY, theme::kScreenW, theme::kTabBarH, theme::kBgBase, 220);
@@ -62,7 +70,7 @@ void RenderChrome(DrawContext& ctx, const AppState& state) {
     ctx.FillRect(0, theme::kFooterY, theme::kScreenW, 2, theme::kBorderSubtle);
 
     const char* footer =
-        "D-Pad / Stick: Move   |   Cross: Select   |   Circle: Back   |   Triangle: Options   |   L1/R1: Tab   |   L2/R2: Jump 5";
+        "D-Pad / Stick: Move   |   Cross: Select   |   Circle: Back   |   Triangle: Options & Search   |   L1/R1: Tab   |   L2/R2: Jump 5";
     ctx.DrawText(footer, 48, theme::kFooterY + 42, DrawContext::Size18, theme::kTextSecondary, 1824);
 }
 

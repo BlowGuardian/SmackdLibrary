@@ -1,5 +1,5 @@
 // src/ui/settings_screen.cpp
-// C++17 / Grouped Settings screen (Sources, Downloads, Appearance, About) with sceImeDialog & OSK fallback / PS4 + Host / SmackdLibrary target
+// C++17 / Grouped Settings screen (Sources, Downloads, Appearance, About) / PS4 + Host / SmackdLibrary target
 #include "ui/screens.hpp"
 #include "ime.hpp"
 #include "input.hpp"
@@ -15,9 +15,7 @@ constexpr int kVisibleSettingRows = 10;
 
 int NextInteractiveRow(const std::vector<SettingRow>& rows, int current, int dir) {
     const int n = static_cast<int>(rows.size());
-    if (n <= 0) {
-        return 0;
-    }
+    if (n <= 0) return 0;
     int idx = current;
     for (int step = 0; step < n; ++step) {
         idx = WrapIndex(idx, dir, n);
@@ -43,8 +41,8 @@ void RenderSettingsScreen(DrawContext& ctx, const AppState& state) {
     ctx.StrokeRoundedRect(48, 168, 1824, 820, 16, 1, theme::kBorderSubtle);
 
     ctx.DrawText("Settings", 88, 224, DrawContext::Size32, theme::kTextPrimary, 400);
-    ctx.DrawText("Press Cross to toggle, cycle, or edit text via sceImeDialog.",
-                 310, 222, DrawContext::Size22, theme::kTextSecondary, 1000);
+    ctx.DrawText("Persisted in /data/SmackdLibrary/config.json and sources.json.",
+                 310, 222, DrawContext::Size22, theme::kTextSecondary, 1100);
 
     const int total = static_cast<int>(state.settingsRows.size());
     const int start = std::clamp(state.settingsScroll, 0, std::max(0, total - kVisibleSettingRows));
@@ -91,7 +89,6 @@ void RenderSettingsScreen(DrawContext& ctx, const AppState& state) {
 
         const int vw = std::min(720, ctx.MeasureText(valStr, DrawContext::Size22));
         ctx.DrawText(valStr, 1800 - vw, y + 40, DrawContext::Size22, valColor, 720);
-
         y += rowH;
     }
 }
@@ -104,34 +101,43 @@ bool HandleSettingsInput(AppState& state, PadButton button, uint64_t nowUs) {
         state.settingsFocus = NextInteractiveRow(state.settingsRows, state.settingsFocus, -1);
         EnsureSettingsVisible(state);
         state.dirty = true;
-        return true;
-    }
-    if (button == PadButton::Down) {
+    } else if (button == PadButton::Down) {
         state.settingsFocus = NextInteractiveRow(state.settingsRows, state.settingsFocus, +1);
         EnsureSettingsVisible(state);
         state.dirty = true;
-        return true;
-    }
-    if (button == PadButton::Cross) {
+    } else if (button == PadButton::Cross) {
         SettingRow& row = state.settingsRows[static_cast<size_t>(state.settingsFocus)];
+        const std::string lbl(row.label);
         if (row.kind == SettingRowKind::Toggle) {
             row.boolVal = !row.boolVal;
+            SyncConfigFromSettings(state);
             ShowToast(state, std::string(row.label) + (row.boolVal ? ": ON" : ": OFF"), theme::kAccent, nowUs);
         } else if (row.kind == SettingRowKind::Cycle && !row.cycleOptions.empty()) {
             row.cycleIdx = (row.cycleIdx + 1) % static_cast<int>(row.cycleOptions.size());
+            SyncConfigFromSettings(state);
             ShowToast(state, std::string(row.label) + ": " + row.cycleOptions[static_cast<size_t>(row.cycleIdx)],
                       theme::kAccent, nowUs);
         } else if (row.kind == SettingRowKind::Text) {
+            state.oskTarget = OskTarget::SettingRow;
             state.oskTitle = row.label;
             state.oskBuffer = row.textVal;
-            state.oskTargetSettingRow = state.settingsFocus;
+            state.oskTargetIdx = state.settingsFocus;
             state.oskRow = 0;
             state.oskCol = 0;
             state.oskNativeActive = ImeDialogBegin(row.label, row.textVal, 255);
             state.overlay = OverlayId::Keyboard;
             state.dirty = true;
         } else if (row.kind == SettingRowKind::Action) {
-            PushScreen(state, ScreenId::About);
+            if (lbl == "Manage Catalog Sources") {
+                PushScreen(state, ScreenId::Sources);
+            } else if (lbl == "Refresh All Catalogs") {
+                state.refreshRequested = true;
+                ShowToast(state, "Refreshing catalog sources...", theme::kAccent, nowUs);
+            } else if (lbl == "Online Play Risk Info") {
+                PushScreen(state, ScreenId::OnlineInfo);
+            } else if (lbl == "Open About SmackdLibrary") {
+                PushScreen(state, ScreenId::About);
+            }
         }
     }
     return true;
