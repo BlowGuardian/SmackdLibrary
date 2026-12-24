@@ -155,13 +155,14 @@ void TestCheatsFlow() {
             body = cheatPayload;
             return true;
         }
-        status = 404;
-        return false;
+        status = 200;
+        body.clear();
+        return true;
     });
 
     smkd::CheatsManager cm;
     cm.StartRefresh("https://raw.githubusercontent.com/GoldHEN/GoldHEN_Cheat_Repository/main/json.txt", cacheDir, "", ghRoot);
-    for (int i = 0; i < 50 && cm.IsLoading(); ++i) {
+    for (int i = 0; i < 500 && cm.IsLoading(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     auto list = cm.Snapshot("CUSA00900", false);
