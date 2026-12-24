@@ -1,0 +1,107 @@
+name: Build SmackdLibrary
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+  OO_PS4_TOOLCHAIN: ${{ github.workspace }}/.oo-cache/openorbis
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.3.1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 lld-18 llvm-18 make cmake g++ curl git file python3 python3-pil \
+            pkg-config libfreetype-dev dotnet-sdk-8.0 ca-certificates zlib1g
+          for t in clang clang++ ld.lld llvm-ar llvm-ranlib llvm-strip; do
+            sudo ln -sf "$(command -v ${t}-18)" "/usr/local/bin/${t}"
+          done
+
+      - name: Cache OpenOrbis toolchain and static libraries
+        id: tc-cache
+        uses: actions/cache@v4.3.0
+        with:
+          path: .oo-cache/openorbis
+          key: oo-v054-3c7cd5bb-mbedtls2288-curl7881-${{ hashFiles('tools/ci/setup_toolchain.sh', 'tools/ci/openorbis.cmake') }}
+
+      - name: Setup OpenOrbis toolchain, PkgTool.Core, and libraries
+        run: bash tools/ci/setup_toolchain.sh
+
+      - name: Run host unit and asset smoke tests
+        run: make host-test
+
+      - name: Build eboot.bin and SmackdLibrary PKG
+        run: bash build.sh
+
+      - name: Verify package, param.sfo, and branding assets
+        run: |
+          set -euo pipefail
+          PKG="dist/SmackdLibrary_v01.00.pkg"
+          test -s "$PKG"
+          file "$PKG"
+          "${OO_PS4_TOOLCHAIN}/bin/linux/PkgTool.Core" sfo_listentries sce_sys/param.sfo | tee build/sfo_entries.txt
+          grep -q "SMKD00001" build/sfo_entries.txt
+          grep -q "IV0000-SMKD00001_00-SMACKDLIBRARY000" build/sfo_entries.txt
+          if grep -q "index.html" pkg.gp4; then
+            echo "::error::index.html must not be packed into pkg.gp4"
+            exit 1
+          fi
+          python3 -c "
+          from PIL import Image
+          for p, sz in [('sce_sys/icon0.png', (512, 512)), ('sce_sys/pic1.png', (1920, 1080))]:
+              im = Image.open(p)
+              print(p, im.size, im.mode)
+              assert im.size == sz, f'{p} size {im.size} != {sz}'
+              assert im.mode == 'RGB', f'{p} mode {im.mode} != RGB (no alpha)'
+          "
+
+      - name: Upload SmackdLibrary PKG artifact
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: SmackdLibrary-v01.00-pkg
+          path: |
+            dist/*.pkg
+            dist/*.pkg.sha256
+            eboot.bin
+            sce_sys/param.sfo
+            build/sfo_entries.txt
+          retention-days: 30
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built package
+        uses: actions/download-artifact@v4.3.0
+        with:
+          name: SmackdLibrary-v01.00-pkg
+          path: release-files
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2.6.2
+        with:
+          files: |
+            release-files/*.pkg
+            release-files/*.pkg.sha256
+          generate_release_notes: true

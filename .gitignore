@@ -1,0 +1,30 @@
+# build output
+*.pkg
+*.pkg.sha256
+*.elf
+*.oelf
+*.prx
+*.sprx
+*.o
+*.d
+eboot.bin
+pkg.gp4
+sce_sys/param.sfo
+build/
+out/
+dist/
+pkgs/
+
+# payload / toolchain
+goldhen.bin
+toolchain/
+.toolchain/
+.oo-cache/
+*.tar.gz
+*.zip
+
+# local
+.DS_Store
+__pycache__/
+*.log
+.env
