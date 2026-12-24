@@ -2,6 +2,7 @@
 __pycache__/
 assets/
 docs/
+launcher/
 pkgs/
 sce_module/
 sce_sys/

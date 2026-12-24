@@ -1172,6 +1172,10 @@ function run(){
                     if(qgs===0n && (qgv&0xffff)===0x5678){
                       ;
                       try{ sessionStorage.removeItem("x1408s_try"); }catch(e){}
+                      qDoSys(23,0n,0n,0n,0n,0n); var qSuRet=RW.read64(SCR);
+                      qDoSys(24,0n,0n,0n,0n,0n); var qUidRet=RW.read64(SCR);
+                      plog("X1408S-PROBE","setuid="+qSuRet+" uid="+qUidRet);
+                      if(qSuRet===0n && qUidRet===0n){ plog("X1408S-ALREADY","uid=0"); return; }
                       var qReadWord=function(a){
                         var wopts=[[0x1008n,4n],[0x1011n,0x6cn],[0x1012n,0x68n],[0x1013n,0x6an]];
                         for(var wi=0; wi<wopts.length; wi++){
@@ -1767,10 +1771,25 @@ function run(){
 }
 
 var __started=false;
-function __go(){ if(__started) return; __started=true; try{ var b=document.getElementById("b"); b.className="off"; b.disabled=true; }catch(e){} setTimeout(run,0); }
+function __go(){ if(__started) return; if(window.__smkdAlreadyJb) return; __started=true; try{ var b=document.getElementById("b"); b.className="off"; b.disabled=true; }catch(e){} setTimeout(run,0); }
 document.getElementById("b").onclick=__go;
-// Auto-start immediately without requiring a button press.
-window.addEventListener("load", function(){ setTimeout(__go, 50); }, {once:true});
+// Check for GoldHEN first. If the PS4 is already jailbroken, do not run the exploit.
+function __smkdPreflight(){
+  var fin=false;
+  function start(){ if(fin) return; fin=true; __go(); }
+  function already(){ if(fin) return; fin=true; try{ window.plog("X1408S-ALREADY","goldhen status ready"); }catch(e){} }
+  try{
+    var req=new XMLHttpRequest();
+    req.open("GET","http://127.0.0.1:9090/status",true);
+    req.timeout=1500;
+    req.onload=function(){ try{ if(req.status===200||req.status===304) already(); else start(); }catch(e){ start(); } };
+    req.onerror=function(){ start(); };
+    req.ontimeout=function(){ start(); };
+    req.send();
+    setTimeout(start, 2000);
+  }catch(e){ start(); }
+}
+window.addEventListener("load", function(){ setTimeout(__smkdPreflight, 50); }, {once:true});
 
 </script>
 
@@ -1910,6 +1929,19 @@ window.addEventListener("load", function(){ setTimeout(__go, 50); }, {once:true}
       setState("loading");
       setMessage(MSGS[0]);
       mark(0);
+    }
+    if (t === "X1408S-ALREADY") {
+      if (done || failed) return;
+      done = true;
+      window.__smkdAlreadyJb = true;
+      for (var aj = 0; aj < STAGES.length; aj++) setStage(STAGES[aj], "ok");
+      cnt = STAGES.length;
+      setState("complete");
+      setMessage("Your PS4 is already jailbroken.\nGoldHEN is already loaded. The site will not run the jailbreak again.\nYou can close this page.");
+      if (btn) { btn.disabled = true; btn.textContent = "Already jailbroken"; }
+      if (hintEl) hintEl.textContent = "Your PS4 is already jailbroken. No jailbreak was run.";
+      showActions(false);
+      return;
     }
     if (t === "X1408S-DONE") {
       done = true;
