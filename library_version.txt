@@ -1,4 +1,4 @@
 01.00
 SmackdLibrary_v01.00.pkg
-0000000000000000000000000000000000000000000000000000000000000000
-https://github.com/BlowGuardian/SmackdLibrary/releases/latest/download/SmackdLibrary_v01.00.pkg
+4cab47f2fc8779f99f42858bd632ec9c3d5c36f42d6a818c387180f6c0456908
+https://raw.githubusercontent.com/BlowGuardian/SmackdLibrary/main/SmackdLibrary_v01.00.pkg
