@@ -162,6 +162,7 @@ int main() {
     ini += crPath + "\n\n";
     ini += "[CUSA00411]\n";
     ini += "/data/GoldHEN/plugins/EUOnly.prx\n";
+    CHECK(EnsureDirectoryTree(P.goldhenDir));
     Write(P.pluginsIni(), ini);
 
     // ---- Scan ----
