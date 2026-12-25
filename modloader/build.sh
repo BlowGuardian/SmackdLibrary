@@ -56,6 +56,7 @@ ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/update.o" "$OBJ/canvas.o" "$OBJ/system
     -L"$TC/lib" \
     -ljbc -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz \
     -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceSystemService \
+    -lSceNet -lSceNetCtl \
     -lc -lkernel -lc++ -lSceLibcInternal \
     "$TC/lib/crt1.o"
 
