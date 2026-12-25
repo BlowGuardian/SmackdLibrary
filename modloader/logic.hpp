@@ -17,6 +17,8 @@ struct Paths {
 
     std::string pluginsDir() const { return goldhenDir + "/plugins"; }
     std::string pluginsIni() const { return goldhenDir + "/plugins.ini"; }
+    // Correct SHA-256 per plugin file name (pack manifest copied from the PKG).
+    std::string hashManifest() const { return homeDir + "/plugin_hashes.txt"; }
 };
 
 struct GameEntry {
@@ -66,6 +68,8 @@ std::vector<GameEntry> ScanGames(const Paths& paths);
 std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId);
 
 // Copies the plugin (and data/ if present) and rewrites only the [titleId] section of plugins.ini.
+// Before copying, the mod file is checked against the pack manifest (hashManifest()) when the
+// file name is listed there. Old or broken mod files are refused with a clear error.
 // exclusive=true turns every other mod OFF. helperPluginPath (optional) is always owned by
 // this app: its old line is removed. It is written back only when enableHelper=true and at
 // least one mod is enabled (for example SmackdNotify.prx).

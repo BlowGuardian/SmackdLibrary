@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.17"
+VERSION="01.18"
 TITLE="Smackd Mod Loader"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -41,11 +41,12 @@ compile_one modloader/logic.cpp logic.o
 compile_one src/canvas.cpp canvas.o
 compile_one src/system.cpp system.o
 compile_one src/log.cpp log.o
+compile_one src/sha256.cpp sha256.o
 compile_one src/platform_ps4.cpp platform_ps4.o
 compile_one src/libc_locks.cpp libc_locks.o
 
 echo "== 2/4 Link eboot =="
-ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/canvas.o" "$OBJ/system.o" "$OBJ/log.o" \
+ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/canvas.o" "$OBJ/system.o" "$OBJ/log.o" "$OBJ/sha256.o" \
     "$OBJ/platform_ps4.o" "$OBJ/libc_locks.o" \
     -o "$BUILD_DIR/modloader.elf" \
     --wrap=malloc --wrap=free --wrap=calloc --wrap=realloc --wrap=posix_memalign --wrap=memalign \
@@ -93,6 +94,11 @@ if [ -f "$NOTIFY_PRX" ]; then
 else
     echo "NOTE: smackdnotify/build/SmackdNotify.prx not found; PKG will not bundle the notify helper"
 fi
+
+# Pack checksum manifest (sha256 per plugin file name). Used to refuse old/broken menu files.
+mkdir -p "$STAGE/assets"
+cp "$ROOT/modloader/bundled/plugin_hashes.txt" "$STAGE/assets/plugin_hashes.txt"
+EXTRA_FILES+=(assets/plugin_hashes.txt)
 
 RIGHT_PATH="$(find "$TC" -name right.sprx 2>/dev/null | head -n1 || true)"
 if [ -z "$RIGHT_PATH" ]; then

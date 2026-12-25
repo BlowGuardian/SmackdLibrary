@@ -1,6 +1,7 @@
 // tests/modloader_test.cpp
 // Host test / Mod loader scan + plugins.ini rewriting / Linux CI
 #include "logic.hpp"
+#include "sha256.hpp"
 #include "system.hpp"
 
 #include <cstdio>
@@ -398,6 +399,64 @@ int main() {
                 CHECK(ReadWholeFile(q.pluginsIni(), qi2));
                 CHECK(qi2.find("SmackdNotify.prx") == std::string::npos);
                 CHECK(qi2.find("[CUSA00419]") == std::string::npos);
+            }
+        }
+    }
+
+    // ---- Pack manifest: refuse old/broken files; output matches the working Expulsion installer ----
+    {
+        ml::Paths w = P;
+        w.homeDir = base + "/w/SmackdModLoader";
+        w.modsDir = w.homeDir + "/mods";
+        w.goldhenDir = base + "/w/GoldHEN";
+        const std::string expDir = w.modsDir + "/CUSA00419/Expulsion";
+        CHECK(EnsureDirectoryTree(expDir));
+        Write(expDir + "/LushModz-Expulsion-1.57.prx", "V8-PRX-BYTES");
+        Write(expDir + "/meta.ini", "name=Expulsion V8.0\nversion=1.57\nmode=both\n");
+        Write(expDir + "/README.txt", "x");
+        // Old extra plugin in the same folder must not win over the manifest-listed file.
+        Write(expDir + "/OldExpulsion.sprx", "OLD-V7");
+        const std::string workingIni =
+            "[settings]\nshow_load_notification=true\n\n"
+            "[CUSA00411]\n/data/GoldHEN/plugins/LushModz-Expulsion-1.57.prx\n\n"
+            "[CUSA00419]\n/data/GoldHEN/plugins/LushModz-Expulsion-1.57.prx\n";
+        CHECK(EnsureDirectoryTree(w.goldhenDir));
+        Write(w.pluginsIni(), workingIni);
+        std::string expHash;
+        CHECK(Sha256FileHex(expDir + "/LushModz-Expulsion-1.57.prx", expHash));
+
+        // Wrong hash in the manifest -> select listed file, but refuse to enable it.
+        Write(w.hashManifest(), std::string(64, '0') + "  LushModz-Expulsion-1.57.prx\n");
+        auto wm = ml::ScanMods(w, "CUSA00419");
+        CHECK(wm.size() == 1);
+        if (wm.size() == 1) {
+            CHECK(wm[0].id == "Expulsion");
+            CHECK(wm[0].pluginName == "LushModz-Expulsion-1.57.prx");
+            CHECK(wm[0].enabled);
+            std::string werr;
+            CHECK(ml::SetModEnabled(w, "CUSA00419", wm, "Expulsion", false, werr, true));
+            CHECK(!ml::SetModEnabled(w, "CUSA00419", wm, "Expulsion", true, werr, true));
+            CHECK(!werr.empty());
+            CHECK(werr.find("Old or broken file") != std::string::npos);
+            CHECK(!FileExists(w.pluginsDir() + "/LushModz-Expulsion-1.57.prx"));
+
+            // Correct hash -> enable works and plugins.ini equals the working installer file.
+            Write(w.hashManifest(), expHash + "  LushModz-Expulsion-1.57.prx\n");
+            auto wm2 = ml::ScanMods(w, "CUSA00419");
+            CHECK(wm2.size() == 1);
+            if (wm2.size() == 1) {
+                CHECK(ml::SetModEnabled(w, "CUSA00419", wm2, "Expulsion", true, werr, true));
+                std::string gotIni;
+                CHECK(ReadWholeFile(w.pluginsIni(), gotIni));
+                CHECK(gotIni == workingIni);
+                std::string gotPrx;
+                CHECK(ReadWholeFile(w.pluginsDir() + "/LushModz-Expulsion-1.57.prx", gotPrx));
+                CHECK(gotPrx == "V8-PRX-BYTES");
+                CHECK(!FileExists(w.pluginsDir() + "/OldExpulsion.sprx"));
+                struct stat iniSt {};
+                if (stat(w.pluginsIni().c_str(), &iniSt) == 0) {
+                    CHECK((iniSt.st_mode & 0777) == 0644);
+                }
             }
         }
     }

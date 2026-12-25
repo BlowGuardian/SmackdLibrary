@@ -414,7 +414,7 @@ void DrawUi(Canvas& c, const Ui& ui) {
     c.FillRect(0, 5, 1920, 121, pal::kBg1, 220);
 
     c.DrawText("Smackd Mod Loader", 64, 74, 44, pal::kText, 1100);
-    c.DrawText("#Get Smackd v6.9.420  ·  GTA V menu manager", 64, 108, 21, pal::kCyan, 1100);
+            c.DrawText("#Get Smackd v6.9.420  ·  GTA V menu manager  ·  v01.18", 64, 108, 21, pal::kCyan, 1100);
     {
         const std::string right = "FW " + ui.firmware + "  ·  " + ui.paths.goldhenDir;
         const int w = c.MeasureText(right, 19);
@@ -733,23 +733,25 @@ void InstallBundledMenu(const ml::Paths& paths) {
         }
     }
 
+    // Pack checksum manifest: the app uses it to refuse old or half-copied menu files.
+    {
+        std::string manifest;
+        if (ReadWholeFile("/app0/assets/plugin_hashes.txt", manifest) && !manifest.empty() &&
+            EnsureDirectoryTree(paths.homeDir) && WriteWholeFile(paths.hashManifest(), manifest)) {
+            LogMessage(LogLevel::Info, "Installed plugin hash manifest (%zu bytes)", manifest.size());
+        } else {
+            LogMessage(LogLevel::Warn, "Could not install plugin hash manifest");
+        }
+    }
+
+    // Always refresh the bundled #Get Smackd menu + meta + controls from the PKG.
     const std::string dst = paths.modsDir + "/CUSA00419/GetSmackd";
     const std::string src = "/app0/assets/mods/default/GetSmackd";
     if (!FileExists(src + "/GetSmackd.prx")) return;
-    if (!FileExists(dst + "/GetSmackd.prx")) {
-        if (ml::CopyDirectoryTree(src, dst)) {
-            LogMessage(LogLevel::Info, "Installed bundled #Get Smackd menu to %s", dst.c_str());
-        } else {
-            LogMessage(LogLevel::Warn, "Could not install bundled #Get Smackd menu to %s", dst.c_str());
-            return;
-        }
-    }
-    for (const char* name : {"meta.ini", "controls.txt"}) {
-        const std::string s = src + "/" + name;
-        if (!FileExists(s)) continue;
-        if (!ml::CopyDirectoryTree(s, dst + "/" + name)) {
-            LogMessage(LogLevel::Warn, "Could not refresh bundled %s", name);
-        }
+    if (ml::CopyDirectoryTree(src, dst)) {
+        LogMessage(LogLevel::Info, "Refreshed bundled #Get Smackd menu in %s", dst.c_str());
+    } else {
+        LogMessage(LogLevel::Warn, "Could not install bundled #Get Smackd menu to %s", dst.c_str());
     }
 }
 #endif
@@ -830,7 +832,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.17 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.18 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

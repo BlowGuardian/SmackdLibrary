@@ -2,14 +2,18 @@
 // C++17 / Mod loader core: installed game scan, mod scan, GoldHEN plugins.ini + file install / PS4 + Host
 #include "logic.hpp"
 #include "system.hpp"
+#include "log.hpp"
+#include "sha256.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
+#include <map>
 #include <set>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <utility>
 
 namespace smkd::ml {
@@ -214,6 +218,37 @@ void ParseMetaIni(const std::string& text, ModEntry& m) {
         else if (key == "author" || key == "by") { m.author = val; any = true; }
     }
     if (any) m.hasMeta = true;
+}
+
+// Reads the pack manifest: one line per plugin, "<sha256>  <file name>".
+std::map<std::string, std::string> LoadExpectedHashes(const Paths& paths) {
+    std::map<std::string, std::string> out;
+    std::string raw;
+    if (!ReadWholeFile(paths.hashManifest(), raw)) return out;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        const size_t nl = raw.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? raw.size() : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        line = Trim(line);
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+        const size_t sp = line.find_first_of(" \t");
+        if (sp == std::string::npos || sp < 32) continue;
+        const std::string hash = ToLowerCopy(line.substr(0, sp));
+        std::string name = Trim(line.substr(sp));
+        if (name.size() > 1 && name.front() == '*' && name.find('/') == std::string::npos) {
+            name.erase(0, 1); // sha256sum binary marker
+        }
+        if (!name.empty()) out[name] = hash;
+    }
+    return out;
+}
+
+std::string ModeString(uint32_t mode) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%04o", static_cast<unsigned>(mode & 0777u));
+    return buf;
 }
 
 std::set<std::string> ReadEnabledPluginPaths(const Paths& paths, const std::string& titleId) {
@@ -424,6 +459,12 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
         }
     }
 
+    struct stat oldSt {};
+    if (stat(paths.pluginsIni().c_str(), &oldSt) == 0) {
+        LogMessage(LogLevel::Info, "plugins.ini before: %lld bytes, mode %s",
+                   static_cast<long long>(oldSt.st_size), ModeString(oldSt.st_mode).c_str());
+    }
+
     const std::string tmpPath = paths.pluginsIni() + ".tmp";
     if (!EnsureDirectoryTree(paths.goldhenDir) || !WriteWholeFile(tmpPath, result)) {
         outErr = "Cannot write " + paths.pluginsIni();
@@ -433,6 +474,20 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
         std::remove(tmpPath.c_str());
         outErr = "Cannot replace plugins.ini";
         return false;
+    }
+    // Make sure the game process can read the file after the app (root) rewrote it.
+    ::chmod(paths.pluginsIni().c_str(), 0644);
+    struct stat iniSt {};
+    if (stat(paths.pluginsIni().c_str(), &iniSt) == 0) {
+        LogMessage(LogLevel::Info, "plugins.ini after: %lld bytes, mode %s, section [%s]",
+                   static_cast<long long>(iniSt.st_size), ModeString(iniSt.st_mode).c_str(), titleId.c_str());
+    }
+    size_t lpos = 0;
+    while (lpos < result.size()) {
+        const size_t lnl = result.find('\n', lpos);
+        const std::string line = (lnl == std::string::npos) ? result.substr(lpos) : result.substr(lpos, lnl - lpos);
+        lpos = (lnl == std::string::npos) ? result.size() : lnl + 1;
+        if (!line.empty()) LogMessage(LogLevel::Info, "plugins.ini | %s", line.c_str());
     }
     return true;
 }
@@ -614,8 +669,7 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
             m.pluginSrc = full;
             m.pluginName = id;
         } else if (S_ISDIR(st.st_mode)) {
-            std::string sprx;
-            std::string prx;
+            std::vector<std::string> cands;
             DIR* md = opendir(full.c_str());
             if (!md) continue;
             while (struct dirent* me = readdir(md)) {
@@ -624,14 +678,33 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
                 if (!IsPluginFileName(fn)) continue;
                 struct stat fst {};
                 if (stat((full + "/" + fn).c_str(), &fst) != 0 || !S_ISREG(fst.st_mode)) continue;
+                cands.push_back(fn);
+            }
+            closedir(md);
+            // If a folder has more than one plugin (old + new copy), prefer the file that
+            // matches the pack manifest, then a listed file, then .sprx before .prx.
+            const auto expectedHashes = LoadExpectedHashes(paths);
+            std::string chosen;
+            std::string listed;
+            std::string sprx;
+            std::string prx;
+            for (const auto& fn : cands) {
                 if (EndsWithCI(fn, ".sprx")) {
                     if (sprx.empty() || fn < sprx) sprx = fn;
                 } else {
                     if (prx.empty() || fn < prx) prx = fn;
                 }
+                const auto it = expectedHashes.find(fn);
+                if (it == expectedHashes.end()) continue;
+                if (listed.empty()) listed = fn;
+                std::string h;
+                if (chosen.empty() && Sha256FileHex(full + "/" + fn, h) && h == it->second) chosen = fn;
             }
-            closedir(md);
-            const std::string chosen = !sprx.empty() ? sprx : prx;
+            if (cands.size() > 1) {
+                LogMessage(LogLevel::Warn, "Folder %s has %zu plugin files; selected %s", full.c_str(), cands.size(),
+                           (!chosen.empty() ? chosen : (!listed.empty() ? listed : (!sprx.empty() ? sprx : prx))).c_str());
+            }
+            if (chosen.empty()) chosen = !listed.empty() ? listed : (!sprx.empty() ? sprx : prx);
             if (chosen.empty()) continue;
 
             m.id = id;
@@ -701,14 +774,48 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
     }
 
     if (enable) {
+        struct stat srcSt {};
+        const bool haveSrc = stat(target->pluginSrc.c_str(), &srcSt) == 0;
+        std::string srcHash;
+        const bool haveHash = Sha256FileHex(target->pluginSrc, srcHash);
+        LogMessage(LogLevel::Info, "Enabling %s: source=%s size=%lld sha256=%s", target->name.c_str(),
+                   target->pluginSrc.c_str(), haveSrc ? static_cast<long long>(srcSt.st_size) : -1LL,
+                   haveHash ? srcHash.c_str() : "(read failed)");
+        const auto expected = LoadExpectedHashes(paths);
+        const auto it = expected.find(target->pluginName);
+        if (it != expected.end()) {
+            if (!haveHash || srcHash != it->second) {
+                outErr = "Old or broken file: " + target->pluginSrc + ". Re-copy the mod pack to the PS4.";
+                LogMessage(LogLevel::Warn, "Hash check FAILED for %s: want=%s got=%s", target->pluginName.c_str(),
+                           it->second.c_str(), haveHash ? srcHash.c_str() : "(read failed)");
+                return false;
+            }
+            LogMessage(LogLevel::Info, "Hash check OK for %s", target->pluginName.c_str());
+        } else {
+            LogMessage(LogLevel::Info, "No hash entry for %s; check skipped", target->pluginName.c_str());
+        }
         if (!EnsureDirectoryTree(paths.pluginsDir())) {
             outErr = "Cannot create " + paths.pluginsDir();
             return false;
         }
-        if (!CopyFileContents(target->pluginSrc, paths.pluginsDir() + "/" + target->pluginName)) {
+        const std::string dst = paths.pluginsDir() + "/" + target->pluginName;
+        if (!CopyFileContents(target->pluginSrc, dst)) {
             outErr = "Cannot copy plugin to " + paths.pluginsDir();
             return false;
         }
+        ::chmod(dst.c_str(), 0755);
+        struct stat dstSt {};
+        std::string dstHash;
+        const bool copiedOk = haveSrc && stat(dst.c_str(), &dstSt) == 0 &&
+                              dstSt.st_size == srcSt.st_size && Sha256FileHex(dst, dstHash) &&
+                              (!haveHash || dstHash == srcHash);
+        if (!copiedOk) {
+            outErr = "Copy check failed: " + dst + ". Copy the mod pack to the PS4 again.";
+            LogMessage(LogLevel::Warn, "Copy verify FAILED: %s", dst.c_str());
+            return false;
+        }
+        LogMessage(LogLevel::Info, "Copied %s (%lld bytes, mode %s)", dst.c_str(),
+                   static_cast<long long>(dstSt.st_size), ModeString(dstSt.st_mode).c_str());
         if (target->hasData) {
             std::string fail;
             if (!CopyDirMergeImpl(target->dataSrc, paths.dataRoot, &fail)) {
