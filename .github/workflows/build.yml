@@ -179,6 +179,9 @@ jobs:
       - name: Build #Get Smackd menu for bundling
         run: bash smackdmenu/build.sh
 
+      - name: Build SmackdNotify helper for bundling
+        run: bash smackdnotify/build.sh
+
       - name: Build Smackd Mod Loader PKG
         run: bash modloader/build.sh
 
@@ -187,8 +190,8 @@ jobs:
         with:
           name: SmackdModLoader-pkg
           path: |
-            dist/SmackdModLoader_v01.11.pkg
-            dist/SmackdModLoader_v01.11.pkg.sha256
+            dist/SmackdModLoader_v01.12.pkg
+            dist/SmackdModLoader_v01.12.pkg.sha256
           retention-days: 30
 
   smackdmenu:

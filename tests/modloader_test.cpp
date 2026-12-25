@@ -206,8 +206,8 @@ int main() {
         CHECK(std::string(ml::ModeLabel("both")) == "STORY + ONLINE");
         CHECK(std::string(ml::ModeLabel("tool")) == "TOOL / DATA");
     }
-    // Missing mods dir must not crash.
-    CHECK(ml::ScanMods(P, "CUSA00411").empty());
+    // Missing mods dir for a non-GTA title must not crash (GTA titles fall back to CUSA00419).
+    CHECK(ml::ScanMods(P, "PCAS00001").empty());
 
     auto games = ml::ScanGames(P);
     CHECK(games.size() == 2);
@@ -327,6 +327,66 @@ int main() {
     // ---- CopyDirectoryTree (bundled menu install) ----
     CHECK(ml::CopyDirectoryTree(crys + "/data", base + "/bundled_copy"));
     CHECK(FileExists(base + "/bundled_copy/Crystalis/imgs/icon.png"));
+
+    // ---- GTA region fallback: EU/JP GTA sees the mods stored under CUSA00419 ----
+    {
+        CHECK(ml::IsGtaTitleId("CUSA00419"));
+        CHECK(ml::IsGtaTitleId("CUSA00411"));
+        CHECK(ml::IsGtaTitleId("CUSA00880"));
+        CHECK(!ml::IsGtaTitleId("PCAS00001"));
+        const auto euMods = ml::ScanMods(P, "CUSA00411");
+        CHECK(euMods.size() == 2);
+        CHECK(ml::ScanMods(P, "PCAS00001").empty());
+        if (euMods.size() == 2) {
+            std::string rerr;
+            const std::string euHelper = P.pluginsDir() + "/SmackdNotify.prx";
+            CHECK(ml::SetModEnabled(P, "CUSA00411", euMods, "Crystalis", true, rerr, true, euHelper));
+            std::string euIni;
+            CHECK(ReadWholeFile(P.pluginsIni(), euIni));
+            CHECK(euIni.find("[CUSA00411]") != std::string::npos);
+            CHECK(euIni.find(P.pluginsDir() + "/Crystalis.sprx") != std::string::npos);
+            CHECK(euIni.find(euHelper) != std::string::npos);
+            CHECK(euIni.find(velPath) == std::string::npos);
+        }
+    }
+
+    // ---- Clean junk plugins.ini lines, exclusive ON, notify helper on/off ----
+    {
+        ml::Paths q = P;
+        q.goldhenDir = base + "/junk/GoldHEN";
+        CHECK(EnsureDirectoryTree(q.goldhenDir));
+        std::string junk = "; c\n[settings]\nshow_load_notification=true\n\n[default]\n\n[CUSA00419]\n";
+        junk += q.pluginsDir() + "/\n";
+        junk += q.pluginsDir() + "/\n\n[CUSA00411]\n/data/GoldHEN/plugins/\n";
+        Write(q.pluginsIni(), junk);
+        auto qm = ml::ScanMods(q, "CUSA00419");
+        CHECK(qm.size() == 2);
+        std::string qerr;
+        const std::string qHelper = q.pluginsDir() + "/SmackdNotify.prx";
+        if (qm.size() == 2) {
+            CHECK(ml::SetModEnabled(q, "CUSA00419", qm, "Crystalis", true, qerr, true, qHelper));
+            std::string qi;
+            CHECK(ReadWholeFile(q.pluginsIni(), qi));
+            CHECK(qi.find(q.pluginsDir() + "/\n") == std::string::npos);
+            CHECK(qi.find("\n/data/GoldHEN/plugins/\n") == std::string::npos);
+            CHECK(qi.find("show_load_notification=true") != std::string::npos);
+            CHECK(qi.find(q.pluginsDir() + "/Crystalis.sprx") != std::string::npos);
+            CHECK(qi.find(q.pluginsDir() + "/Velora.sprx") == std::string::npos);
+            CHECK(qi.find(qHelper) != std::string::npos);
+
+            auto qm2 = ml::ScanMods(q, "CUSA00419");
+            CHECK(qm2.size() == 2);
+            if (qm2.size() == 2) {
+                CHECK(qm2[0].enabled);
+                CHECK(!qm2[1].enabled);
+                CHECK(ml::SetModEnabled(q, "CUSA00419", qm2, "Crystalis", false, qerr, true, qHelper));
+                std::string qi2;
+                CHECK(ReadWholeFile(q.pluginsIni(), qi2));
+                CHECK(qi2.find("SmackdNotify.prx") == std::string::npos);
+                CHECK(qi2.find("[CUSA00419]") == std::string::npos);
+            }
+        }
+    }
 
     const int cleanupRc = std::system(cleanup.c_str());
     (void)cleanupRc;

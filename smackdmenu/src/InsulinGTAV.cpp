@@ -142,4 +142,20 @@ int module_stop(size_t argc, const void *argp)
     return 0;
 }
 
+// GoldHEN's plugin loader lists plugins that export plugin_load/plugin_unload.
+// module_start already did all the work, so these only report success.
+attr_public int plugin_load(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+
+attr_public int plugin_unload(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    return 0;
+}
+
 }

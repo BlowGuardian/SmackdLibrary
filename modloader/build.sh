@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.11"
+VERSION="01.12"
 TITLE="Smackd Mod Loader"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -81,6 +81,17 @@ if [ -f "$BUNDLED_PRX" ]; then
     EXTRA_FILES+=(assets/mods/default/GetSmackd/GetSmackd.prx assets/mods/default/GetSmackd/meta.ini assets/mods/default/GetSmackd/controls.txt)
 else
     echo "NOTE: smackdmenu/build/GetSmackd.prx not found; PKG will not bundle the custom menu"
+fi
+
+# Bundle the SmackdNotify helper: shows the PS4 notification when GTA starts.
+NOTIFY_PRX="$ROOT/smackdnotify/build/SmackdNotify.prx"
+if [ -f "$NOTIFY_PRX" ]; then
+    echo "== Bundling SmackdNotify.prx helper =="
+    mkdir -p "$STAGE/assets/notify"
+    cp "$NOTIFY_PRX" "$STAGE/assets/notify/SmackdNotify.prx"
+    EXTRA_FILES+=(assets/notify/SmackdNotify.prx)
+else
+    echo "NOTE: smackdnotify/build/SmackdNotify.prx not found; PKG will not bundle the notify helper"
 fi
 
 RIGHT_PATH="$(find "$TC" -name right.sprx 2>/dev/null | head -n1 || true)"

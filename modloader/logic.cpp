@@ -284,6 +284,16 @@ bool CopyDirMerge(const std::string& src, const std::string& dst) {
     return ok;
 }
 
+// A plugin line that points to a folder (".../plugins/") or to a name without an
+// extension can stop GoldHEN's plugin loader from working. Drop such lines.
+bool IsJunkPluginKey(const std::string& key) {
+    if (key.empty()) return false;
+    if (key.back() == '/' || key.back() == '\\') return true;
+    const size_t slash = key.find_last_of("/\\");
+    const std::string file = (slash == std::string::npos) ? key : key.substr(slash + 1);
+    return file.find('.') == std::string::npos;
+}
+
 bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
                        const std::set<std::string>& managedPaths,
                        const std::set<std::string>& enabledPaths,
@@ -294,7 +304,15 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
         WriteWholeFile(paths.pluginsIni() + ".bak", existing);
     }
 
-    const auto blocks = ParseIniBlocks(existing);
+    auto blocks = ParseIniBlocks(existing);
+    for (auto& b : blocks) {
+        if (ToLowerCopy(b.name) == "settings") continue;
+        b.lines.erase(std::remove_if(b.lines.begin(), b.lines.end(), [](const std::string& line) {
+            std::string key;
+            bool enabled = false;
+            return ParsePluginEntry(line, key, enabled) && IsJunkPluginKey(key);
+        }), b.lines.end());
+    }
     std::vector<IniBlock> out;
     bool foundSection = false;
 
@@ -441,6 +459,11 @@ bool IsGameTitleId(const std::string& s) {
     return StartsWith(s, "CUSA") || StartsWith(s, "PC");
 }
 
+bool IsGtaTitleId(const std::string& s) {
+    // GTA V US / EU / JP disc and digital title IDs.
+    return s == "CUSA00419" || s == "CUSA00411" || s == "CUSA00880";
+}
+
 bool IsPluginFileName(const std::string& s) {
     return EndsWithCI(s, ".sprx") || EndsWithCI(s, ".prx");
 }
@@ -514,11 +537,23 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
     std::vector<ModEntry> out;
     if (!IsValidTitleId(titleId)) return out;
 
-    const std::string dir = paths.modsDir + "/" + titleId;
-    DIR* d = opendir(dir.c_str());
-    if (!d) return out;
+    std::vector<std::string> dirs;
+    dirs.push_back(paths.modsDir + "/" + titleId);
+    if (IsGtaTitleId(titleId)) {
+        for (const char* tid : {"CUSA00419", "CUSA00411", "CUSA00880"}) {
+            const std::string extra = paths.modsDir + "/" + tid;
+            if (titleId != tid && std::find(dirs.begin(), dirs.end(), extra) == dirs.end()) {
+                dirs.push_back(extra);
+            }
+        }
+    }
 
     const std::set<std::string> enabledPaths = ReadEnabledPluginPaths(paths, titleId);
+    std::set<std::string> seenIds;
+
+    for (const std::string& dir : dirs) {
+    DIR* d = opendir(dir.c_str());
+    if (!d) continue;
 
     while (struct dirent* ent = readdir(d)) {
         if (ent->d_name[0] == '.') continue;
@@ -590,9 +625,11 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
         }
 
         m.enabled = enabledPaths.count(paths.pluginsDir() + "/" + m.pluginName) != 0;
+        if (!seenIds.insert(m.id).second) continue;
         out.push_back(std::move(m));
     }
     closedir(d);
+    }
 
     std::sort(out.begin(), out.end(), [](const ModEntry& a, const ModEntry& b) {
         const std::string la = ToLowerCopy(a.name);
@@ -605,7 +642,8 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
 
 bool SetModEnabled(const Paths& paths, const std::string& titleId,
                    const std::vector<ModEntry>& mods, const std::string& modId,
-                   bool enable, std::string& outErr) {
+                   bool enable, std::string& outErr, bool exclusive,
+                   const std::string& helperPluginPath) {
     outErr.clear();
     const ModEntry* target = nullptr;
     for (const auto& m : mods) {
@@ -638,12 +676,18 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
 
     std::set<std::string> managed;
     std::set<std::string> enabled;
+    if (!helperPluginPath.empty()) managed.insert(helperPluginPath);
     for (const auto& m : mods) {
         const std::string dst = paths.pluginsDir() + "/" + m.pluginName;
         managed.insert(dst);
-        const bool on = (m.id == modId) ? enable : m.enabled;
-        if (on) enabled.insert(dst);
+        if (exclusive) {
+            if (m.id == modId && enable) enabled.insert(dst);
+        } else {
+            const bool on = (m.id == modId) ? enable : m.enabled;
+            if (on) enabled.insert(dst);
+        }
     }
+    if (!helperPluginPath.empty() && !enabled.empty()) enabled.insert(helperPluginPath);
     return RewritePluginsIni(paths, titleId, managed, enabled, outErr);
 }
 

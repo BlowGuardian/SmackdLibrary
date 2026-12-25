@@ -8,6 +8,7 @@ pkgs/
 sce_module/
 sce_sys/
 smackdmenu/
+smackdnotify/
 src/
 tests/
 themes/

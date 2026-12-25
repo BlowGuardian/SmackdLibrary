@@ -54,18 +54,25 @@ bool ModMatchesFilter(const ModEntry& mod, ModFilter filter);
 std::string Trim(const std::string& s);
 bool IsValidTitleId(const std::string& s);
 bool IsGameTitleId(const std::string& s);
+bool IsGtaTitleId(const std::string& s);
 bool IsPluginFileName(const std::string& s);
 
 // Sony PSF/param.sfo string fields. Any output pointer may be null.
 bool ParseSfoFields(const std::string& bytes, std::string* outTitle, std::string* outAppVer, std::string* outCategory);
 
 std::vector<GameEntry> ScanGames(const Paths& paths);
+// Scans mods/<titleId>/. For GTA V title IDs (US/EU/JP) it also looks in the other GTA
+// folders under mods/ so one shared mod pack works for every region.
 std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId);
 
 // Copies the plugin (and data/ if present) and rewrites only the [titleId] section of plugins.ini.
+// exclusive=true turns every other mod OFF. helperPluginPath (optional) is written to the
+// section whenever at least one mod is enabled (for example SmackdNotify.prx).
 bool SetModEnabled(const Paths& paths, const std::string& titleId,
                    const std::vector<ModEntry>& mods, const std::string& modId,
-                   bool enable, std::string& outErr);
+                   bool enable, std::string& outErr,
+                   bool exclusive = false,
+                   const std::string& helperPluginPath = std::string());
 
 // Recursively copies a folder (files only, symlinks skipped). Used for the bundled #Get Smackd menu.
 bool CopyDirectoryTree(const std::string& src, const std::string& dst);

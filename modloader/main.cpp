@@ -74,6 +74,9 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
     ml::ModFilter::All, ml::ModFilter::StoryOnly, ml::ModFilter::Online, ml::ModFilter::Tools
 };
 
+// Helper GoldHEN plugin bundled in the PKG. It shows the PS4 toast with the enabled menu name.
+constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
+
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
     if (mode == "online") return pal::kBlue;
@@ -259,9 +262,11 @@ void ToggleSelected(Ui& ui) {
     const ml::ModEntry cur = ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(ui.modSel)])];
     const bool want = !cur.enabled;
     const std::string keepId = cur.id;
+    const std::string helperPath = ui.paths.pluginsDir() + "/" + kNotifyPluginName;
 
     std::string err;
-    if (!ml::SetModEnabled(ui.paths, tid, ui.mods, cur.id, want, err)) {
+    // One menu at a time: turning a menu ON turns the other menus OFF.
+    if (!ml::SetModEnabled(ui.paths, tid, ui.mods, cur.id, want, err, true, helperPath)) {
         SetStatus(ui, "ERROR: " + err, pal::kErr);
         ui.mods = ml::ScanMods(ui.paths, tid);
         RebuildVisible(ui, keepId);
@@ -269,14 +274,19 @@ void ToggleSelected(Ui& ui) {
         return;
     }
 
+    if (want) {
+        // SmackdNotify.prx reads this at GTA start and shows the PS4 notification.
+        WriteWholeFile(ui.paths.homeDir + "/notify.txt", cur.name + "\n" + cur.pluginName + "\n");
+    }
+
     ui.mods = ml::ScanMods(ui.paths, tid);
     RebuildVisible(ui, keepId);
     UpdateGameCounts(ui);
 
     if (want) {
-        SetStatus(ui, cur.name + " is ON. plugins.ini saved. Fully close the game and start it again.", pal::kOk);
+        SetStatus(ui, cur.name + " is ON. Other menus turned OFF. Close the game fully and start it again.", pal::kOk);
     } else {
-        SetStatus(ui, cur.name + " is OFF. plugins.ini saved. Fully close the game and start it again.", pal::kWarn);
+        SetStatus(ui, cur.name + " is OFF. plugins.ini saved. Close the game fully and start it again.", pal::kWarn);
     }
 }
 
@@ -573,7 +583,7 @@ void DrawUi(Canvas& c, const Ui& ui) {
 
             DrawControlsBox(c, ui);
 
-            c.DrawText("Cross: ON / OFF.  Use one GTA V menu at a time.  Fully close the game and start it again to load or unload a menu.",
+            c.DrawText("Cross: ON / OFF (other menus turn OFF).  PS4 toast shows the loaded menu.  Fully close the game and start it again.",
                        kRightX + 28, kPanelTop + 798, 16, pal::kMuted, kRightW - 56);
         }
     } else {
@@ -682,6 +692,14 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
 // Copies the bundled #Get Smackd menu out of the PKG the first time the app runs.
 // Also refreshes the bundled meta.ini and controls.txt so older installs get the new help text.
 void InstallBundledMenu(const ml::Paths& paths) {
+    // Notification helper: always refresh the copy in /data/GoldHEN/plugins/.
+    const std::string notifySrc = "/app0/assets/notify/SmackdNotify.prx";
+    if (FileExists(notifySrc) && EnsureDirectoryTree(paths.pluginsDir())) {
+        if (!ml::CopyDirectoryTree(notifySrc, paths.pluginsDir() + "/" + kNotifyPluginName)) {
+            LogMessage(LogLevel::Warn, "Could not install SmackdNotify.prx to %s", paths.pluginsDir().c_str());
+        }
+    }
+
     const std::string dst = paths.modsDir + "/CUSA00419/GetSmackd";
     const std::string src = "/app0/assets/mods/default/GetSmackd";
     if (!FileExists(src + "/GetSmackd.prx")) return;
@@ -779,7 +797,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.11 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.12 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
