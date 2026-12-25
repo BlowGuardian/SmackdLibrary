@@ -86,5 +86,6 @@ bool CopyDirectoryTree(const std::string& src, const std::string& dst);
 
 // Decompresses and extracts a .tar.gz archive into dstDir (blocks path traversal and symlinks).
 bool ExtractTarGz(const std::string& targzBytes, const std::string& dstDir, std::string& outErr);
+bool ExtractTarGzFile(const std::string& gzPath, const std::string& dstDir, std::string& outErr);
 
 } // namespace smkd::ml

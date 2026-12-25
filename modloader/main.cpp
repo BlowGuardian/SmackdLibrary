@@ -15,7 +15,10 @@
 #include <atomic>
 #include <cstdio>
 #include <dirent.h>
+#include <functional>
+#include <memory>
 #include <mutex>
+#include <pthread.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -86,7 +89,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.23";
+constexpr const char* kAppVersion = "01.24";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -163,6 +166,102 @@ struct SyncShared {
 std::mutex gSyncMutex;
 SyncShared gSync;
 
+// Runs background work on a 1 MiB stack pthread on PS4 so TLS/zlib/cJSON never overflow small default stacks.
+void SpawnLargeStackTask(std::function<void()> task) {
+    auto* holder = new std::function<void()>(std::move(task));
+    auto entry = +[](void* arg) -> void* {
+        std::unique_ptr<std::function<void()>> fn(static_cast<std::function<void()>*>(arg));
+        (*fn)();
+        return nullptr;
+    };
+    pthread_attr_t attr{};
+    pthread_t th{};
+    if (pthread_attr_init(&attr) == 0) {
+        pthread_attr_setstacksize(&attr, 1024u * 1024u);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        const int rc = pthread_create(&th, &attr, entry, holder);
+        pthread_attr_destroy(&attr);
+        if (rc == 0) return;
+    }
+    if (pthread_create(&th, nullptr, entry, holder) == 0) {
+        pthread_detach(th);
+        return;
+    }
+    delete holder;
+}
+
+void RunUpdateCheckWork() {
+    const ml::UpdateInfo info = ml::FetchUpdateInfo();
+    if (!info.ok) {
+        LogMessage(LogLevel::Warn, "Update check failed: %s", info.error.c_str());
+        std::lock_guard<std::mutex> lock(gUpdMutex);
+        gUpd.checkDone = true;
+        return;
+    }
+    const bool newer = ml::IsNewerVersion(info.version, kAppVersion);
+    LogMessage(LogLevel::Info, "Update check: current=%s remote=%s newer=%d",
+               kAppVersion, info.version.c_str(), newer ? 1 : 0);
+    std::lock_guard<std::mutex> lock(gUpdMutex);
+    gUpd.checkDone = true;
+    if (newer) {
+        gUpd.available = true;
+        gUpd.version = info.version;
+        gUpd.pkgName = info.pkgName;
+        gUpd.sha256 = info.sha256;
+        gUpd.url = info.url;
+    }
+}
+
+void RunModSyncWork(const std::vector<ml::GameEntry>& games, const ml::Paths& paths) {
+    const auto tr = ml::MakeDefaultSyncTransport();
+    const ml::SyncProgress res = ml::SyncModsFromGitHub(paths, games, tr, [](const ml::SyncProgress& p) {
+        std::lock_guard<std::mutex> lock(gSyncMutex);
+        gSync.progress = p;
+        if (!p.currentMod.empty() && p.totalMatched > 0) {
+            gSync.statusMsg = "GitHub sync (" + std::to_string(p.completed + 1) + "/" +
+                              std::to_string(p.totalMatched) + "): " + p.currentMod + " ...";
+            gSync.statusColor = pal::kCyan;
+            gSync.statusDirty = true;
+        }
+    });
+    std::lock_guard<std::mutex> lock(gSyncMutex);
+    gSync.running = false;
+    gSync.progress = res;
+    ++gSync.doneGen;
+    if (!res.lastError.empty() && res.totalMatched == 0) {
+        gSync.statusMsg = "GitHub sync offline/unavailable (" + res.lastError + ")";
+        gSync.statusColor = pal::kWarn;
+    } else if (res.failedCount > 0) {
+        gSync.statusMsg = "GitHub sync: " + std::to_string(res.updatedCount) + " updated, " +
+                          std::to_string(res.skippedCount) + " current, " +
+                          std::to_string(res.failedCount) + " failed.";
+        gSync.statusColor = pal::kWarn;
+    } else {
+        gSync.statusMsg = "GitHub sync ready: " + std::to_string(res.totalMatched) + " mod(s) for installed games (" +
+                          std::to_string(res.updatedCount) + " downloaded/updated).";
+        gSync.statusColor = pal::kOk;
+    }
+    gSync.statusDirty = true;
+}
+
+void StartStartupNetworkJobs(const std::vector<ml::GameEntry>& games, const ml::Paths& paths) {
+    {
+        std::lock_guard<std::mutex> lock(gSyncMutex);
+        if (gSync.running) return;
+        gSync.running = true;
+        gSync.progress = ml::SyncProgress{};
+        gSync.statusMsg = "Checking updates and GitHub mod catalog...";
+        gSync.statusColor = pal::kCyan;
+        gSync.statusDirty = true;
+    }
+    SpawnLargeStackTask([games, paths]() {
+        // Run update check then mod sync sequentially on one 1 MiB stack worker so
+        // OpenOrbis mbedTLS/DNS never runs concurrent handshakes across threads.
+        RunUpdateCheckWork();
+        RunModSyncWork(games, paths);
+    });
+}
+
 void StartModSync(const std::vector<ml::GameEntry>& games, const ml::Paths& paths) {
     {
         std::lock_guard<std::mutex> lock(gSyncMutex);
@@ -173,64 +272,7 @@ void StartModSync(const std::vector<ml::GameEntry>& games, const ml::Paths& path
         gSync.statusColor = pal::kCyan;
         gSync.statusDirty = true;
     }
-    std::thread([games, paths]() {
-        const auto tr = ml::MakeDefaultSyncTransport();
-        const ml::SyncProgress res = ml::SyncModsFromGitHub(paths, games, tr, [](const ml::SyncProgress& p) {
-            std::lock_guard<std::mutex> lock(gSyncMutex);
-            gSync.progress = p;
-            if (!p.currentMod.empty() && p.totalMatched > 0) {
-                gSync.statusMsg = "GitHub sync (" + std::to_string(p.completed + 1) + "/" +
-                                  std::to_string(p.totalMatched) + "): " + p.currentMod + " ...";
-                gSync.statusColor = pal::kCyan;
-                gSync.statusDirty = true;
-            }
-        });
-        std::lock_guard<std::mutex> lock(gSyncMutex);
-        gSync.running = false;
-        gSync.progress = res;
-        ++gSync.doneGen;
-        if (!res.lastError.empty() && res.totalMatched == 0) {
-            gSync.statusMsg = "GitHub sync offline/unavailable (" + res.lastError + ")";
-            gSync.statusColor = pal::kWarn;
-        } else if (res.failedCount > 0) {
-            gSync.statusMsg = "GitHub sync: " + std::to_string(res.updatedCount) + " updated, " +
-                              std::to_string(res.skippedCount) + " current, " +
-                              std::to_string(res.failedCount) + " failed.";
-            gSync.statusColor = pal::kWarn;
-        } else {
-            gSync.statusMsg = "GitHub sync ready: " + std::to_string(res.totalMatched) + " mod(s) for installed games (" +
-                              std::to_string(res.updatedCount) + " downloaded/updated).";
-            gSync.statusColor = pal::kOk;
-        }
-        gSync.statusDirty = true;
-    }).detach();
-}
-
-void StartUpdateCheck() {
-    static bool started = false;
-    if (started) return;
-    started = true;
-    std::thread([]() {
-        const ml::UpdateInfo info = ml::FetchUpdateInfo();
-        if (!info.ok) {
-            LogMessage(LogLevel::Warn, "Update check failed: %s", info.error.c_str());
-            std::lock_guard<std::mutex> lock(gUpdMutex);
-            gUpd.checkDone = true;
-            return;
-        }
-        const bool newer = ml::IsNewerVersion(info.version, kAppVersion);
-        LogMessage(LogLevel::Info, "Update check: current=%s remote=%s newer=%d",
-                   kAppVersion, info.version.c_str(), newer ? 1 : 0);
-        std::lock_guard<std::mutex> lock(gUpdMutex);
-        gUpd.checkDone = true;
-        if (newer) {
-            gUpd.available = true;
-            gUpd.version = info.version;
-            gUpd.pkgName = info.pkgName;
-            gUpd.sha256 = info.sha256;
-            gUpd.url = info.url;
-        }
-    }).detach();
+    SpawnLargeStackTask([games, paths]() { RunModSyncWork(games, paths); });
 }
 
 void StartUpdateDownload() {
@@ -243,7 +285,7 @@ void StartUpdateDownload() {
         gUpd.percent = 0;
         gUpd.msg.clear();
     }
-    std::thread([]() {
+    SpawnLargeStackTask([]() {
         std::string url, pkgName, wantSha, version;
         {
             std::lock_guard<std::mutex> lock(gUpdMutex);
@@ -324,7 +366,7 @@ void StartUpdateDownload() {
         gUpd.bgftStarted = bgftStarted;
         gUpd.percent = ok ? 100 : pct.load();
         gUpd.msg = ok ? std::string() : gotMsg;
-    }).detach();
+    });
 }
 
 void SyncUpdateIntoUi(Ui& ui) {
@@ -1142,12 +1184,13 @@ int RunModLoader(const SystemAssets& assets) {
     sceSystemServiceHideSplashScreen();
 #endif
 
+    ml::EnsureNetworkInit();
+
     Ui ui;
     ui.firmware = GetFirmwareString();
     RefreshGames(ui);
     UpdateGameCounts(ui);
-    StartUpdateCheck();
-    StartModSync(ui.games, ui.paths);
+    StartStartupNetworkJobs(ui.games, ui.paths);
 
     uint32_t prevButtons = 0;
     uint32_t heldDir = 0;
@@ -1228,7 +1271,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.23 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.24 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

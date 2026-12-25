@@ -38,6 +38,7 @@ void WriteLineLocked(const std::string& line) {
     if (g_logFile) {
         std::fwrite(line.data(), 1, line.size(), g_logFile);
         std::fputc('\n', g_logFile);
+        std::fflush(g_logFile);
     } else if (g_pendingLines.size() < 256) {
         g_pendingLines.push_back(line);
     }

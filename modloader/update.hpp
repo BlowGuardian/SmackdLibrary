@@ -30,6 +30,7 @@ bool ParseUpdateFile(const std::string& text, UpdateInfo& out);
 bool IsNewerVersion(const std::string& remote, const std::string& current);
 
 // Network helpers (PS4 build only, uses libcurl in update.cpp).
+void EnsureNetworkInit();
 UpdateInfo FetchUpdateInfo();
 bool DownloadUpdatePkg(const std::string& url, const std::string& partPath, std::atomic<int>& percentOut);
 bool FetchUrlText(const std::string& url, size_t maxBytes, std::string& outBody, std::string& outErr, long timeoutSec = 20L);

@@ -565,6 +565,12 @@ int main() {
         CHECK(ReadWholeFile(base + "/tar_good/FnCfg/cfg.ini", extTxt));
         CHECK(extTxt == "ok=1\n");
 
+        CHECK(WriteWholeFile(base + "/sample.tar.gz", goodGz));
+        CHECK(ml::ExtractTarGzFile(base + "/sample.tar.gz", base + "/tar_good_stream", err));
+        std::string extTxt2;
+        CHECK(ReadWholeFile(base + "/tar_good_stream/FnCfg/cfg.ini", extTxt2));
+        CHECK(extTxt2 == "ok=1\n");
+
         ml::Paths sp;
         sp.dataRoot = base + "/sync_data";
         sp.homeDir = base + "/sync_home";

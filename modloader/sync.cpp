@@ -196,6 +196,7 @@ SyncProgress SyncModsFromGitHub(const Paths& paths,
         notify();
         return prog;
     }
+    LogMessage(LogLevel::Info, "Sync: fetched catalog.json (%zu bytes)", catalogJson.size());
 
     std::vector<RemoteModEntry> allMods;
     if (!ParseModCatalogJson(catalogJson, allMods, err)) {
@@ -209,6 +210,8 @@ SyncProgress SyncModsFromGitHub(const Paths& paths,
     for (const auto& m : allMods) {
         if (ModMatchesInstalledGames(m, games)) matched.push_back(m);
     }
+    LogMessage(LogLevel::Info, "Sync: %zu total mods, %zu match installed games",
+               allMods.size(), matched.size());
     prog.totalMatched = static_cast<int>(matched.size());
     notify();
 
@@ -278,12 +281,12 @@ SyncProgress SyncModsFromGitHub(const Paths& paths,
                     modOk = false;
                     LogMessage(LogLevel::Warn, "Sync data.tar.gz failed for %s: %s", m.id.c_str(), itemErr.c_str());
                 } else {
-                    std::string gzBytes;
-                    if (!ReadWholeFile(gzPath, gzBytes) || !ExtractTarGz(gzBytes, modDir + "/data", itemErr)) {
+                    if (!ExtractTarGzFile(gzPath, modDir + "/data", itemErr)) {
                         modOk = false;
                         LogMessage(LogLevel::Warn, "Extract data.tar.gz failed for %s: %s", m.id.c_str(), itemErr.c_str());
                     } else {
                         WriteWholeFile(stampPath, m.dataBundleSha256 + "\n");
+                        ::chmod(stampPath.c_str(), 0666);
                         dataChanged = true;
                         anyUpdated = true;
                     }

@@ -82,6 +82,7 @@ void SaveCacheMeta(const std::string& metaPath, const CacheMeta& meta) {
 
 #ifdef __ORBIS__
 std::mutex g_curlInitMutex;
+std::mutex g_curlPerformMutex;
 bool g_curlInitialized = false;
 bool g_tlsInsecureFallback = false;
 
@@ -255,7 +256,11 @@ bool PerformCurlGet(const std::string& url,
             curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
         }
 
-        rc = curl_easy_perform(h);
+        {
+            // OpenOrbis mbedTLS/libcurl builds without threaded resolver or TLS locking; serialize performs.
+            std::lock_guard<std::mutex> curlLock(g_curlPerformMutex);
+            rc = curl_easy_perform(h);
+        }
         curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &outStatus);
         curl_easy_cleanup(h);
         if (hdrs) {

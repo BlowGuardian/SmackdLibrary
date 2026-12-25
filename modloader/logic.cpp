@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
+#include <functional>
 #include <map>
 #include <set>
 #include <sys/stat.h>
@@ -922,6 +923,7 @@ bool CopyDirectoryTree(const std::string& src, const std::string& dst) {
 }
 
 namespace {
+// Heap-allocated 64 KiB inflate buffer keeps worker thread stacks tiny on PS4.
 bool GunzipBytes(const std::string& gz, std::string& outTar, std::string& outErr) {
     outTar.clear();
     if (gz.empty()) {
@@ -937,24 +939,24 @@ bool GunzipBytes(const std::string& gz, std::string& outTar, std::string& outErr
     zs.avail_in = static_cast<uInt>(gz.size());
 
     constexpr size_t kMaxTarBytes = 96ull * 1024ull * 1024ull;
-    char buf[65536];
+    std::vector<char> buf(65536);
     int rc = Z_OK;
     do {
-        zs.next_out = reinterpret_cast<Bytef*>(buf);
-        zs.avail_out = sizeof(buf);
+        zs.next_out = reinterpret_cast<Bytef*>(buf.data());
+        zs.avail_out = static_cast<uInt>(buf.size());
         rc = inflate(&zs, Z_NO_FLUSH);
         if (rc != Z_OK && rc != Z_STREAM_END) {
             inflateEnd(&zs);
             outErr = "gzip inflate error";
             return false;
         }
-        const size_t have = sizeof(buf) - zs.avail_out;
+        const size_t have = buf.size() - zs.avail_out;
         if (outTar.size() + have > kMaxTarBytes) {
             inflateEnd(&zs);
             outErr = "Tar archive exceeds 96 MB safety limit";
             return false;
         }
-        outTar.append(buf, have);
+        outTar.append(buf.data(), have);
     } while (rc != Z_STREAM_END);
 
     inflateEnd(&zs);
@@ -989,23 +991,63 @@ bool IsSafeTarRelPath(const std::string& rel) {
     }
     return true;
 }
-} // namespace
 
-bool ExtractTarGz(const std::string& targzBytes, const std::string& dstDir, std::string& outErr) {
+// Stream reader returns bytes read (>=0, 0 on clean EOF) or -1 on read error.
+bool ExtractTarStream(const std::function<int(void* dst, size_t len)>& readChunk,
+                      const std::string& dstDir,
+                      std::string& outErr) {
     outErr.clear();
-    std::string tar;
-    if (!GunzipBytes(targzBytes, tar, outErr)) return false;
     if (!EnsureDirectoryTree(dstDir)) {
         outErr = "Cannot create " + dstDir;
         return false;
     }
     ::chmod(dstDir.c_str(), 0777);
 
-    size_t off = 0;
+    auto readExact = [&](void* dst, size_t len, bool& eofAtStart) -> bool {
+        eofAtStart = false;
+        char* p = static_cast<char*>(dst);
+        size_t got = 0;
+        while (got < len) {
+            const int n = readChunk(p + got, len - got);
+            if (n < 0) {
+                outErr = "Tar read error";
+                return false;
+            }
+            if (n == 0) {
+                if (got == 0) {
+                    eofAtStart = true;
+                    return false;
+                }
+                outErr = "Truncated tar archive";
+                return false;
+            }
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    };
+
+    auto skipBytes = [&](size_t len, std::vector<char>& scratch) -> bool {
+        size_t left = len;
+        while (left > 0) {
+            const size_t step = std::min(left, scratch.size());
+            bool eof = false;
+            if (!readExact(scratch.data(), step, eof)) return false;
+            left -= step;
+        }
+        return true;
+    };
+
+    std::vector<char> buf(65536);
     std::string nextLongName;
-    while (off + 512 <= tar.size()) {
-        const char* hdr = tar.data() + off;
-        off += 512;
+    char hdr[512];
+    size_t totalBytes = 0;
+    constexpr size_t kMaxTarBytes = 96ull * 1024ull * 1024ull;
+
+    while (true) {
+        bool eof = false;
+        if (!readExact(hdr, 512, eof)) {
+            return eof;
+        }
 
         bool allZero = true;
         for (size_t i = 0; i < 512; ++i) {
@@ -1022,16 +1064,22 @@ bool ExtractTarGz(const std::string& targzBytes, const std::string& dstDir, std:
             return false;
         }
         const size_t padded = ((fileSize + 511) / 512) * 512;
-        if (off + padded > tar.size()) {
-            outErr = "Truncated tar entry";
+        if (padded > kMaxTarBytes || totalBytes + padded > kMaxTarBytes) {
+            outErr = "Tar archive exceeds 96 MB safety limit";
             return false;
         }
+        totalBytes += 512 + padded;
 
         const char typeFlag = hdr[156];
         if (typeFlag == 'L') {
-            nextLongName.assign(tar.data() + off, fileSize);
+            if (fileSize > 4096) {
+                outErr = "Tar long name exceeds 4096 bytes";
+                return false;
+            }
+            nextLongName.assign(fileSize, '\0');
+            if (fileSize > 0 && !readExact(&nextLongName[0], fileSize, eof)) return false;
             while (!nextLongName.empty() && nextLongName.back() == '\0') nextLongName.pop_back();
-            off += padded;
+            if (!skipBytes(padded - fileSize, buf)) return false;
             continue;
         }
 
@@ -1063,25 +1111,81 @@ bool ExtractTarGz(const std::string& targzBytes, const std::string& dstDir, std:
                 outErr = "Cannot write extracted file: " + full;
                 return false;
             }
-            const bool wrote = (fileSize == 0) || (std::fwrite(tar.data() + off, 1, fileSize, f) == fileSize);
+            size_t left = fileSize;
+            bool okWrite = true;
+            while (left > 0) {
+                const size_t step = std::min(left, buf.size());
+                if (!readExact(buf.data(), step, eof)) {
+                    okWrite = false;
+                    break;
+                }
+                if (std::fwrite(buf.data(), 1, step, f) != step) {
+                    outErr = "Failed writing extracted file: " + full;
+                    okWrite = false;
+                    break;
+                }
+                left -= step;
+            }
             const bool closed = (std::fclose(f) == 0);
-            if (!wrote || !closed) {
+            if (!okWrite || !closed) {
                 std::remove(full.c_str());
-                outErr = "Failed writing extracted file: " + full;
+                if (outErr.empty()) outErr = "Failed writing extracted file: " + full;
                 return false;
             }
             ::chmod(full.c_str(), 0666);
-        } else if (typeFlag == '5') {
-            if (!rel.empty() && IsSafeTarRelPath(rel)) {
+            if (!skipBytes(padded - fileSize, buf)) return false;
+        } else {
+            if (typeFlag == '5' && !rel.empty() && IsSafeTarRelPath(rel)) {
                 const std::string d = dstDir + "/" + rel;
                 EnsureDirectoryTree(d);
                 ::chmod(d.c_str(), 0777);
             }
+            if (!skipBytes(padded, buf)) return false;
         }
-        // Other entry types (symlinks, PAX headers) are skipped safely.
-        off += padded;
     }
     return true;
+}
+} // namespace
+
+bool ExtractTarGz(const std::string& targzBytes, const std::string& dstDir, std::string& outErr) {
+    outErr.clear();
+    std::string tar;
+    if (!GunzipBytes(targzBytes, tar, outErr)) return false;
+    size_t pos = 0;
+    return ExtractTarStream(
+        [&](void* dst, size_t len) -> int {
+            if (pos >= tar.size()) return 0;
+            const size_t n = std::min(len, tar.size() - pos);
+            std::memcpy(dst, tar.data() + pos, n);
+            pos += n;
+            return static_cast<int>(n);
+        },
+        dstDir,
+        outErr);
+}
+
+bool ExtractTarGzFile(const std::string& gzPath, const std::string& dstDir, std::string& outErr) {
+    outErr.clear();
+    gzFile gf = gzopen(gzPath.c_str(), "rb");
+    if (!gf) {
+        outErr = "Cannot open gzip archive: " + gzPath;
+        return false;
+    }
+    gzbuffer(gf, 32768);
+    const bool ok = ExtractTarStream(
+        [&](void* dst, size_t len) -> int {
+            const int n = gzread(gf, dst, static_cast<unsigned int>(len));
+            if (n < 0) {
+                int zerr = Z_OK;
+                (void)gzerror(gf, &zerr);
+                return -1;
+            }
+            return n;
+        },
+        dstDir,
+        outErr);
+    gzclose(gf);
+    return ok;
 }
 
 bool ParseUpdateFile(const std::string& text, UpdateInfo& out) {

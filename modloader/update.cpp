@@ -62,6 +62,7 @@ int OnSockOpt(void*, curl_socket_t fd, curlsocktype) {
 #endif
 
 std::mutex g_netMutex;
+std::mutex g_curlPerformMutex;
 bool g_netDone = false;
 
 void EnsureCurlInit() {
@@ -89,7 +90,7 @@ void ApplyCommonCurlOpts(CURL* h, const std::string& url, long connectSec, long 
     curl_easy_setopt(h, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_2);
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 0L);
-    curl_easy_setopt(h, CURLOPT_USERAGENT, "SmackdModLoader/01.23 (PS4)");
+    curl_easy_setopt(h, CURLOPT_USERAGENT, "SmackdModLoader/01.24 (PS4)");
     curl_easy_setopt(h, CURLOPT_ERRORBUFFER, errbuf);
 #ifdef __ORBIS__
     curl_easy_setopt(h, CURLOPT_SOCKOPTFUNCTION, OnSockOpt);
@@ -97,6 +98,10 @@ void ApplyCommonCurlOpts(CURL* h, const std::string& url, long connectSec, long 
 }
 
 } // namespace
+
+void EnsureNetworkInit() {
+    EnsureCurlInit();
+}
 
 bool FetchUrlText(const std::string& url, size_t maxBytes, std::string& outBody, std::string& outErr, long timeoutSec) {
     outBody.clear();
@@ -112,10 +117,14 @@ bool FetchUrlText(const std::string& url, size_t maxBytes, std::string& outBody,
     ApplyCommonCurlOpts(h, url, 8L, timeoutSec, errbuf);
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, StringWriteCb);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &sb);
-    const CURLcode rc = curl_easy_perform(h);
+    CURLcode rc = CURLE_FAILED_INIT;
     long code = 0;
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
-    curl_easy_cleanup(h);
+    {
+        std::lock_guard<std::mutex> lock(g_curlPerformMutex);
+        rc = curl_easy_perform(h);
+        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
+        curl_easy_cleanup(h);
+    }
     if (sb.overflow) {
         outBody.clear();
         outErr = "Response exceeded max size";
@@ -149,10 +158,14 @@ bool DownloadUrlToFile(const std::string& url, const std::string& partPath, std:
     ApplyCommonCurlOpts(h, url, 10L, timeoutSec, errbuf);
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, FileWriteCb);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, f);
-    const CURLcode rc = curl_easy_perform(h);
+    CURLcode rc = CURLE_FAILED_INIT;
     long code = 0;
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
-    curl_easy_cleanup(h);
+    {
+        std::lock_guard<std::mutex> lock(g_curlPerformMutex);
+        rc = curl_easy_perform(h);
+        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
+        curl_easy_cleanup(h);
+    }
     const bool closed = std::fclose(f) == 0;
     if (rc != CURLE_OK || code < 200 || code >= 300 || !closed) {
         outErr = std::string("HTTP ") + std::to_string(code) +
@@ -203,10 +216,14 @@ bool DownloadUpdatePkg(const std::string& url, const std::string& partPath, std:
     curl_easy_setopt(h, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(h, CURLOPT_XFERINFOFUNCTION, ProgressCb);
     curl_easy_setopt(h, CURLOPT_XFERINFODATA, static_cast<void*>(&percentOut));
-    const CURLcode rc = curl_easy_perform(h);
+    CURLcode rc = CURLE_FAILED_INIT;
     long code = 0;
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
-    curl_easy_cleanup(h);
+    {
+        std::lock_guard<std::mutex> lock(g_curlPerformMutex);
+        rc = curl_easy_perform(h);
+        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
+        curl_easy_cleanup(h);
+    }
     const bool closed = std::fclose(f) == 0;
     if (rc != CURLE_OK || code != 200 || !closed) {
         LogMessage(LogLevel::Warn, "Update download failed: HTTP %ld curl=%d %s",
