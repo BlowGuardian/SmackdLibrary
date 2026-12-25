@@ -313,6 +313,33 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
             return ParsePluginEntry(line, key, enabled) && IsJunkPluginKey(key);
         }), b.lines.end());
     }
+    // GoldHEN shows its plugin load popup when [settings] show_load_notification=true.
+    // Keep that setting in plugins.ini so the load message always shows (as in the setup guide).
+    {
+        IniBlock* settings = nullptr;
+        for (auto& b : blocks) {
+            if (ToLowerCopy(b.name) == "settings") {
+                settings = &b;
+                break;
+            }
+        }
+        if (!settings) {
+            IniBlock sb;
+            sb.name = "settings";
+            sb.lines.push_back("show_load_notification=true");
+            blocks.insert(blocks.begin() + 1, std::move(sb));
+        } else {
+            bool hasKey = false;
+            for (const auto& line : settings->lines) {
+                if (ToLowerCopy(Trim(line)).rfind("show_load_notification", 0) == 0) {
+                    hasKey = true;
+                    break;
+                }
+            }
+            if (!hasKey) settings->lines.push_back("show_load_notification=true");
+        }
+    }
+
     std::vector<IniBlock> out;
     bool foundSection = false;
 
@@ -339,7 +366,7 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
         while (!nb.lines.empty() && Trim(nb.lines.back()).empty()) nb.lines.pop_back();
 
         if (!foundSection) {
-            for (const auto& p : enabledPaths) nb.lines.push_back(p);
+            for (const auto& p : enabledPaths) nb.lines.push_back(p + "=true");
             foundSection = true;
         }
 
@@ -356,7 +383,7 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
     if (!foundSection && !enabledPaths.empty()) {
         IniBlock nb;
         nb.name = titleId;
-        for (const auto& p : enabledPaths) nb.lines.push_back(p);
+        for (const auto& p : enabledPaths) nb.lines.push_back(p + "=true");
         out.push_back(std::move(nb));
     }
 

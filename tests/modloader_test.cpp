@@ -296,7 +296,8 @@ int main() {
     CHECK(ml::SetModEnabled(fresh, "CUSA00419", mods4, "Crystalis", true, err));
     std::string freshIni;
     CHECK(ReadWholeFile(fresh.pluginsIni(), freshIni));
-    CHECK(freshIni.find("[CUSA00419]\n" + fresh.pluginsDir() + "/Crystalis.sprx\n") != std::string::npos);
+    CHECK(freshIni.find("[CUSA00419]\n" + fresh.pluginsDir() + "/Crystalis.sprx=true\n") != std::string::npos);
+    CHECK(freshIni.find("[settings]\nshow_load_notification=true\n") != std::string::npos);
     CHECK(FileExists(fresh.pluginsDir() + "/Crystalis.sprx"));
 
     // Disabling everything on a fresh title must remove its section.
@@ -345,7 +346,8 @@ int main() {
             CHECK(ReadWholeFile(P.pluginsIni(), euIni));
             CHECK(euIni.find("[CUSA00411]") != std::string::npos);
             CHECK(euIni.find(P.pluginsDir() + "/Crystalis.sprx") != std::string::npos);
-            CHECK(euIni.find(euHelper) != std::string::npos);
+            CHECK(euIni.find(euHelper + "=true") != std::string::npos);
+            CHECK(euIni.find(P.pluginsDir() + "/Crystalis.sprx=true") != std::string::npos);
             CHECK(euIni.find(velPath) == std::string::npos);
         }
     }

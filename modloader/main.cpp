@@ -797,7 +797,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.12 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.13 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
