@@ -259,10 +259,16 @@ bool CopyFileContents(const std::string& src, const std::string& dst) {
     return ok;
 }
 
-bool CopyDirMerge(const std::string& src, const std::string& dst) {
-    if (!EnsureDirectoryTree(dst)) return false;
+bool CopyDirMergeImpl(const std::string& src, const std::string& dst, std::string* outFail) {
+    if (!EnsureDirectoryTree(dst)) {
+        if (outFail && outFail->empty()) *outFail = dst;
+        return false;
+    }
     DIR* d = opendir(src.c_str());
-    if (!d) return false;
+    if (!d) {
+        if (outFail && outFail->empty()) *outFail = src;
+        return false;
+    }
     bool ok = true;
     while (struct dirent* ent = readdir(d)) {
         if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
@@ -271,17 +277,25 @@ bool CopyDirMerge(const std::string& src, const std::string& dst) {
         struct stat st {};
         if (lstat(s.c_str(), &st) != 0) {
             ok = false;
+            if (outFail && outFail->empty()) *outFail = s;
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
-            if (!CopyDirMerge(s, t)) ok = false;
+            if (!CopyDirMergeImpl(s, t, outFail)) ok = false;
         } else if (S_ISREG(st.st_mode)) {
-            if (!CopyFileContents(s, t)) ok = false;
+            if (!CopyFileContents(s, t)) {
+                ok = false;
+                if (outFail && outFail->empty()) *outFail = s + " -> " + t;
+            }
         }
         // Symlinks are skipped on purpose.
     }
     closedir(d);
     return ok;
+}
+
+bool CopyDirMerge(const std::string& src, const std::string& dst) {
+    return CopyDirMergeImpl(src, dst, nullptr);
 }
 
 // A plugin line that points to a folder (".../plugins/") or to a name without an
@@ -696,8 +710,10 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
             return false;
         }
         if (target->hasData) {
-            if (!CopyDirMerge(target->dataSrc, paths.dataRoot)) {
+            std::string fail;
+            if (!CopyDirMergeImpl(target->dataSrc, paths.dataRoot, &fail)) {
                 outErr = "Cannot copy data folder to " + paths.dataRoot;
+                if (!fail.empty()) outErr += " (failed: " + fail + ")";
                 return false;
             }
         }

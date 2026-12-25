@@ -207,45 +207,72 @@ void RefreshGames(Ui& ui) {
 
 bool LaunchGame(const std::string& titleId, std::string& outErr) {
 #ifdef __ORBIS__
+    using FnAppInit = int (*)(void);
+    using FnAppLaunch = int (*)(const char*);
     using FnLncInit = int (*)(void);
     using FnLncLaunch = int (*)(const char*, const char*, void*);
 
+    int lastRc = 0;
+
+    // 1. sceAppInstUtilLaunchApp (same API the Smackd launcher uses).
+    const int appMod = static_cast<int>(sceKernelLoadStartModule(
+        "/system/common/lib/libSceAppInstUtil.sprx", 0, nullptr, 0, nullptr, nullptr));
+    if (appMod >= 0) {
+        void* a = nullptr;
+        FnAppInit appInit = nullptr;
+        FnAppLaunch appLaunch = nullptr;
+        if (sceKernelDlsym(appMod, "sceAppInstUtilInitialize", &a) == 0) {
+            appInit = reinterpret_cast<FnAppInit>(a);
+        }
+        a = nullptr;
+        if (sceKernelDlsym(appMod, "sceAppInstUtilLaunchApp", &a) == 0) {
+            appLaunch = reinterpret_cast<FnAppLaunch>(a);
+        }
+        if (appInit) appInit();
+        if (appLaunch) {
+            lastRc = appLaunch(titleId.c_str());
+            if (lastRc == 0) return true;
+        }
+    }
+
+    // 2. Fallback: sceLncUtilLaunchApp.
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE);
     int userId = -1;
     sceUserServiceGetForegroundUser(&userId);
 
     const int sysMod = static_cast<int>(sceKernelLoadStartModule(
         "/system/common/lib/libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
-    if (sysMod < 0) {
-        outErr = "System service module failed to load";
-        return false;
+    if (sysMod >= 0) {
+        void* addr = nullptr;
+        FnLncInit lncInit = nullptr;
+        FnLncLaunch lncLaunch = nullptr;
+        if (sceKernelDlsym(sysMod, "sceLncUtilInitialize", &addr) == 0) {
+            lncInit = reinterpret_cast<FnLncInit>(addr);
+        }
+        addr = nullptr;
+        if (sceKernelDlsym(sysMod, "sceLncUtilLaunchApp", &addr) == 0) {
+            lncLaunch = reinterpret_cast<FnLncLaunch>(addr);
+        }
+        if (lncInit) lncInit();
+        if (lncLaunch) {
+            struct {
+                uint32_t size;
+                int32_t userId;
+                uint32_t flag;
+            } param{12, userId, 1};
+            const int rc = lncLaunch(titleId.c_str(), nullptr, &param);
+            if (rc == 0) return true;
+            if (lastRc == 0) lastRc = rc;
+        }
     }
 
-    void* addr = nullptr;
-    FnLncInit lncInit = nullptr;
-    FnLncLaunch lncLaunch = nullptr;
-    if (sceKernelDlsym(sysMod, "sceLncUtilInitialize", &addr) == 0) {
-        lncInit = reinterpret_cast<FnLncInit>(addr);
-    }
-    addr = nullptr;
-    if (sceKernelDlsym(sysMod, "sceLncUtilLaunchApp", &addr) == 0) {
-        lncLaunch = reinterpret_cast<FnLncLaunch>(addr);
-    }
-    if (lncInit) lncInit();
-    if (!lncLaunch) {
+    if (lastRc != 0) {
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "Launch failed (0x%08X)", static_cast<unsigned>(lastRc));
+        outErr = buf;
+    } else {
         outErr = "Launch API not found";
-        return false;
     }
-    struct {
-        uint32_t size;
-        int32_t userId;
-        uint32_t flag;
-    } param{12, userId, 1};
-    const int rc = lncLaunch(titleId.c_str(), nullptr, &param);
-    if (rc == 0) return true;
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "Launch failed (0x%08X)", static_cast<unsigned>(rc));
-    outErr = buf;
     return false;
 #else
     (void)titleId;
@@ -802,7 +829,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.15 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.16 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
