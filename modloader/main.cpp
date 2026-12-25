@@ -294,11 +294,12 @@ void ToggleSelected(Ui& ui) {
     // /data/SmackdModLoader/use_notify to add it. GoldHEN 2.4b19/b19.2 can fail to load
     // a GTA V menu plus a second plugin; GoldHEN 2.4b19.3+ fixes that.
     const bool useNotify = FileExists(ui.paths.homeDir + "/use_notify");
-    const std::string helperPath = useNotify ? (ui.paths.pluginsDir() + "/" + kNotifyPluginName) : std::string();
+    // Pass the helper path even when it is off, so old SmackdNotify lines are always cleaned.
+    const std::string helperPath = ui.paths.pluginsDir() + "/" + kNotifyPluginName;
 
     std::string err;
     // One menu at a time: turning a menu ON turns the other menus OFF.
-    if (!ml::SetModEnabled(ui.paths, tid, ui.mods, cur.id, want, err, true, helperPath)) {
+    if (!ml::SetModEnabled(ui.paths, tid, ui.mods, cur.id, want, err, true, helperPath, useNotify)) {
         SetStatus(ui, "ERROR: " + err, pal::kErr);
         ui.mods = ml::ScanMods(ui.paths, tid);
         RebuildVisible(ui, keepId);
@@ -829,7 +830,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.16 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.17 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

@@ -66,13 +66,15 @@ std::vector<GameEntry> ScanGames(const Paths& paths);
 std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId);
 
 // Copies the plugin (and data/ if present) and rewrites only the [titleId] section of plugins.ini.
-// exclusive=true turns every other mod OFF. helperPluginPath (optional) is written to the
-// section whenever at least one mod is enabled (for example SmackdNotify.prx).
+// exclusive=true turns every other mod OFF. helperPluginPath (optional) is always owned by
+// this app: its old line is removed. It is written back only when enableHelper=true and at
+// least one mod is enabled (for example SmackdNotify.prx).
 bool SetModEnabled(const Paths& paths, const std::string& titleId,
                    const std::vector<ModEntry>& mods, const std::string& modId,
                    bool enable, std::string& outErr,
                    bool exclusive = false,
-                   const std::string& helperPluginPath = std::string());
+                   const std::string& helperPluginPath = std::string(),
+                   bool enableHelper = true);
 
 // Recursively copies a folder (files only, symlinks skipped). Used for the bundled #Get Smackd menu.
 bool CopyDirectoryTree(const std::string& src, const std::string& dst);

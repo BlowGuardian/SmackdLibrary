@@ -686,7 +686,7 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
 bool SetModEnabled(const Paths& paths, const std::string& titleId,
                    const std::vector<ModEntry>& mods, const std::string& modId,
                    bool enable, std::string& outErr, bool exclusive,
-                   const std::string& helperPluginPath) {
+                   const std::string& helperPluginPath, bool enableHelper) {
     outErr.clear();
     const ModEntry* target = nullptr;
     for (const auto& m : mods) {
@@ -732,7 +732,7 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
             if (on) enabled.insert(dst);
         }
     }
-    if (!helperPluginPath.empty() && !enabled.empty()) enabled.insert(helperPluginPath);
+    if (enableHelper && !helperPluginPath.empty() && !enabled.empty()) enabled.insert(helperPluginPath);
     return RewritePluginsIni(paths, titleId, managed, enabled, outErr);
 }
 

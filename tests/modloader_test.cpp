@@ -381,12 +381,19 @@ int main() {
             CHECK(qi.find(q.pluginsDir() + "/Velora.sprx") == std::string::npos);
             CHECK(qi.find(qHelper) != std::string::npos);
 
+            // Helper off (enableHelper=false) must remove an old SmackdNotify line.
+            CHECK(ml::SetModEnabled(q, "CUSA00419", qm, "Crystalis", true, qerr, true, qHelper, false));
+            std::string qiNoHelper;
+            CHECK(ReadWholeFile(q.pluginsIni(), qiNoHelper));
+            CHECK(qiNoHelper.find("SmackdNotify.prx") == std::string::npos);
+            CHECK(qiNoHelper.find(q.pluginsDir() + "/Crystalis.sprx") != std::string::npos);
+
             auto qm2 = ml::ScanMods(q, "CUSA00419");
             CHECK(qm2.size() == 2);
             if (qm2.size() == 2) {
                 CHECK(qm2[0].enabled);
                 CHECK(!qm2[1].enabled);
-                CHECK(ml::SetModEnabled(q, "CUSA00419", qm2, "Crystalis", false, qerr, true, qHelper));
+                CHECK(ml::SetModEnabled(q, "CUSA00419", qm2, "Crystalis", false, qerr, true, qHelper, false));
                 std::string qi2;
                 CHECK(ReadWholeFile(q.pluginsIni(), qi2));
                 CHECK(qi2.find("SmackdNotify.prx") == std::string::npos);
