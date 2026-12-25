@@ -16,7 +16,8 @@
 attr_public const char *g_pluginName    = "Smackd Notify";
 attr_public const char *g_pluginDesc    = "Shows which GTA V menu is loaded (Smackd Mod Loader)";
 attr_public const char *g_pluginAuth    = "Smackd";
-attr_public const char *g_pluginVersion = "1.00";
+// GoldHEN's plugin template uses a uint32 version (0x00000100 = 1.00).
+attr_public uint32_t g_pluginVersion = 0x00000100;
 
 #define NOTIFY_NAME_PATH "/data/SmackdModLoader/notify.txt"
 #define NOTIFY_LOG_PATH  "/data/SmackdModLoader/notify.log"
@@ -72,7 +73,7 @@ static void read_menu_name(char *out, size_t cap)
     }
 }
 
-static void send_notification(const char *msg)
+static int send_notification(const char *msg)
 {
     OrbisNotificationRequest req;
     memset(&req, 0, sizeof(req));
@@ -81,7 +82,7 @@ static void send_notification(const char *msg)
     req.useIconImageUri = 1;
     strncpy(req.iconUri, "cxml://psnotification/tex_icon_system", sizeof(req.iconUri) - 1);
     strncpy(req.message, msg, sizeof(req.message) - 1);
-    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+    return sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
 static void *worker(void *arg)
@@ -98,7 +99,10 @@ static void *worker(void *arg)
     snprintf(msg, sizeof(msg), "\"%s\" Loaded By Smackd Mod Loader", name);
 
     log_line(msg);
-    send_notification(msg);
+    const int rc = send_notification(msg);
+    char logbuf[96];
+    snprintf(logbuf, sizeof(logbuf), "toast rc=0x%08X", (unsigned)rc);
+    log_line(logbuf);
     return NULL;
 }
 
@@ -108,6 +112,8 @@ int module_start(size_t argc, const void *argp)
 {
     (void)argc;
     (void)argp;
+
+    log_line("module_start");
 
     OrbisPthread thr;
     if (scePthreadCreate(&thr, NULL, worker, NULL, "smackdnotify") == 0)
@@ -124,14 +130,16 @@ int module_stop(size_t argc, const void *argp)
 }
 
 // GoldHEN's plugin loader lists plugins that export plugin_load/plugin_unload.
-attr_public int plugin_load(int argc, char **argv)
+// Signatures match the official GoldHEN plugin template.
+attr_public int32_t plugin_load(int32_t argc, const char *argv[])
 {
     (void)argc;
     (void)argv;
+    log_line("plugin_load");
     return 0;
 }
 
-attr_public int plugin_unload(int argc, char **argv)
+attr_public int32_t plugin_unload(int32_t argc, const char *argv[])
 {
     (void)argc;
     (void)argv;

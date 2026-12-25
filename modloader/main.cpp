@@ -262,7 +262,11 @@ void ToggleSelected(Ui& ui) {
     const ml::ModEntry cur = ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(ui.modSel)])];
     const bool want = !cur.enabled;
     const std::string keepId = cur.id;
-    const std::string helperPath = ui.paths.pluginsDir() + "/" + kNotifyPluginName;
+    // Escape hatch: an empty /data/SmackdModLoader/no_notify file loads the menu alone
+    // (no SmackdNotify helper). Needed on GoldHEN 2.4b19/b19.2 where two GTA plugins
+    // in one process can crash the plugin loader. GoldHEN 2.4b19.3+ fixes that.
+    const bool useNotify = !FileExists(ui.paths.homeDir + "/no_notify");
+    const std::string helperPath = useNotify ? (ui.paths.pluginsDir() + "/" + kNotifyPluginName) : std::string();
 
     std::string err;
     // One menu at a time: turning a menu ON turns the other menus OFF.
@@ -797,7 +801,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.13 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.14 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
