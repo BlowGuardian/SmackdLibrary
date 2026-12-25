@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.00"
+VERSION="01.10"
 TITLE="Smackd Mod Loader"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -68,6 +68,20 @@ cp sce_sys/icon0.png "$STAGE/sce_sys/icon0.png"
 cp launcher/pic1.png "$STAGE/sce_sys/pic1.png"
 cp assets/fonts/NotoSans-Regular.ttf "$STAGE/assets/fonts/NotoSans-Regular.ttf"
 
+# Bundle the #Get Smackd menu when its PRX was built (smackdmenu job / CI modloader job).
+BUNDLED_DST="$STAGE/assets/mods/default/GetSmackd"
+BUNDLED_PRX="$ROOT/smackdmenu/build/GetSmackd.prx"
+EXTRA_FILES=()
+if [ -f "$BUNDLED_PRX" ]; then
+    echo "== Bundling #Get Smackd v6.9.420 menu PRX =="
+    mkdir -p "$BUNDLED_DST"
+    cp "$BUNDLED_PRX" "$BUNDLED_DST/GetSmackd.prx"
+    cp "$ROOT/modloader/bundled/default/GetSmackd/meta.ini" "$BUNDLED_DST/meta.ini"
+    EXTRA_FILES+=(assets/mods/default/GetSmackd/GetSmackd.prx assets/mods/default/GetSmackd/meta.ini)
+else
+    echo "NOTE: smackdmenu/build/GetSmackd.prx not found; PKG will not bundle the custom menu"
+fi
+
 RIGHT_PATH="$(find "$TC" -name right.sprx 2>/dev/null | head -n1 || true)"
 if [ -z "$RIGHT_PATH" ]; then
     echo "right.sprx not found in toolchain" >&2
@@ -98,7 +112,7 @@ cp "$FIOS_PRX" "$STAGE/sce_module/libSceFios2.prx"
 
 FILES=(eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png \
     sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx \
-    assets/fonts/NotoSans-Regular.ttf)
+    assets/fonts/NotoSans-Regular.ttf "${EXTRA_FILES[@]}")
 
 (
     cd "$STAGE"

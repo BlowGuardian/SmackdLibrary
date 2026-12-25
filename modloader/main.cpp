@@ -1,11 +1,11 @@
 // modloader/main.cpp
-// C++17 / Smackd Mod Loader: lists installed games, local mods, toggles them and writes GoldHEN plugins.ini / PS4
+// C++17 / Smackd Mod Loader: lists installed games, local mods (Story / Online / Tool filters),
+// toggles them and writes GoldHEN plugins.ini / PS4
 #include "logic.hpp"
 #include "canvas.hpp"
 #include "log.hpp"
 #include "platform.hpp"
 #include "system.hpp"
-#include "theme.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -23,6 +23,29 @@ namespace {
 
 using namespace smkd;
 
+// Pink / blue palette for the Mod Loader only (keeps the main launcher theme untouched).
+namespace pal {
+constexpr uint32_t kBg0      = 0x070A18u;
+constexpr uint32_t kBg1      = 0x0D1330u;
+constexpr uint32_t kBg2      = 0x151C44u;
+constexpr uint32_t kCard     = 0x131A3Cu;
+constexpr uint32_t kBorder   = 0x2A3568u;
+constexpr uint32_t kPink     = 0xFF3DA6u;
+constexpr uint32_t kPinkSoft = 0xFF86C8u;
+constexpr uint32_t kBlue     = 0x38A8FFu;
+constexpr uint32_t kCyan     = 0x66E0FFu;
+constexpr uint32_t kPurple   = 0x9B6BFFu;
+constexpr uint32_t kText     = 0xF5F7FFu;
+constexpr uint32_t kSub      = 0xAAB6DAu;
+constexpr uint32_t kMuted    = 0x6D7AA6u;
+constexpr uint32_t kOk       = 0x3BE0B0u;
+constexpr uint32_t kWarn     = 0xFFC857u;
+constexpr uint32_t kErr      = 0xFF5C7Au;
+constexpr uint32_t kDanger   = 0xFF4D6Du;
+constexpr uint32_t kDarkText = 0x140A1Eu;
+constexpr uint32_t kTool     = 0x7C88ADu;
+} // namespace pal
+
 constexpr int kPanelTop = 140;
 constexpr int kPanelH = 816;
 constexpr int kLeftX = 48;
@@ -35,29 +58,52 @@ constexpr int kLeftRowH = 84;
 constexpr int kLeftRowBoxH = 74;
 constexpr int kLeftVisible = 8;
 
-constexpr int kRightRowStart = 250;
-constexpr int kRightRowH = 96;
-constexpr int kRightRowBoxH = 86;
-constexpr int kRightVisible = 6;
+constexpr int kRightRowStart = 322;
+constexpr int kRightRowH = 102;
+constexpr int kRightRowBoxH = 94;
+constexpr int kRightVisible = 5;
+
+const ml::ModFilter kFilters[ml::kModFilterCount] = {
+    ml::ModFilter::All, ml::ModFilter::StoryOnly, ml::ModFilter::Online, ml::ModFilter::Tools
+};
+
+uint32_t ModeColor(const std::string& mode) {
+    if (mode == "story") return pal::kPink;
+    if (mode == "online") return pal::kBlue;
+    if (mode == "tool") return pal::kTool;
+    return pal::kPurple;
+}
+
+const char* FilterLabel(ml::ModFilter f) {
+    switch (f) {
+        case ml::ModFilter::StoryOnly: return "STORY ONLY";
+        case ml::ModFilter::Online: return "ONLINE";
+        case ml::ModFilter::Tools: return "TOOLS";
+        case ml::ModFilter::All:
+        default: return "ALL";
+    }
+}
 
 struct Ui {
     ml::Paths paths;
     std::vector<ml::GameEntry> games;
     std::vector<ml::ModEntry> mods;
+    std::vector<int> visible; // indices into mods that match the active filter
+    ml::ModFilter filter = ml::ModFilter::All;
     int gameSel = 0;
     int gameScroll = 0;
-    int modSel = 0;
+    int modSel = 0;    // index into visible
     int modScroll = 0;
     bool focusMods = false;
     std::string status;
-    uint32_t statusColor = theme::kTextSecondary;
+    uint32_t statusColor = pal::kCyan;
     std::string firmware;
 };
 
 void SetStatus(Ui& ui, const std::string& msg, uint32_t color) {
     ui.status = msg;
     ui.statusColor = color;
-    LogMessage(color == theme::kStatusError ? LogLevel::Warn : LogLevel::Info, "%s", msg.c_str());
+    LogMessage(color == pal::kErr || color == pal::kDanger ? LogLevel::Warn : LogLevel::Info, "%s", msg.c_str());
 }
 
 void ClampScroll(int sel, int count, int visible, int& scroll) {
@@ -71,9 +117,42 @@ void ClampScroll(int sel, int count, int visible, int& scroll) {
     scroll = std::clamp(scroll, 0, maxScroll);
 }
 
+int FilterCount(const Ui& ui, ml::ModFilter f) {
+    int n = 0;
+    for (const auto& m : ui.mods) {
+        if (ml::ModMatchesFilter(m, f)) ++n;
+    }
+    return n;
+}
+
+void RebuildVisible(Ui& ui, const std::string& keepId = std::string()) {
+    ui.visible.clear();
+    for (int i = 0; i < static_cast<int>(ui.mods.size()); ++i) {
+        if (ml::ModMatchesFilter(ui.mods[static_cast<size_t>(i)], ui.filter)) {
+            ui.visible.push_back(i);
+        }
+    }
+    if (ui.visible.empty()) {
+        ui.modSel = 0;
+        ui.modScroll = 0;
+        return;
+    }
+    if (!keepId.empty()) {
+        for (int v = 0; v < static_cast<int>(ui.visible.size()); ++v) {
+            if (ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(v)])].id == keepId) {
+                ui.modSel = v;
+                break;
+            }
+        }
+    }
+    ui.modSel = std::clamp(ui.modSel, 0, static_cast<int>(ui.visible.size()) - 1);
+    ClampScroll(ui.modSel, static_cast<int>(ui.visible.size()), kRightVisible, ui.modScroll);
+}
+
 void LoadMods(Ui& ui) {
     if (ui.games.empty()) {
         ui.mods.clear();
+        ui.visible.clear();
         ui.modSel = 0;
         ui.modScroll = 0;
         return;
@@ -81,10 +160,9 @@ void LoadMods(Ui& ui) {
     ui.mods = ml::ScanMods(ui.paths, ui.games[static_cast<size_t>(ui.gameSel)].titleId);
     if (ui.mods.empty()) {
         ui.modSel = 0;
-    } else {
-        ui.modSel = std::clamp(ui.modSel, 0, static_cast<int>(ui.mods.size()) - 1);
+        ui.modScroll = 0;
     }
-    ClampScroll(ui.modSel, static_cast<int>(ui.mods.size()), kRightVisible, ui.modScroll);
+    RebuildVisible(ui);
 }
 
 void UpdateGameCounts(Ui& ui) {
@@ -167,69 +245,76 @@ bool LaunchGame(const std::string& titleId, std::string& outErr) {
 }
 
 void ToggleSelected(Ui& ui) {
-    if (ui.games.empty() || ui.mods.empty()) return;
-    if (ui.modSel < 0 || ui.modSel >= static_cast<int>(ui.mods.size())) return;
+    if (ui.games.empty() || ui.visible.empty()) return;
+    if (ui.modSel < 0 || ui.modSel >= static_cast<int>(ui.visible.size())) return;
 
     const std::string tid = ui.games[static_cast<size_t>(ui.gameSel)].titleId;
-    const ml::ModEntry cur = ui.mods[static_cast<size_t>(ui.modSel)];
+    const ml::ModEntry cur = ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(ui.modSel)])];
     const bool want = !cur.enabled;
     const std::string keepId = cur.id;
 
     std::string err;
     if (!ml::SetModEnabled(ui.paths, tid, ui.mods, cur.id, want, err)) {
-        SetStatus(ui, "ERROR: " + err, theme::kStatusError);
+        SetStatus(ui, "ERROR: " + err, pal::kErr);
         ui.mods = ml::ScanMods(ui.paths, tid);
+        RebuildVisible(ui, keepId);
         UpdateGameCounts(ui);
         return;
     }
 
     ui.mods = ml::ScanMods(ui.paths, tid);
-    for (int i = 0; i < static_cast<int>(ui.mods.size()); ++i) {
-        if (ui.mods[static_cast<size_t>(i)].id == keepId) {
-            ui.modSel = i;
-            break;
-        }
-    }
-    ClampScroll(ui.modSel, static_cast<int>(ui.mods.size()), kRightVisible, ui.modScroll);
+    RebuildVisible(ui, keepId);
     UpdateGameCounts(ui);
 
     if (want) {
-        SetStatus(ui, cur.name + " is ON. plugins.ini saved. Fully close the game and start it again.",
-                  theme::kStatusOk);
+        SetStatus(ui, cur.name + " is ON. plugins.ini saved. Fully close the game and start it again.", pal::kOk);
     } else {
-        SetStatus(ui, cur.name + " is OFF. plugins.ini saved. Fully close the game and start it again.",
-                  theme::kStatusWarn);
+        SetStatus(ui, cur.name + " is OFF. plugins.ini saved. Fully close the game and start it again.", pal::kWarn);
     }
 }
 
-void DrawUi(Canvas& c, const Ui& ui) {
-    c.Clear(theme::kBgBase);
+void DrawModeBadge(Canvas& c, const std::string& mode, int xRight, int y, int h) {
+    const char* label = ml::ModeLabel(mode);
+    const int tw = c.MeasureText(label, 15);
+    const int bw = tw + 22;
+    const int bx = xRight - bw;
+    c.FillRoundedRect(bx, y, bw, h, 8, ModeColor(mode), 255);
+    c.DrawText(label, bx + 11, y + h - 10, 15, pal::kDarkText, bw);
+}
 
-    // Header
-    c.DrawText("Smackd Mod Loader", 64, 78, 46, theme::kTextPrimary, 1100);
-    c.DrawText("#Get Smackd  ·  GoldHEN plugin manager", 64, 114, 22, theme::kAccentSoft, 1100);
+void DrawUi(Canvas& c, const Ui& ui) {
+    c.Clear(pal::kBg0);
+
+    // Top pink / blue accent bars and header band.
+    c.FillRect(0, 0, 960, 5, pal::kPink);
+    c.FillRect(960, 0, 960, 5, pal::kBlue);
+    c.FillRect(0, 5, 1920, 121, pal::kBg1, 220);
+
+    c.DrawText("Smackd Mod Loader", 64, 74, 44, pal::kText, 1100);
+    c.DrawText("#Get Smackd v6.9.420  ·  GTA V menu manager", 64, 108, 21, pal::kCyan, 1100);
     {
         const std::string right = "FW " + ui.firmware + "  ·  " + ui.paths.goldhenDir;
-        const int w = c.MeasureText(right, 20);
-        c.DrawText(right, 1856 - w, 88, 20, theme::kTextMuted, 1000);
+        const int w = c.MeasureText(right, 19);
+        c.DrawText(right, 1856 - w, 76, 19, pal::kMuted, 1000);
+        const std::string right2 = "Copy mods to /data/SmackdModLoader/mods/<TITLEID>/";
+        const int w2 = c.MeasureText(right2, 16);
+        c.DrawText(right2, 1856 - w2, 102, 16, pal::kMuted, 1000);
     }
 
     // Left panel: installed games
-    c.FillRoundedRect(kLeftX, kPanelTop, kLeftW, kPanelH, 16, theme::kBgSurface, 235);
-    c.StrokeRoundedRect(kLeftX, kPanelTop, kLeftW, kPanelH, 16, 1, theme::kBorderSubtle);
+    c.FillRoundedRect(kLeftX, kPanelTop, kLeftW, kPanelH, 16, pal::kBg1, 240);
+    c.StrokeRoundedRect(kLeftX, kPanelTop, kLeftW, kPanelH, 16, 1, pal::kBorder);
     {
         char hdr[64];
         std::snprintf(hdr, sizeof(hdr), "INSTALLED GAMES  (%d)", static_cast<int>(ui.games.size()));
-        c.DrawText(hdr, kLeftX + 28, kPanelTop + 44, 20, theme::kTextSecondary, kLeftW - 56);
-        c.FillRect(kLeftX + 24, kPanelTop + 60, kLeftW - 48, 1, theme::kBorderSubtle);
+        c.DrawText(hdr, kLeftX + 28, kPanelTop + 44, 20, pal::kPinkSoft, kLeftW - 56);
+        c.FillRect(kLeftX + 24, kPanelTop + 60, kLeftW - 48, 1, pal::kBorder);
     }
 
     if (ui.games.empty()) {
-        c.DrawText("No games found.", kLeftX + 32, kPanelTop + 132, 26, theme::kTextPrimary, kLeftW - 64);
-        c.DrawText("Check that /user/appmeta is readable.", kLeftX + 32, kPanelTop + 170, 18,
-                   theme::kTextSecondary, kLeftW - 64);
-        c.DrawText("Run this app with GoldHEN active.", kLeftX + 32, kPanelTop + 200, 18,
-                   theme::kTextSecondary, kLeftW - 64);
+        c.DrawText("No games found.", kLeftX + 32, kPanelTop + 132, 26, pal::kText, kLeftW - 64);
+        c.DrawText("Check that /user/appmeta is readable.", kLeftX + 32, kPanelTop + 170, 18, pal::kSub, kLeftW - 64);
+        c.DrawText("Run this app with GoldHEN active.", kLeftX + 32, kPanelTop + 200, 18, pal::kSub, kLeftW - 64);
     } else {
         const int n = static_cast<int>(ui.games.size());
         const int start = std::clamp(ui.gameScroll, 0, std::max(0, n - kLeftVisible));
@@ -242,122 +327,155 @@ void DrawUi(Canvas& c, const Ui& ui) {
             const bool focus = sel && !ui.focusMods;
 
             if (sel) {
-                c.FillRoundedRect(kLeftX + 16, y, kLeftW - 32, kLeftRowBoxH, 12, theme::kBgSurfaceAlt, 255);
+                c.FillRoundedRect(kLeftX + 16, y, kLeftW - 32, kLeftRowBoxH, 12, pal::kCard, 255);
+                c.StrokeRoundedRect(kLeftX + 16, y, kLeftW - 32, kLeftRowBoxH, 12, 1, pal::kBorder);
             }
             if (focus) {
-                c.FillRect(kLeftX + 18, y + 10, 4, kLeftRowBoxH - 20, theme::kAccent);
-                c.StrokeRoundedRect(kLeftX + 16, y, kLeftW - 32, kLeftRowBoxH, 12, 2, theme::kAccent);
+                c.FillRect(kLeftX + 18, y + 10, 5, kLeftRowBoxH - 20, pal::kPink);
+                c.StrokeRoundedRect(kLeftX + 16, y, kLeftW - 32, kLeftRowBoxH, 12, 2, pal::kPink);
             }
-            c.DrawText(g.name, kLeftX + 38, y + 32, 24,
-                       sel ? theme::kTextPrimary : theme::kTextSecondary, kLeftW - 76);
+            c.DrawText(g.name, kLeftX + 38, y + 32, 24, sel ? pal::kText : pal::kSub, kLeftW - 76);
 
             std::string meta = g.titleId + "  ·  v" + (g.version.empty() ? std::string("?") : g.version) +
                                "  ·  " + std::to_string(g.modCount) +
                                (g.modCount == 1 ? " mod" : " mods");
             if (g.enabledCount > 0) meta += "  ·  " + std::to_string(g.enabledCount) + " on";
-            c.DrawText(meta, kLeftX + 38, y + 58, 16,
-                       sel ? theme::kTextSecondary : theme::kTextMuted, kLeftW - 76);
+            c.DrawText(meta, kLeftX + 38, y + 58, 16, sel ? pal::kSub : pal::kMuted, kLeftW - 76);
         }
 
         if (n > kLeftVisible) {
             const int trackX = kLeftX + kLeftW - 14;
             const int trackY = kLeftRowStart;
             const int trackH = kLeftVisible * kLeftRowH - 10;
-            c.FillRoundedRect(trackX, trackY, 4, trackH, 2, theme::kBgCard, 255);
+            c.FillRoundedRect(trackX, trackY, 4, trackH, 2, pal::kBg2, 255);
             const int thumbH = std::max(24, (trackH * kLeftVisible) / n);
             const int thumbY = trackY + ((trackH - thumbH) * ui.gameScroll) / std::max(1, n - kLeftVisible);
-            c.FillRoundedRect(trackX, thumbY, 4, thumbH, 2, theme::kAccentSoft, 255);
+            c.FillRoundedRect(trackX, thumbY, 4, thumbH, 2, pal::kPink, 255);
         }
     }
 
     // Right panel: mods for the selected game
-    c.FillRoundedRect(kRightX, kPanelTop, kRightW, kPanelH, 16, theme::kBgSurface, 235);
-    c.StrokeRoundedRect(kRightX, kPanelTop, kRightW, kPanelH, 16, 1, theme::kBorderSubtle);
+    c.FillRoundedRect(kRightX, kPanelTop, kRightW, kPanelH, 16, pal::kBg1, 240);
+    c.StrokeRoundedRect(kRightX, kPanelTop, kRightW, kPanelH, 16, 1, pal::kBorder);
 
     if (!ui.games.empty()) {
         const ml::GameEntry& g = ui.games[static_cast<size_t>(ui.gameSel)];
-        c.DrawText(g.name, kRightX + 28, kPanelTop + 48, 32, theme::kTextPrimary, kRightW - 56);
+        c.DrawText(g.name, kRightX + 28, kPanelTop + 46, 30, pal::kText, kRightW - 56);
 
         const std::string ver = g.version.empty() ? std::string("?") : g.version;
         std::string meta = g.titleId + "  ·  version " + ver + "  ·  " +
                            std::to_string(ui.mods.size()) + (ui.mods.size() == 1 ? " mod" : " mods");
         if (g.enabledCount > 0) meta += "  ·  " + std::to_string(g.enabledCount) + " on";
-        meta += "  ·  " + ui.paths.modsDir + "/" + g.titleId;
-        c.DrawText(meta, kRightX + 28, kPanelTop + 80, 17, theme::kTextSecondary, kRightW - 56);
-        c.FillRect(kRightX + 24, kPanelTop + 98, kRightW - 48, 1, theme::kBorderSubtle);
+        c.DrawText(meta, kRightX + 28, kPanelTop + 76, 17, pal::kSub, kRightW - 56);
+
+        // Filter tabs: ALL / STORY ONLY / ONLINE / TOOLS
+        int tabX = kRightX + 28;
+        const int tabY = kPanelTop + 94;
+        const int tabH = 40;
+        for (int i = 0; i < ml::kModFilterCount; ++i) {
+            const ml::ModFilter f = kFilters[i];
+            const std::string label = std::string(FilterLabel(f)) + "  " + std::to_string(FilterCount(ui, f));
+            const int tw = c.MeasureText(label, 17);
+            const int w = tw + 30;
+            const bool active = (ui.filter == f);
+            if (active) {
+                c.FillRoundedRect(tabX, tabY, w, tabH, 10, f == ml::ModFilter::Online ? pal::kBlue : pal::kPink, 255);
+            } else {
+                c.FillRoundedRect(tabX, tabY, w, tabH, 10, pal::kCard, 255);
+                c.StrokeRoundedRect(tabX, tabY, w, tabH, 10, 1, pal::kBorder);
+            }
+            c.DrawText(label, tabX + 15, tabY + 27, 17, active ? pal::kDarkText : pal::kSub, w);
+            tabX += w + 10;
+        }
+        {
+            const char* hint = "L1 / R1: Filter";
+            const int hw = c.MeasureText(hint, 15);
+            c.DrawText(hint, kRightX + kRightW - 28 - hw, tabY + 26, 15, pal::kMuted, 200);
+        }
 
         if (ui.mods.empty()) {
             const int x = kRightX + 36;
-            int y = kPanelTop + 150;
-            c.DrawText("No mods for this game yet.", x, y, 28, theme::kTextPrimary, kRightW - 72);
-            y += 46;
-            c.DrawText("Put each menu here (FTP or file manager):", x, y, 20, theme::kTextSecondary, kRightW - 72);
-            y += 36;
-            const std::string folder = ui.paths.modsDir + "/" + g.titleId + "/";
-            c.DrawText(folder, x, y, 23, theme::kAccentSoft, kRightW - 72);
-            y += 54;
-            c.DrawText("Mod folder layout:", x, y, 20, theme::kTextSecondary, kRightW - 72);
+            int y = kPanelTop + 178;
+            c.DrawText("No mods for this game yet.", x, y, 28, pal::kText, kRightW - 72);
+            y += 40;
+            c.DrawText("Put each menu here (FTP or file manager):", x, y, 20, pal::kSub, kRightW - 72);
             y += 34;
-            c.DrawText("<ModName>/", x + 14, y, 20, theme::kTextPrimary, kRightW - 90);
-            y += 32;
-            c.DrawText("<menu>.sprx        the menu plugin (one .sprx or .prx in the folder)", x + 44, y, 18,
-                       theme::kTextMuted, kRightW - 120);
+            const std::string folder = ui.paths.modsDir + "/" + g.titleId + "/";
+            c.DrawText(folder, x, y, 23, pal::kPinkSoft, kRightW - 72);
+            y += 48;
+            c.DrawText("Mod folder layout:", x, y, 20, pal::kSub, kRightW - 72);
             y += 30;
-            c.DrawText("data/              optional folder copied into /data/ (for example data/Crystalis/...)", x + 44, y, 18,
-                       theme::kTextMuted, kRightW - 120);
+            c.DrawText("<ModName>/", x + 14, y, 20, pal::kText, kRightW - 90);
             y += 30;
-            c.DrawText("version.txt        optional menu version, for example 1.57", x + 44, y, 18,
-                       theme::kTextMuted, kRightW - 120);
+            c.DrawText("<menu>.sprx or .prx   the menu plugin (one plugin file in the folder)", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            y += 28;
+            c.DrawText("data/                 optional folder copied into /data/ (for example data/Crystalis/...)", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            y += 28;
+            c.DrawText("version.txt           optional menu version, for example 1.57", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            y += 28;
+            c.DrawText("meta.ini              name, version, mode (story / online / both / tool), desc, open", x + 44, y, 18, pal::kMuted, kRightW - 120);
             y += 36;
-            c.DrawText("You can also put a single .sprx or .prx file straight into that folder.", x, y, 18,
-                       theme::kTextSecondary, kRightW - 72);
-            y += 46;
-            c.DrawText("Then press Triangle to refresh, select the mod and press Cross to turn it on.", x, y, 20,
-                       theme::kAccentSoft, kRightW - 72);
+            c.DrawText("You can also put a single .sprx or .prx file straight into that folder.", x, y, 18, pal::kSub, kRightW - 72);
+            y += 36;
+            c.DrawText("Then press Triangle to refresh, select the mod and press Cross to turn it on.", x, y, 20, pal::kCyan, kRightW - 72);
+        } else if (ui.visible.empty()) {
+            const int x = kRightX + 36;
+            int y = kPanelTop + 190;
+            c.DrawText("No mods in this filter.", x, y, 28, pal::kText, kRightW - 72);
+            y += 42;
+            c.DrawText("Press L1 or R1 to change the filter tab.", x, y, 20, pal::kSub, kRightW - 72);
         } else {
-            const int n = static_cast<int>(ui.mods.size());
+            const int n = static_cast<int>(ui.visible.size());
             const int start = std::clamp(ui.modScroll, 0, std::max(0, n - kRightVisible));
             for (int row = 0; row < kRightVisible; ++row) {
-                const int idx = start + row;
-                if (idx >= n) break;
-                const ml::ModEntry& m = ui.mods[static_cast<size_t>(idx)];
+                const int vpos = start + row;
+                if (vpos >= n) break;
+                const ml::ModEntry& m = ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(vpos)])];
                 const int y = kRightRowStart + row * kRightRowH;
-                const bool sel = (idx == ui.modSel);
+                const bool sel = (vpos == ui.modSel);
                 const bool focus = sel && ui.focusMods;
 
+                if (sel) {
+                    c.FillRoundedRect(kRightX + 16, y, kRightW - 32, kRightRowBoxH, 12, pal::kCard, 255);
+                    c.StrokeRoundedRect(kRightX + 16, y, kRightW - 32, kRightRowBoxH, 12, 1, pal::kBorder);
+                }
                 if (focus) {
-                    c.FillRoundedRect(kRightX + 16, y, kRightW - 32, kRightRowBoxH, 12, theme::kBgCard, 255);
-                    c.FillRect(kRightX + 18, y + 10, 4, kRightRowBoxH - 20, theme::kAccent);
-                    c.StrokeRoundedRect(kRightX + 16, y, kRightW - 32, kRightRowBoxH, 12, 2, theme::kAccent);
+                    c.FillRect(kRightX + 18, y + 10, 5, kRightRowBoxH - 20, pal::kPink);
+                    c.StrokeRoundedRect(kRightX + 16, y, kRightW - 32, kRightRowBoxH, 12, 2, pal::kPink);
                 }
 
-                const int pillX = kRightX + 36;
-                const int pillY = y + 24;
+                // ON / OFF pill
                 const int pillW = 84;
-                const int pillH = 38;
+                const int pillH = 36;
+                const int pillX = kRightX + kRightW - 36 - pillW;
+                const int pillY = y + 20;
                 if (m.enabled) {
-                    c.FillRoundedRect(pillX, pillY, pillW, pillH, 10, theme::kStatusOk, 255);
+                    c.FillRoundedRect(pillX, pillY, pillW, pillH, 10, pal::kOk, 255);
                 } else {
-                    c.FillRoundedRect(pillX, pillY, pillW, pillH, 10, theme::kBgSurfaceAlt, 255);
-                    c.StrokeRoundedRect(pillX, pillY, pillW, pillH, 10, 1, theme::kBorderSubtle);
+                    c.FillRoundedRect(pillX, pillY, pillW, pillH, 10, pal::kBg2, 255);
+                    c.StrokeRoundedRect(pillX, pillY, pillW, pillH, 10, 1, pal::kBorder);
                 }
                 const char* label = m.enabled ? "ON" : "OFF";
-                const int lw = c.MeasureText(label, 19);
-                c.DrawText(label, pillX + (pillW - lw) / 2, pillY + 26, 19,
-                           m.enabled ? 0x06210Fu : theme::kTextSecondary, pillW);
+                const int lw = c.MeasureText(label, 18);
+                c.DrawText(label, pillX + (pillW - lw) / 2, pillY + 25, 18,
+                           m.enabled ? pal::kDarkText : pal::kSub, pillW);
 
-                c.DrawText(m.name, kRightX + 150, y + 38, 26,
-                           m.enabled ? theme::kTextPrimary : theme::kTextSecondary, kRightW - 420);
+                // Mode badge just left of the ON/OFF pill.
+                DrawModeBadge(c, m.mode, pillX - 10, pillY + 1, 34);
+
+                const int contentX = kRightX + 38;
+                const int nameMax = (pillX - 10 - (c.MeasureText(ml::ModeLabel(m.mode), 15) + 22)) - contentX - 12;
+                c.DrawText(m.name, contentX, y + 36, 24, sel ? pal::kText : pal::kSub, std::max(80, nameMax));
 
                 std::string sub = m.pluginName;
                 if (!m.version.empty()) sub += "  ·  v" + m.version;
-                if (m.hasData) sub += "  ·  data folder";
-                c.DrawText(sub, kRightX + 150, y + 64, 17, theme::kTextMuted, kRightW - 420);
+                if (!m.openKey.empty()) sub += "  ·  Open: " + m.openKey;
+                if (m.hasData) sub += "  ·  data";
+                c.DrawText(sub, contentX, y + 60, 16, pal::kMuted, kRightX + kRightW - 38 - contentX);
 
-                if (m.enabled) {
-                    const char* st = "LOADS AT GAME START";
-                    const int sw = c.MeasureText(st, 15);
-                    c.DrawText(st, kRightX + kRightW - 36 - sw, y + 50, 15, theme::kStatusOk, kRightW - 160);
+                if (!m.desc.empty()) {
+                    c.DrawText(m.desc, contentX, y + 82, 16, sel ? pal::kSub : pal::kMuted,
+                               kRightX + kRightW - 38 - contentX);
                 }
             }
 
@@ -365,29 +483,28 @@ void DrawUi(Canvas& c, const Ui& ui) {
                 const int trackX = kRightX + kRightW - 14;
                 const int trackY = kRightRowStart;
                 const int trackH = kRightVisible * kRightRowH - 10;
-                c.FillRoundedRect(trackX, trackY, 4, trackH, 2, theme::kBgCard, 255);
+                c.FillRoundedRect(trackX, trackY, 4, trackH, 2, pal::kBg2, 255);
                 const int thumbH = std::max(24, (trackH * kRightVisible) / n);
                 const int thumbY = trackY + ((trackH - thumbH) * ui.modScroll) / std::max(1, n - kRightVisible);
-                c.FillRoundedRect(trackX, thumbY, 4, thumbH, 2, theme::kAccentSoft, 255);
+                c.FillRoundedRect(trackX, thumbY, 4, thumbH, 2, pal::kBlue, 255);
             }
 
-            c.DrawText("Cross toggles the mod: the app copies the .sprx to /data/GoldHEN/plugins/ (and data/ to /data/) and saves plugins.ini.",
-                       kRightX + 28, kPanelTop + 752, 17, theme::kTextSecondary, kRightW - 56);
-            c.DrawText("Fully close the game and start it again to load or unload a menu. Use one GTA V menu at a time.",
-                       kRightX + 28, kPanelTop + 780, 17, theme::kTextMuted, kRightW - 56);
+            c.DrawText("Cross toggles the mod. The app copies the plugin to /data/GoldHEN/plugins/ (and data/ to /data/) and saves plugins.ini.",
+                       kRightX + 28, kPanelTop + 748, 16, pal::kSub, kRightW - 56);
+            c.DrawText("Use one GTA V menu at a time. Fully close the game and start it again to load or unload a menu.",
+                       kRightX + 28, kPanelTop + 774, 16, pal::kMuted, kRightW - 56);
         }
     } else {
-        c.DrawText("Select a game on the left to see its mods.", kRightX + 36, kPanelTop + 150, 24,
-                   theme::kTextSecondary, kRightW - 72);
+        c.DrawText("Select a game on the left to see its mods.", kRightX + 36, kPanelTop + 150, 24, pal::kSub, kRightW - 72);
     }
 
     // Status line + footer
     if (!ui.status.empty()) {
         c.DrawText(ui.status, 64, 996, 20, ui.statusColor, 1792);
     }
-    c.FillRect(48, 1012, 1824, 1, theme::kBorderSubtle);
-    c.DrawText("D-pad: Move    Cross: Open / Toggle    Square: Start game    Triangle: Refresh    Circle: Back / Exit    Options: Exit",
-               64, 1046, 18, theme::kTextMuted, 1800);
+    c.FillRect(48, 1012, 1824, 1, pal::kBorder);
+    c.DrawText("D-pad: Move   Cross: Open / Toggle   Square: Start game   Triangle: Refresh   L1 / R1: Filter   Circle: Back / Exit",
+               64, 1046, 18, pal::kMuted, 1800);
 }
 
 bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton button) {
@@ -407,11 +524,28 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
                 LoadMods(ui);
             }
         } else {
-            const int n = static_cast<int>(ui.mods.size());
+            const int n = static_cast<int>(ui.visible.size());
             if (n == 0) return true;
             ui.modSel = std::clamp(ui.modSel + delta, 0, n - 1);
             ClampScroll(ui.modSel, n, kRightVisible, ui.modScroll);
         }
+        return true;
+    }
+
+    if (button == PadButton::L1 || button == PadButton::R1) {
+        int idx = 0;
+        for (int i = 0; i < ml::kModFilterCount; ++i) {
+            if (kFilters[i] == ui.filter) {
+                idx = i;
+                break;
+            }
+        }
+        idx = (button == PadButton::R1) ? (idx + 1) % ml::kModFilterCount
+                                        : (idx + ml::kModFilterCount - 1) % ml::kModFilterCount;
+        ui.filter = kFilters[idx];
+        ui.modSel = 0;
+        ui.modScroll = 0;
+        RebuildVisible(ui);
         return true;
     }
 
@@ -442,25 +576,40 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
     }
     if (button == PadButton::Triangle) {
         RefreshGames(ui);
-        SetStatus(ui, "Refreshed installed games and mods.", theme::kAccentSoft);
+        SetStatus(ui, "Refreshed installed games and mods.", pal::kCyan);
         return true;
     }
     if (button == PadButton::Square) {
         if (ui.games.empty()) return true;
         const ml::GameEntry g = ui.games[static_cast<size_t>(ui.gameSel)];
-        SetStatus(ui, "Starting " + g.name + " (" + g.titleId + ") ...", theme::kAccentSoft);
+        SetStatus(ui, "Starting " + g.name + " (" + g.titleId + ") ...", pal::kCyan);
         DrawUi(canvas, ui);
         display.PresentPixels(canvas.Pixels());
         std::string err;
         if (LaunchGame(g.titleId, err)) {
             ExitApplication(0);
         } else {
-            SetStatus(ui, "ERROR: " + err, theme::kStatusError);
+            SetStatus(ui, "ERROR: " + err, pal::kErr);
         }
         return true;
     }
     return true;
 }
+
+#ifdef __ORBIS__
+// Copies the bundled #Get Smackd menu out of the PKG the first time the app runs.
+void InstallBundledMenu(const ml::Paths& paths) {
+    const std::string dst = paths.modsDir + "/CUSA00419/GetSmackd";
+    if (FileExists(dst + "/GetSmackd.prx")) return;
+    const std::string src = "/app0/assets/mods/default/GetSmackd";
+    if (!FileExists(src + "/GetSmackd.prx")) return;
+    if (ml::CopyDirectoryTree(src, dst)) {
+        LogMessage(LogLevel::Info, "Installed bundled #Get Smackd menu to %s", dst.c_str());
+    } else {
+        LogMessage(LogLevel::Warn, "Could not install bundled #Get Smackd menu to %s", dst.c_str());
+    }
+}
+#endif
 
 int RunModLoader(const SystemAssets& assets) {
     PlatformDisplay display;
@@ -483,7 +632,6 @@ int RunModLoader(const SystemAssets& assets) {
     Ui ui;
     ui.firmware = GetFirmwareString();
     RefreshGames(ui);
-    LoadMods(ui);
     UpdateGameCounts(ui);
 
     uint32_t prevButtons = 0;
@@ -515,7 +663,8 @@ int RunModLoader(const SystemAssets& assets) {
 
         static const PadButton kOrder[] = {
             PadButton::Cross, PadButton::Square, PadButton::Triangle, PadButton::Circle,
-            PadButton::Options, PadButton::Left, PadButton::Right, PadButton::Up, PadButton::Down
+            PadButton::Options, PadButton::Left, PadButton::Right, PadButton::Up, PadButton::Down,
+            PadButton::L1, PadButton::R1
         };
         for (PadButton b : kOrder) {
             if ((edge & static_cast<uint32_t>(b)) == 0) continue;
@@ -538,7 +687,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.00 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.10 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
@@ -551,6 +700,9 @@ int main() {
     smkd::EnsureDirectoryTree(paths.homeDir);
     smkd::EnsureDirectoryTree(paths.modsDir);
     smkd::LogEnableFile(paths.homeDir + "/modloader.log");
+#ifdef __ORBIS__
+    InstallBundledMenu(paths);
+#endif
 
     const int rc = RunModLoader(assets);
     smkd::ExitApplication(rc);

@@ -1,5 +1,5 @@
 // modloader/logic.hpp
-// C++17 / Mod loader core: installed game scan, mod scan, GoldHEN plugins.ini + file install / PS4 + Host
+// C++17 / Mod loader core: installed game scan, mod scan, meta.ini tags, GoldHEN plugins.ini / PS4 + Host
 #pragma once
 
 #include <string>
@@ -29,14 +29,26 @@ struct GameEntry {
 
 struct ModEntry {
     std::string id;          // folder name or file name inside mods/<TITLEID>/
-    std::string name;        // display name
-    std::string version;     // optional version.txt
+    std::string name;        // display name (meta.ini name > folder/file name)
+    std::string version;     // meta.ini version > version.txt
     std::string pluginSrc;   // source .sprx/.prx path
     std::string pluginName;  // file name copied into /data/GoldHEN/plugins/
     bool hasData = false;    // optional data/ folder copied into /data/
     std::string dataSrc;
     bool enabled = false;    // listed (and not disabled) under [TITLEID] in plugins.ini
+    std::string mode = "both"; // "story", "online", "both", "tool"
+    std::string desc;        // meta.ini description
+    std::string openKey;     // meta.ini open combo (for example "L1 + Circle")
+    std::string author;      // meta.ini author
+    bool hasMeta = false;    // meta.ini was read
 };
+
+// Filter tabs in the app: ALL, STORY ONLY, ONLINE, TOOLS.
+enum class ModFilter { All = 0, StoryOnly, Online, Tools };
+constexpr int kModFilterCount = 4;
+
+const char* ModeLabel(const std::string& mode);   // STORY MODE ONLY / ONLINE SUPPORTED / STORY + ONLINE / TOOL
+bool ModMatchesFilter(const ModEntry& mod, ModFilter filter);
 
 std::string Trim(const std::string& s);
 bool IsValidTitleId(const std::string& s);
@@ -53,5 +65,8 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId);
 bool SetModEnabled(const Paths& paths, const std::string& titleId,
                    const std::vector<ModEntry>& mods, const std::string& modId,
                    bool enable, std::string& outErr);
+
+// Recursively copies a folder (files only, symlinks skipped). Used for the bundled #Get Smackd menu.
+bool CopyDirectoryTree(const std::string& src, const std::string& dst);
 
 } // namespace smkd::ml

@@ -146,6 +146,9 @@ int main() {
     Write(crys + "/Crystalis.sprx", "SPRX-CRYSTALIS");
     Write(crys + "/data/Crystalis/imgs/icon.png", "PNG-ICON");
     Write(crys + "/version.txt", "1.57\n");
+    Write(crys + "/meta.ini",
+          "; Crystalis metadata\nname=Crystalis Classic\nversion=1.57\nmode=story\n"
+          "desc=Story test menu\nopen=L1 + Circle\nauthor=Tester\n");
     Write(usMods + "/Velora.sprx", "SPRX-VELORA");
     Write(usMods + "/readme.txt", "ignored");
 
@@ -174,10 +177,30 @@ int main() {
         CHECK(mods[0].hasData);
         CHECK(mods[0].version == "1.57");
         CHECK(mods[0].pluginName == "Crystalis.sprx");
+        CHECK(mods[0].name == "Crystalis Classic");
+        CHECK(mods[0].mode == "story");
+        CHECK(mods[0].desc == "Story test menu");
+        CHECK(mods[0].openKey == "L1 + Circle");
+        CHECK(mods[0].author == "Tester");
+        CHECK(mods[0].hasMeta);
         CHECK(mods[1].id == "Velora.sprx");
         CHECK(!mods[1].enabled);
         CHECK(mods[1].name == "Velora");
         CHECK(!mods[1].hasData);
+        CHECK(mods[1].mode == "both");
+        CHECK(!mods[1].hasMeta);
+
+        // Mode filters: story only / online supported / tools.
+        CHECK(ml::ModMatchesFilter(mods[0], ml::ModFilter::All));
+        CHECK(ml::ModMatchesFilter(mods[0], ml::ModFilter::StoryOnly));
+        CHECK(!ml::ModMatchesFilter(mods[0], ml::ModFilter::Online));
+        CHECK(!ml::ModMatchesFilter(mods[0], ml::ModFilter::Tools));
+        CHECK(ml::ModMatchesFilter(mods[1], ml::ModFilter::Online));
+        CHECK(!ml::ModMatchesFilter(mods[1], ml::ModFilter::StoryOnly));
+        CHECK(std::string(ml::ModeLabel("story")) == "STORY MODE ONLY");
+        CHECK(std::string(ml::ModeLabel("online")) == "ONLINE SUPPORTED");
+        CHECK(std::string(ml::ModeLabel("both")) == "STORY + ONLINE");
+        CHECK(std::string(ml::ModeLabel("tool")) == "TOOL / DATA");
     }
     // Missing mods dir must not crash.
     CHECK(ml::ScanMods(P, "CUSA00411").empty());
@@ -296,6 +319,10 @@ int main() {
     // Unknown mod id must fail with a message.
     CHECK(!ml::SetModEnabled(P, "CUSA00419", mods4, "does-not-exist", true, err));
     CHECK(!err.empty());
+
+    // ---- CopyDirectoryTree (bundled menu install) ----
+    CHECK(ml::CopyDirectoryTree(crys + "/data", base + "/bundled_copy"));
+    CHECK(FileExists(base + "/bundled_copy/Crystalis/imgs/icon.png"));
 
     const int cleanupRc = std::system(cleanup.c_str());
     (void)cleanupRc;

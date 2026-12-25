@@ -167,6 +167,18 @@ jobs:
       - name: Setup OpenOrbis toolchain, PkgTool.Core, and libraries
         run: bash tools/ci/setup_toolchain.sh
 
+      - name: Cache GoldHEN Plugin SDK
+        uses: actions/cache@v4.3.0
+        with:
+          path: .oo-cache/goldhen-sdk
+          key: goldhen-sdk-bcea3c7e-v1
+
+      - name: Setup GoldHEN Plugin SDK
+        run: bash tools/ci/setup_goldhen_sdk.sh
+
+      - name: Build #Get Smackd menu for bundling
+        run: bash smackdmenu/build.sh
+
       - name: Build Smackd Mod Loader PKG
         run: bash modloader/build.sh
 
@@ -175,8 +187,67 @@ jobs:
         with:
           name: SmackdModLoader-pkg
           path: |
-            dist/SmackdModLoader_v01.00.pkg
-            dist/SmackdModLoader_v01.00.pkg.sha256
+            dist/SmackdModLoader_v01.10.pkg
+            dist/SmackdModLoader_v01.10.pkg.sha256
+          retention-days: 30
+
+  smackdmenu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4.3.1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 lld-18 llvm-18 make cmake g++ curl git file python3 python3-pil \
+            pkg-config libfreetype-dev dotnet-sdk-8.0 ca-certificates zlib1g
+          for t in clang clang++ ld.lld llvm-ar llvm-ranlib llvm-strip; do
+            sudo ln -sf "$(command -v ${t}-18)" "/usr/local/bin/${t}"
+          done
+
+      - name: Cache OpenOrbis toolchain and static libraries
+        id: tc-cache
+        uses: actions/cache@v4.3.0
+        with:
+          path: .oo-cache/openorbis
+          key: oo-v054-3c7cd5bb-mbedtls2288-curl7881-${{ hashFiles('tools/ci/setup_toolchain.sh', 'tools/ci/openorbis.cmake') }}
+
+      - name: Setup OpenOrbis toolchain, PkgTool.Core, and libraries
+        run: bash tools/ci/setup_toolchain.sh
+
+      - name: Cache GoldHEN Plugin SDK
+        uses: actions/cache@v4.3.0
+        with:
+          path: .oo-cache/goldhen-sdk
+          key: goldhen-sdk-bcea3c7e-v1
+
+      - name: Setup GoldHEN Plugin SDK
+        run: bash tools/ci/setup_goldhen_sdk.sh
+
+      - name: Build #Get Smackd v6.9.420 menu PRX
+        run: bash smackdmenu/build.sh
+
+      - name: Verify PRX and write checksum
+        run: |
+          set -euo pipefail
+          test -s smackdmenu/build/GetSmackd.prx
+          file smackdmenu/build/GetSmackd.prx
+          ls -l smackdmenu/build/GetSmackd.prx smackdmenu/build/GetSmackd.elf
+          (cd smackdmenu/build && sha256sum GetSmackd.prx > GetSmackd.prx.sha256 && cat GetSmackd.prx.sha256)
+
+      - name: Upload #Get Smackd menu artifact
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: GetSmackd-prx
+          path: |
+            smackdmenu/build/GetSmackd.prx
+            smackdmenu/build/GetSmackd.prx.sha256
+            smackdmenu/build/GetSmackd.elf
           retention-days: 30
 
   release:

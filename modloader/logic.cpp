@@ -151,6 +151,51 @@ bool ParsePluginEntry(const std::string& line, std::string& outKey, bool& outEna
     return true;
 }
 
+std::string NormalizeMode(std::string v) {
+    v = ToLowerCopy(Trim(v));
+    if (v == "story" || v == "story only" || v == "story_only" || v == "story mode only" || v == "singleplayer" || v == "sp") return "story";
+    if (v == "online" || v == "online supported" || v == "online_supported" || v == "multiplayer" || v == "mp") return "online";
+    if (v == "tool" || v == "tools" || v == "tool / data" || v == "data") return "tool";
+    if (v == "both" || v == "story + online" || v == "story+online" || v == "all") return "both";
+    return {};
+}
+
+// Reads optional meta.ini fields: name, version, mode, desc, open, author.
+void ParseMetaIni(const std::string& text, ModEntry& m) {
+    size_t pos = 0;
+    bool any = false;
+    while (pos <= text.size()) {
+        const size_t nl = text.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? text.size() + 1 : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+            static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+            line.erase(0, 3);
+        }
+        const std::string t = Trim(line);
+        if (t.empty() || t[0] == ';' || t[0] == '#' || t[0] == '[') continue;
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = ToLowerCopy(Trim(t.substr(0, eq)));
+        std::string val = Trim(t.substr(eq + 1));
+        if (val.size() >= 2 && val.front() == '"' && val.back() == '"') {
+            val = val.substr(1, val.size() - 2);
+        }
+        if (val.empty()) continue;
+        if (key == "name") { m.name = val; any = true; }
+        else if (key == "version") { m.version = val; any = true; }
+        else if (key == "mode" || key == "type" || key == "category") {
+            const std::string nm = NormalizeMode(val);
+            if (!nm.empty()) { m.mode = nm; any = true; }
+        }
+        else if (key == "desc" || key == "description") { m.desc = val; any = true; }
+        else if (key == "open" || key == "openkey" || key == "open_key" || key == "key") { m.openKey = val; any = true; }
+        else if (key == "author" || key == "by") { m.author = val; any = true; }
+    }
+    if (any) m.hasMeta = true;
+}
+
 std::set<std::string> ReadEnabledPluginPaths(const Paths& paths, const std::string& titleId) {
     std::set<std::string> out;
     std::string ini;
@@ -463,6 +508,7 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
         if (stat(full.c_str(), &st) != 0) continue;
 
         ModEntry m;
+        m.mode = "both";
         if (S_ISREG(st.st_mode)) {
             if (!IsPluginFileName(id)) continue;
             m.id = id;
@@ -507,6 +553,8 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
                 const size_t nl = vraw.find('\n');
                 m.version = Trim(nl == std::string::npos ? vraw : vraw.substr(0, nl));
             }
+            std::string metaraw;
+            if (ReadWholeFile(full + "/meta.ini", metaraw)) ParseMetaIni(metaraw, m);
         } else {
             continue;
         }
@@ -567,6 +615,27 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
         if (on) enabled.insert(dst);
     }
     return RewritePluginsIni(paths, titleId, managed, enabled, outErr);
+}
+
+const char* ModeLabel(const std::string& mode) {
+    if (mode == "story") return "STORY MODE ONLY";
+    if (mode == "online") return "ONLINE SUPPORTED";
+    if (mode == "tool") return "TOOL / DATA";
+    return "STORY + ONLINE";
+}
+
+bool ModMatchesFilter(const ModEntry& mod, ModFilter filter) {
+    switch (filter) {
+        case ModFilter::StoryOnly: return mod.mode == "story";
+        case ModFilter::Online: return mod.mode == "online" || mod.mode == "both";
+        case ModFilter::Tools: return mod.mode == "tool";
+        case ModFilter::All:
+        default: return true;
+    }
+}
+
+bool CopyDirectoryTree(const std::string& src, const std::string& dst) {
+    return CopyDirMerge(src, dst);
 }
 
 } // namespace smkd::ml
