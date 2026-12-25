@@ -358,15 +358,17 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
         for (const auto& line : b.lines) {
             std::string key;
             bool enabled = false;
-            if (ParsePluginEntry(line, key, enabled) && managedPaths.count(key) != 0) {
-                continue; // line is owned by this app; it gets rebuilt below
+            if (ParsePluginEntry(line, key, enabled)) {
+                if (managedPaths.count(key) != 0) continue; // owned by this app; rebuilt below
+                if (!FileExists(key)) continue; // dead path or leftover junk line for this game
             }
             nb.lines.push_back(line);
         }
         while (!nb.lines.empty() && Trim(nb.lines.back()).empty()) nb.lines.pop_back();
 
         if (!foundSection) {
-            for (const auto& p : enabledPaths) nb.lines.push_back(p + "=true");
+            // Plain path lines, like the GoldHEN template and the Expulsion installer.
+            for (const auto& p : enabledPaths) nb.lines.push_back(p);
             foundSection = true;
         }
 
@@ -383,7 +385,7 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
     if (!foundSection && !enabledPaths.empty()) {
         IniBlock nb;
         nb.name = titleId;
-        for (const auto& p : enabledPaths) nb.lines.push_back(p + "=true");
+        for (const auto& p : enabledPaths) nb.lines.push_back(p);
         out.push_back(std::move(nb));
     }
 

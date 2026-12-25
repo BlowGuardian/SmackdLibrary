@@ -162,9 +162,12 @@ int main() {
     ini += "; my plugins\n";
     ini += "[settings]\n";
     ini += "show_load_notification=true\n\n";
+    CHECK(EnsureDirectoryTree(P.pluginsDir()));
+    Write(manualPath, "PRX-LSO");
     ini += "[CUSA00419]\n";
     ini += manualPath + "\n";
-    ini += crPath + "\n\n";
+    ini += crPath + "\n";
+    ini += P.pluginsDir() + "/Ghost.prx\n\n";
     ini += "[CUSA00411]\n";
     ini += "/data/GoldHEN/plugins/EUOnly.prx\n";
     CHECK(EnsureDirectoryTree(P.goldhenDir));
@@ -232,6 +235,7 @@ int main() {
     CHECK(after.find("show_load_notification=true") != std::string::npos);
     CHECK(after.find("; my plugins") != std::string::npos);
     CHECK(after.find(manualPath) != std::string::npos);
+    CHECK(after.find("Ghost.prx") == std::string::npos);
     CHECK(after.find("Crystalis.sprx") == std::string::npos);
     CHECK(after.find("[CUSA00411]") != std::string::npos);
     CHECK(after.find("/data/GoldHEN/plugins/EUOnly.prx") != std::string::npos);
@@ -296,7 +300,7 @@ int main() {
     CHECK(ml::SetModEnabled(fresh, "CUSA00419", mods4, "Crystalis", true, err));
     std::string freshIni;
     CHECK(ReadWholeFile(fresh.pluginsIni(), freshIni));
-    CHECK(freshIni.find("[CUSA00419]\n" + fresh.pluginsDir() + "/Crystalis.sprx=true\n") != std::string::npos);
+    CHECK(freshIni.find("[CUSA00419]\n" + fresh.pluginsDir() + "/Crystalis.sprx\n") != std::string::npos);
     CHECK(freshIni.find("[settings]\nshow_load_notification=true\n") != std::string::npos);
     CHECK(FileExists(fresh.pluginsDir() + "/Crystalis.sprx"));
 
@@ -346,8 +350,9 @@ int main() {
             CHECK(ReadWholeFile(P.pluginsIni(), euIni));
             CHECK(euIni.find("[CUSA00411]") != std::string::npos);
             CHECK(euIni.find(P.pluginsDir() + "/Crystalis.sprx") != std::string::npos);
-            CHECK(euIni.find(euHelper + "=true") != std::string::npos);
-            CHECK(euIni.find(P.pluginsDir() + "/Crystalis.sprx=true") != std::string::npos);
+            CHECK(euIni.find(euHelper + "\n") != std::string::npos);
+            CHECK(euIni.find(P.pluginsDir() + "/Crystalis.sprx\n") != std::string::npos);
+            CHECK(euIni.find("=true ") == std::string::npos);
             CHECK(euIni.find(velPath) == std::string::npos);
         }
     }

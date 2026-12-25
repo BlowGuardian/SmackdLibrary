@@ -190,8 +190,8 @@ jobs:
         with:
           name: SmackdModLoader-pkg
           path: |
-            dist/SmackdModLoader_v01.14.pkg
-            dist/SmackdModLoader_v01.14.pkg.sha256
+            dist/SmackdModLoader_v01.15.pkg
+            dist/SmackdModLoader_v01.15.pkg.sha256
           retention-days: 30
 
   smackdmenu:

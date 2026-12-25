@@ -262,10 +262,11 @@ void ToggleSelected(Ui& ui) {
     const ml::ModEntry cur = ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(ui.modSel)])];
     const bool want = !cur.enabled;
     const std::string keepId = cur.id;
-    // Escape hatch: an empty /data/SmackdModLoader/no_notify file loads the menu alone
-    // (no SmackdNotify helper). Needed on GoldHEN 2.4b19/b19.2 where two GTA plugins
-    // in one process can crash the plugin loader. GoldHEN 2.4b19.3+ fixes that.
-    const bool useNotify = !FileExists(ui.paths.homeDir + "/no_notify");
+    // Load one plugin only: the menu itself (same as the working Expulsion installer).
+    // The SmackdNotify toast helper is opt-in: create the empty file
+    // /data/SmackdModLoader/use_notify to add it. GoldHEN 2.4b19/b19.2 can fail to load
+    // a GTA V menu plus a second plugin; GoldHEN 2.4b19.3+ fixes that.
+    const bool useNotify = FileExists(ui.paths.homeDir + "/use_notify");
     const std::string helperPath = useNotify ? (ui.paths.pluginsDir() + "/" + kNotifyPluginName) : std::string();
 
     std::string err;
@@ -587,7 +588,7 @@ void DrawUi(Canvas& c, const Ui& ui) {
 
             DrawControlsBox(c, ui);
 
-            c.DrawText("Cross: ON / OFF (other menus turn OFF).  PS4 toast shows the loaded menu.  Fully close the game and start it again.",
+            c.DrawText("Cross: ON / OFF (other menus turn OFF).  Fully close the game and start it again.",
                        kRightX + 28, kPanelTop + 798, 16, pal::kMuted, kRightW - 56);
         }
     } else {
@@ -801,7 +802,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.14 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.15 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
