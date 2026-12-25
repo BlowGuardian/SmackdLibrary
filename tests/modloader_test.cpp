@@ -169,8 +169,10 @@ int main() {
     ini += manualPath + "\n";
     ini += crPath + "\n";
     ini += P.pluginsDir() + "/Ghost.prx\n\n";
+    const std::string euOnlyPath = P.pluginsDir() + "/EUOnly.prx";
+    Write(euOnlyPath, "PRX-EU");
     ini += "[CUSA00411]\n";
-    ini += "/data/GoldHEN/plugins/EUOnly.prx\n";
+    ini += euOnlyPath + "\n";
     CHECK(EnsureDirectoryTree(P.goldhenDir));
     Write(P.pluginsIni(), ini);
 
@@ -239,7 +241,7 @@ int main() {
     CHECK(after.find("Ghost.prx") == std::string::npos);
     CHECK(after.find("Crystalis.sprx") == std::string::npos);
     CHECK(after.find("[CUSA00411]") != std::string::npos);
-    CHECK(after.find("/data/GoldHEN/plugins/EUOnly.prx") != std::string::npos);
+    CHECK(after.find(euOnlyPath) != std::string::npos);
     CHECK(FileExists(P.pluginsIni() + ".bak"));
     // Section header must remain because the manual plugin line is still there.
     const size_t t = after.find("[CUSA00419]");

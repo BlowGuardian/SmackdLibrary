@@ -257,7 +257,9 @@ std::set<std::string> ReadEnabledPluginPaths(const Paths& paths, const std::stri
     if (!ReadWholeFile(paths.pluginsIni(), ini)) return out;
     const auto blocks = ParseIniBlocks(ini);
     for (const auto& b : blocks) {
-        if (b.name != titleId) continue;
+        // For GTA V, a menu line in either region section means it is ON.
+        const bool match = (b.name == titleId) || (IsGtaTitleId(titleId) && IsGtaTitleId(b.name));
+        if (!match) continue;
         for (const auto& line : b.lines) {
             std::string key;
             bool enabled = false;
@@ -354,71 +356,69 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
     }
 
     auto blocks = ParseIniBlocks(existing);
-    for (auto& b : blocks) {
-        if (ToLowerCopy(b.name) == "settings") continue;
-        b.lines.erase(std::remove_if(b.lines.begin(), b.lines.end(), [](const std::string& line) {
-            std::string key;
-            bool enabled = false;
-            return ParsePluginEntry(line, key, enabled) && IsJunkPluginKey(key);
-        }), b.lines.end());
-    }
-    // GoldHEN shows its plugin load popup when [settings] show_load_notification=true.
-    // Keep that setting in plugins.ini so the load message always shows (as in the setup guide).
-    {
-        IniBlock* settings = nullptr;
-        for (auto& b : blocks) {
-            if (ToLowerCopy(b.name) == "settings") {
-                settings = &b;
-                break;
-            }
-        }
-        if (!settings) {
-            IniBlock sb;
-            sb.name = "settings";
-            sb.lines.push_back("show_load_notification=true");
-            blocks.insert(blocks.begin() + 1, std::move(sb));
-        } else {
-            bool hasKey = false;
-            for (const auto& line : settings->lines) {
-                if (ToLowerCopy(Trim(line)).rfind("show_load_notification", 0) == 0) {
-                    hasKey = true;
-                    break;
-                }
-            }
-            if (!hasKey) settings->lines.push_back("show_load_notification=true");
-        }
+
+    // Target sections: the game's own title ID. For GTA V, write the same menu lines into
+    // both the US (CUSA00419) and EU (CUSA00411) sections, like the working Expulsion
+    // installer. If the running game uses the other region ID, the menu still loads.
+    std::set<std::string> targetIds;
+    targetIds.insert(titleId);
+    if (IsGtaTitleId(titleId)) {
+        targetIds.insert("CUSA00411");
+        targetIds.insert("CUSA00419");
     }
 
     std::vector<IniBlock> out;
-    bool foundSection = false;
+    // Preamble: keep only comment lines (for example "; my plugins").
+    if (!blocks.empty()) {
+        IniBlock pre;
+        for (const auto& line : blocks[0].lines) {
+            const std::string t = Trim(line);
+            if (!t.empty() && t[0] == ';') pre.lines.push_back(t);
+        }
+        if (!pre.lines.empty()) out.push_back(std::move(pre));
+    }
+    // [settings]: always present, always show the GoldHEN load popup, no other junk.
+    {
+        IniBlock sb;
+        sb.name = "settings";
+        sb.lines.push_back("show_load_notification=true");
+        out.push_back(std::move(sb));
+    }
 
-    for (const auto& b : blocks) {
-        if (b.name.empty()) {
-            out.push_back(b);
-            continue;
-        }
-        if (b.name != titleId) {
-            out.push_back(b);
-            continue;
-        }
+    std::set<std::string> seenTargets;
+    for (size_t bi = 1; bi < blocks.size(); ++bi) {
+        const auto& b = blocks[bi];
+        if (b.name.empty() || ToLowerCopy(b.name) == "settings") continue;
+        const bool isTarget = targetIds.count(b.name) != 0;
 
         IniBlock nb;
         nb.name = b.name;
-        for (const auto& line : b.lines) {
-            std::string key;
-            bool enabled = false;
-            if (ParsePluginEntry(line, key, enabled)) {
-                if (managedPaths.count(key) != 0) continue; // owned by this app; rebuilt below
-                if (!FileExists(key)) continue; // dead path or leftover junk line for this game
+        if (isTarget) {
+            if (!seenTargets.insert(b.name).second) continue; // drop duplicate section
+            for (const auto& line : b.lines) {
+                std::string key;
+                bool enabled = false;
+                if (ParsePluginEntry(line, key, enabled)) {
+                    if (IsJunkPluginKey(key)) continue;
+                    if (managedPaths.count(key) != 0) continue; // owned by this app; rebuilt below
+                    if (!FileExists(key)) continue; // dead path or leftover junk line
+                    nb.lines.push_back(key); // plain path line (no =true / =false)
+                } else {
+                    const std::string t = Trim(line);
+                    if (!t.empty() && t[0] == ';') nb.lines.push_back(t); // safe comment
+                    // Anything else is dropped so GoldHEN's parser stays clean.
+                }
             }
-            nb.lines.push_back(line);
-        }
-        while (!nb.lines.empty() && Trim(nb.lines.back()).empty()) nb.lines.pop_back();
-
-        if (!foundSection) {
             // Plain path lines, like the GoldHEN template and the Expulsion installer.
             for (const auto& p : enabledPaths) nb.lines.push_back(p);
-            foundSection = true;
+        } else {
+            // Other title sections: keep them, but still drop junk plugin lines.
+            nb.lines = b.lines;
+            nb.lines.erase(std::remove_if(nb.lines.begin(), nb.lines.end(), [](const std::string& line) {
+                std::string key;
+                bool enabled = false;
+                return ParsePluginEntry(line, key, enabled) && IsJunkPluginKey(key);
+            }), nb.lines.end());
         }
 
         bool hasContent = false;
@@ -431,11 +431,15 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
         if (hasContent) out.push_back(std::move(nb));
     }
 
-    if (!foundSection && !enabledPaths.empty()) {
-        IniBlock nb;
-        nb.name = titleId;
-        for (const auto& p : enabledPaths) nb.lines.push_back(p);
-        out.push_back(std::move(nb));
+    // Add missing target sections. The set is sorted, so CUSA00411 comes before CUSA00419.
+    if (!enabledPaths.empty()) {
+        for (const auto& id : targetIds) {
+            if (seenTargets.count(id) != 0) continue;
+            IniBlock nb;
+            nb.name = id;
+            for (const auto& p : enabledPaths) nb.lines.push_back(p);
+            out.push_back(std::move(nb));
+        }
     }
 
     std::string result;
@@ -448,10 +452,7 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
             continue;
         }
         // One blank line between blocks for readability.
-        if (!result.empty() && result.back() == '\n' &&
-            (result.size() < 2 || result[result.size() - 2] != '\n')) {
-            result += '\n';
-        }
+        if (!result.empty()) result += '\n';
         result += "[" + b.name + "]\n";
         for (const auto& line : b.lines) {
             result += line;
