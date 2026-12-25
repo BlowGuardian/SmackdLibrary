@@ -1,0 +1,4 @@
+D-pad Up / Down: move.  D-pad Left / Right: change value.
+Cross: select or toggle.  Circle: back.
+Colour picker: D-pad S/V, L1/R1 hue, L2/R2 alpha, Circle closes.
+Menu pages: Settings, Smackd Specials, Smackd Mods, Smackd Style.

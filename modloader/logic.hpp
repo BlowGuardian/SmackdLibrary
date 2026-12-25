@@ -39,6 +39,7 @@ struct ModEntry {
     std::string mode = "both"; // "story", "online", "both", "tool"
     std::string desc;        // meta.ini description
     std::string openKey;     // meta.ini open combo (for example "L1 + Circle")
+    std::string controls;    // controls.txt + meta.ini controls (shown in the app controls panel)
     std::string author;      // meta.ini author
     bool hasMeta = false;    // meta.ini was read
 };

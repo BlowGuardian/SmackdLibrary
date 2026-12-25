@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.10"
+VERSION="01.11"
 TITLE="Smackd Mod Loader"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -77,7 +77,8 @@ if [ -f "$BUNDLED_PRX" ]; then
     mkdir -p "$BUNDLED_DST"
     cp "$BUNDLED_PRX" "$BUNDLED_DST/GetSmackd.prx"
     cp "$ROOT/modloader/bundled/default/GetSmackd/meta.ini" "$BUNDLED_DST/meta.ini"
-    EXTRA_FILES+=(assets/mods/default/GetSmackd/GetSmackd.prx assets/mods/default/GetSmackd/meta.ini)
+    cp "$ROOT/modloader/bundled/default/GetSmackd/controls.txt" "$BUNDLED_DST/controls.txt"
+    EXTRA_FILES+=(assets/mods/default/GetSmackd/GetSmackd.prx assets/mods/default/GetSmackd/meta.ini assets/mods/default/GetSmackd/controls.txt)
 else
     echo "NOTE: smackdmenu/build/GetSmackd.prx not found; PKG will not bundle the custom menu"
 fi

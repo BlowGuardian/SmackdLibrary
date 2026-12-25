@@ -148,7 +148,9 @@ int main() {
     Write(crys + "/version.txt", "1.57\n");
     Write(crys + "/meta.ini",
           "; Crystalis metadata\nname=Crystalis Classic\nversion=1.57\nmode=story\n"
-          "desc=Story test menu\nopen=L1 + Circle\nauthor=Tester\n");
+          "desc=Story test menu\nopen=L1 + Circle\nauthor=Tester\n"
+          "controls=Meta controls line\n");
+    Write(crys + "/controls.txt", "D-pad: move.  Cross: select.\r\nCircle: back.\r\n\r\n");
     Write(usMods + "/Velora.sprx", "SPRX-VELORA");
     Write(usMods + "/readme.txt", "ignored");
 
@@ -181,6 +183,7 @@ int main() {
         CHECK(mods[0].mode == "story");
         CHECK(mods[0].desc == "Story test menu");
         CHECK(mods[0].openKey == "L1 + Circle");
+        CHECK(mods[0].controls == "Meta controls line\nD-pad: move.  Cross: select.\nCircle: back.");
         CHECK(mods[0].author == "Tester");
         CHECK(mods[0].hasMeta);
         CHECK(mods[1].id == "Velora.sprx");
@@ -188,6 +191,7 @@ int main() {
         CHECK(mods[1].name == "Velora");
         CHECK(!mods[1].hasData);
         CHECK(mods[1].mode == "both");
+        CHECK(mods[1].controls.empty());
         CHECK(!mods[1].hasMeta);
 
         // Mode filters: story only / online supported / tools.

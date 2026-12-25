@@ -160,7 +160,26 @@ std::string NormalizeMode(std::string v) {
     return {};
 }
 
-// Reads optional meta.ini fields: name, version, mode, desc, open, author.
+// Converts CRLF / CR line endings to LF and trims the text. Caps the size.
+std::string NormalizeControlsText(std::string s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '\r') {
+            if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
+            out.push_back('\n');
+        } else {
+            out.push_back(s[i]);
+        }
+    }
+    out = Trim(out);
+    while (!out.empty() && (out.back() == '\n' || out.back() == ' ' || out.back() == '\t')) out.pop_back();
+    constexpr size_t kMaxControls = 2048;
+    if (out.size() > kMaxControls) out.resize(kMaxControls);
+    return out;
+}
+
+// Reads optional meta.ini fields: name, version, mode, desc, open, controls, author.
 void ParseMetaIni(const std::string& text, ModEntry& m) {
     size_t pos = 0;
     bool any = false;
@@ -191,6 +210,7 @@ void ParseMetaIni(const std::string& text, ModEntry& m) {
         }
         else if (key == "desc" || key == "description") { m.desc = val; any = true; }
         else if (key == "open" || key == "openkey" || key == "open_key" || key == "key") { m.openKey = val; any = true; }
+        else if (key == "controls" || key == "control" || key == "help") { m.controls = val; any = true; }
         else if (key == "author" || key == "by") { m.author = val; any = true; }
     }
     if (any) m.hasMeta = true;
@@ -555,6 +575,16 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
             }
             std::string metaraw;
             if (ReadWholeFile(full + "/meta.ini", metaraw)) ParseMetaIni(metaraw, m);
+
+            // Optional controls.txt: multi-line help text shown in the app for this menu.
+            std::string controlsraw;
+            if (ReadWholeFile(full + "/controls.txt", controlsraw)) {
+                const std::string fromFile = NormalizeControlsText(controlsraw);
+                if (!fromFile.empty()) {
+                    if (!m.controls.empty()) m.controls += "\n";
+                    m.controls += fromFile;
+                }
+            }
         } else {
             continue;
         }

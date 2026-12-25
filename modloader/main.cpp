@@ -61,7 +61,14 @@ constexpr int kLeftVisible = 8;
 constexpr int kRightRowStart = 322;
 constexpr int kRightRowH = 102;
 constexpr int kRightRowBoxH = 94;
-constexpr int kRightVisible = 5;
+constexpr int kRightVisible = 4;
+
+// Controls panel under the mod list (shows the open key and buttons of the selected / ON menu).
+constexpr int kControlsX = kRightX + 16;
+constexpr int kControlsY = 734;
+constexpr int kControlsW = kRightW - 32;
+constexpr int kControlsH = 178;
+constexpr int kControlsMaxLines = 4;
 
 const ml::ModFilter kFilters[ml::kModFilterCount] = {
     ml::ModFilter::All, ml::ModFilter::StoryOnly, ml::ModFilter::Online, ml::ModFilter::Tools
@@ -273,6 +280,79 @@ void ToggleSelected(Ui& ui) {
     }
 }
 
+// Wraps text to maxWidth pixels. Keeps explicit new lines. Max maxLines lines.
+std::vector<std::string> WrapLines(Canvas& c, const std::string& text, int maxWidth, int font, size_t maxLines) {
+    std::vector<std::string> out;
+    if (maxLines == 0) return out;
+    size_t pos = 0;
+    while (pos <= text.size() && out.size() < maxLines) {
+        const size_t nl = text.find('\n', pos);
+        const std::string para = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? text.size() + 1 : nl + 1;
+        size_t i = 0;
+        std::string line;
+        while (i < para.size() && out.size() < maxLines) {
+            while (i < para.size() && (para[i] == ' ' || para[i] == '\t')) ++i;
+            size_t j = i;
+            while (j < para.size() && para[j] != ' ' && para[j] != '\t') ++j;
+            if (j == i) break;
+            std::string word = para.substr(i, j - i);
+            i = j;
+            const std::string cand = line.empty() ? word : line + " " + word;
+            if (c.MeasureText(cand, font) <= maxWidth) {
+                line = cand;
+                continue;
+            }
+            if (!line.empty()) {
+                out.push_back(line);
+                line.clear();
+                if (out.size() >= maxLines) break;
+            }
+            while (c.MeasureText(word, font) > maxWidth) {
+                size_t cut = word.size();
+                while (cut > 1 && c.MeasureText(word.substr(0, cut), font) > maxWidth) --cut;
+                out.push_back(word.substr(0, cut));
+                word = word.substr(cut);
+                if (out.size() >= maxLines) break;
+            }
+            if (out.size() >= maxLines) break;
+            line = word;
+        }
+        if (out.size() < maxLines && !line.empty()) out.push_back(line);
+    }
+    return out;
+}
+
+void DrawControlsBox(Canvas& c, const Ui& ui) {
+    if (ui.visible.empty()) return;
+    if (ui.modSel < 0 || ui.modSel >= static_cast<int>(ui.visible.size())) return;
+    const ml::ModEntry& m = ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(ui.modSel)])];
+
+    const int x = kControlsX;
+    const int y = kControlsY;
+    c.FillRoundedRect(x, y, kControlsW, kControlsH, 12, pal::kCard, 255);
+    c.StrokeRoundedRect(x, y, kControlsW, kControlsH, 12, 1, m.enabled ? pal::kOk : pal::kBorder);
+    if (m.enabled) c.FillRect(x + 2, y + 10, 5, kControlsH - 20, pal::kOk);
+
+    const int tx = x + 22;
+    const int tw = kControlsW - 44;
+    const std::string hdr = "CONTROLS  ·  " + m.name + (m.enabled ? "  ·  ON" : "  ·  OFF");
+    c.DrawText(hdr, tx, y + 26, 18, m.enabled ? pal::kOk : pal::kPinkSoft, tw);
+    c.FillRect(tx, y + 38, tw, 1, pal::kBorder);
+
+    const std::string openLine = m.openKey.empty() ? std::string("OPEN: not listed for this menu")
+                                                   : ("OPEN: " + m.openKey);
+    c.DrawText(openLine, tx, y + 65, 22, pal::kCyan, tw);
+
+    std::vector<std::string> lines = WrapLines(c, m.controls, tw, 17, kControlsMaxLines);
+    if (lines.empty()) {
+        lines.push_back("No controls listed for this menu. Add a controls.txt in its folder.");
+    }
+    for (size_t i = 0; i < lines.size(); ++i) {
+        c.DrawText(lines[i], tx, y + 93 + static_cast<int>(i) * 24, 17, pal::kText, tw);
+    }
+}
+
 void DrawModeBadge(Canvas& c, const std::string& mode, int xRight, int y, int h) {
     const char* label = ml::ModeLabel(mode);
     const int tw = c.MeasureText(label, 15);
@@ -414,6 +494,8 @@ void DrawUi(Canvas& c, const Ui& ui) {
             c.DrawText("version.txt           optional menu version, for example 1.57", x + 44, y, 18, pal::kMuted, kRightW - 120);
             y += 28;
             c.DrawText("meta.ini              name, version, mode (story / online / both / tool), desc, open", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            y += 28;
+            c.DrawText("controls.txt          optional controls shown in the CONTROLS panel when you select the mod", x + 44, y, 18, pal::kMuted, kRightW - 120);
             y += 36;
             c.DrawText("You can also put a single .sprx or .prx file straight into that folder.", x, y, 18, pal::kSub, kRightW - 72);
             y += 36;
@@ -489,10 +571,10 @@ void DrawUi(Canvas& c, const Ui& ui) {
                 c.FillRoundedRect(trackX, thumbY, 4, thumbH, 2, pal::kBlue, 255);
             }
 
-            c.DrawText("Cross toggles the mod. The app copies the plugin to /data/GoldHEN/plugins/ (and data/ to /data/) and saves plugins.ini.",
-                       kRightX + 28, kPanelTop + 748, 16, pal::kSub, kRightW - 56);
-            c.DrawText("Use one GTA V menu at a time. Fully close the game and start it again to load or unload a menu.",
-                       kRightX + 28, kPanelTop + 774, 16, pal::kMuted, kRightW - 56);
+            DrawControlsBox(c, ui);
+
+            c.DrawText("Cross: ON / OFF.  Use one GTA V menu at a time.  Fully close the game and start it again to load or unload a menu.",
+                       kRightX + 28, kPanelTop + 798, 16, pal::kMuted, kRightW - 56);
         }
     } else {
         c.DrawText("Select a game on the left to see its mods.", kRightX + 36, kPanelTop + 150, 24, pal::kSub, kRightW - 72);
@@ -598,15 +680,25 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
 
 #ifdef __ORBIS__
 // Copies the bundled #Get Smackd menu out of the PKG the first time the app runs.
+// Also refreshes the bundled meta.ini and controls.txt so older installs get the new help text.
 void InstallBundledMenu(const ml::Paths& paths) {
     const std::string dst = paths.modsDir + "/CUSA00419/GetSmackd";
-    if (FileExists(dst + "/GetSmackd.prx")) return;
     const std::string src = "/app0/assets/mods/default/GetSmackd";
     if (!FileExists(src + "/GetSmackd.prx")) return;
-    if (ml::CopyDirectoryTree(src, dst)) {
-        LogMessage(LogLevel::Info, "Installed bundled #Get Smackd menu to %s", dst.c_str());
-    } else {
-        LogMessage(LogLevel::Warn, "Could not install bundled #Get Smackd menu to %s", dst.c_str());
+    if (!FileExists(dst + "/GetSmackd.prx")) {
+        if (ml::CopyDirectoryTree(src, dst)) {
+            LogMessage(LogLevel::Info, "Installed bundled #Get Smackd menu to %s", dst.c_str());
+        } else {
+            LogMessage(LogLevel::Warn, "Could not install bundled #Get Smackd menu to %s", dst.c_str());
+            return;
+        }
+    }
+    for (const char* name : {"meta.ini", "controls.txt"}) {
+        const std::string s = src + "/" + name;
+        if (!FileExists(s)) continue;
+        if (!ml::CopyDirectoryTree(s, dst + "/" + name)) {
+            LogMessage(LogLevel::Warn, "Could not refresh bundled %s", name);
+        }
     }
 }
 #endif
@@ -687,7 +779,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.10 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.11 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
