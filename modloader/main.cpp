@@ -5,11 +5,17 @@
 #include "canvas.hpp"
 #include "log.hpp"
 #include "platform.hpp"
+#include "sha256.hpp"
 #include "system.hpp"
+#include "update.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <dirent.h>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef __ORBIS__
@@ -77,6 +83,9 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 // Helper GoldHEN plugin bundled in the PKG. It shows the PS4 toast with the enabled menu name.
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
+// Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
+constexpr const char* kAppVersion = "01.22";
+
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
     if (mode == "online") return pal::kBlue;
@@ -108,7 +117,151 @@ struct Ui {
     std::string status;
     uint32_t statusColor = pal::kCyan;
     std::string firmware;
+    // Update prompt / downloader state (copied from the background thread each frame).
+    bool updAvailable = false;
+    bool updDownloading = false;
+    bool updDone = false;
+    bool updFailed = false;
+    int updPercent = 0;
+    std::string updVersion;
+    std::string updPkgName;
+    std::string updMsg;
+    bool updDismissed = false;
 };
+
+// ---- App update check and in-app PKG download ----
+struct UpdateShared {
+    bool checkDone = false;
+    bool available = false;
+    bool downloading = false;
+    bool done = false;
+    bool failed = false;
+    int percent = 0;
+    std::string version;
+    std::string pkgName;
+    std::string sha256;
+    std::string url;
+    std::string msg;
+};
+std::mutex gUpdMutex;
+UpdateShared gUpd;
+
+void StartUpdateCheck() {
+    static bool started = false;
+    if (started) return;
+    started = true;
+    std::thread([]() {
+        const ml::UpdateInfo info = ml::FetchUpdateInfo();
+        if (!info.ok) {
+            LogMessage(LogLevel::Warn, "Update check failed: %s", info.error.c_str());
+            std::lock_guard<std::mutex> lock(gUpdMutex);
+            gUpd.checkDone = true;
+            return;
+        }
+        const bool newer = ml::IsNewerVersion(info.version, kAppVersion);
+        LogMessage(LogLevel::Info, "Update check: current=%s remote=%s newer=%d",
+                   kAppVersion, info.version.c_str(), newer ? 1 : 0);
+        std::lock_guard<std::mutex> lock(gUpdMutex);
+        gUpd.checkDone = true;
+        if (newer) {
+            gUpd.available = true;
+            gUpd.version = info.version;
+            gUpd.pkgName = info.pkgName;
+            gUpd.sha256 = info.sha256;
+            gUpd.url = info.url;
+        }
+    }).detach();
+}
+
+void StartUpdateDownload() {
+    {
+        std::lock_guard<std::mutex> lock(gUpdMutex);
+        if (gUpd.downloading || !gUpd.available) return;
+        gUpd.downloading = true;
+        gUpd.done = false;
+        gUpd.failed = false;
+        gUpd.percent = 0;
+        gUpd.msg.clear();
+    }
+    std::thread([]() {
+        std::string url, pkgName, wantSha;
+        {
+            std::lock_guard<std::mutex> lock(gUpdMutex);
+            url = gUpd.url;
+            pkgName = gUpd.pkgName;
+            wantSha = gUpd.sha256;
+        }
+        LogMessage(LogLevel::Info, "Update download start: %s", url.c_str());
+        EnsureDirectoryTree("/data/pkg");
+        // Remove older Smackd Mod Loader update PKGs from /data/pkg (they are not needed).
+        if (DIR* d = opendir("/data/pkg")) {
+            while (struct dirent* e = readdir(d)) {
+                const std::string n(e->d_name);
+                if (n.rfind("SmackdModLoader_", 0) != 0) continue;
+                if (n == pkgName || n == pkgName + ".part") continue;
+                std::remove((std::string("/data/pkg/") + n).c_str());
+            }
+            closedir(d);
+        }
+        const std::string partPath = "/data/pkg/" + pkgName + ".part";
+        const std::string finalPath = "/data/pkg/" + pkgName;
+        std::atomic<int> pct{0};
+        bool ok = ml::DownloadUpdatePkg(url, partPath, pct);
+        std::string gotMsg;
+        if (ok) {
+            std::string data;
+            if (!ReadWholeFile(partPath, data)) {
+                ok = false;
+                gotMsg = "Could not read the downloaded file.";
+            } else {
+                const std::string gotSha = Sha256HexString(data);
+                data.clear();
+                data.shrink_to_fit();
+                if (gotSha != wantSha) {
+                    ok = false;
+                    gotMsg = "Checksum does not match. Try again.";
+                    LogMessage(LogLevel::Warn, "Update sha256 mismatch: want=%s got=%s", wantSha.c_str(), gotSha.c_str());
+                } else {
+                    LogMessage(LogLevel::Info, "Update sha256 OK: %s", gotSha.c_str());
+                }
+            }
+        } else {
+            gotMsg = "Download failed. Check the network and try again.";
+        }
+        if (ok) {
+            std::remove(finalPath.c_str());
+            if (std::rename(partPath.c_str(), finalPath.c_str()) != 0) {
+                std::string data;
+                if (ReadWholeFile(partPath, data) && WriteWholeFile(finalPath, data)) {
+                    std::remove(partPath.c_str());
+                } else {
+                    ok = false;
+                    gotMsg = "Could not save the update file.";
+                }
+            }
+        }
+        if (!ok) std::remove(partPath.c_str());
+        if (ok) LogMessage(LogLevel::Info, "Update downloaded and verified: %s", finalPath.c_str());
+        std::lock_guard<std::mutex> lock(gUpdMutex);
+        gUpd.downloading = false;
+        gUpd.done = ok;
+        gUpd.failed = !ok;
+        gUpd.percent = ok ? 100 : pct.load();
+        gUpd.msg = ok ? std::string() : gotMsg;
+    }).detach();
+}
+
+void SyncUpdateIntoUi(Ui& ui) {
+    std::lock_guard<std::mutex> lock(gUpdMutex);
+    ui.updAvailable = gUpd.available;
+    ui.updDownloading = gUpd.downloading;
+    ui.updDone = gUpd.done;
+    ui.updFailed = gUpd.failed;
+    ui.updPercent = gUpd.percent;
+    ui.updVersion = gUpd.version;
+    ui.updPkgName = gUpd.pkgName;
+    ui.updMsg = gUpd.msg;
+}
 
 void SetStatus(Ui& ui, const std::string& msg, uint32_t color) {
     ui.status = msg;
@@ -405,6 +558,59 @@ void DrawModeBadge(Canvas& c, const std::string& mode, int xRight, int y, int h)
     c.DrawText(label, bx + 11, y + h - 10, 15, pal::kDarkText, bw);
 }
 
+void DrawUpdateModal(Canvas& c, const Ui& ui) {
+    c.FillRect(0, 0, 1920, 1080, pal::kBg0, 240);
+    const int x = 440;
+    const int y = 310;
+    const int w = 1040;
+    const int h = 430;
+    c.FillRoundedRect(x, y, w, h, 18, pal::kBg1, 255);
+    c.StrokeRoundedRect(x, y, w, h, 18, 2, pal::kPink);
+    const int tx = x + 48;
+    const int tw = w - 96;
+    int ty = y + 72;
+
+    if (ui.updDownloading) {
+        c.DrawText("DOWNLOADING UPDATE  ·  v" + ui.updVersion, tx, ty, 34, pal::kCyan, tw);
+        ty += 62;
+        c.DrawText("Progress: " + std::to_string(ui.updPercent) + "%", tx, ty, 26, pal::kText, tw);
+        ty += 34;
+        c.FillRoundedRect(tx, ty, tw, 28, 8, pal::kBg2, 255);
+        const int fill = (tw * std::clamp(ui.updPercent, 0, 100)) / 100;
+        if (fill > 0) c.FillRoundedRect(tx, ty, fill, 28, 8, pal::kOk, 255);
+        ty += 66;
+        c.DrawText("Keep the app open. The new PKG goes to /data/pkg/.", tx, ty, 21, pal::kSub, tw);
+    } else if (ui.updDone) {
+        c.DrawText("UPDATE DOWNLOADED  ·  v" + ui.updVersion, tx, ty, 34, pal::kOk, tw);
+        ty += 64;
+        c.DrawText("Saved to: /data/pkg/" + ui.updPkgName, tx, ty, 22, pal::kText, tw);
+        ty += 48;
+        c.DrawText("Now open GoldHEN > Debug Settings > Package Installer.", tx, ty, 24, pal::kText, tw);
+        ty += 40;
+        c.DrawText("Set Package Source to Hdd [hdd:/data/pkg/] and install it.", tx, ty, 21, pal::kSub, tw);
+        ty += 38;
+        c.DrawText("Then start Smackd Mod Loader again.", tx, ty, 21, pal::kSub, tw);
+        ty += 72;
+        c.DrawText("Cross: Close app now     Circle: Later", tx, ty, 23, pal::kCyan, tw);
+    } else if (ui.updFailed) {
+        c.DrawText("UPDATE FAILED", tx, ty, 34, pal::kErr, tw);
+        ty += 64;
+        c.DrawText(ui.updMsg.empty() ? std::string("Something went wrong.") : ui.updMsg, tx, ty, 24, pal::kText, tw);
+        ty += 72;
+        c.DrawText("Cross: Retry     Circle: Close", tx, ty, 23, pal::kCyan, tw);
+    } else if (ui.updAvailable) {
+        c.DrawText("UPDATE AVAILABLE  ·  v" + ui.updVersion, tx, ty, 34, pal::kPinkSoft, tw);
+        ty += 64;
+        c.DrawText("A new version of Smackd Mod Loader is ready.", tx, ty, 26, pal::kText, tw);
+        ty += 46;
+        c.DrawText(std::string("Current version: v") + kAppVersion, tx, ty, 22, pal::kSub, tw);
+        ty += 40;
+        c.DrawText("The app downloads the new PKG to /data/pkg/ and checks it.", tx, ty, 20, pal::kMuted, tw);
+        ty += 72;
+        c.DrawText("Cross: Update now     Circle: Not now", tx, ty, 24, pal::kCyan, tw);
+    }
+}
+
 void DrawUi(Canvas& c, const Ui& ui) {
     c.Clear(pal::kBg0);
 
@@ -414,7 +620,8 @@ void DrawUi(Canvas& c, const Ui& ui) {
     c.FillRect(0, 5, 1920, 121, pal::kBg1, 220);
 
     c.DrawText("Smackd Mod Loader", 64, 74, 44, pal::kText, 1100);
-            c.DrawText("#Get Smackd v6.9.420  ·  GTA V menu manager  ·  v01.21", 64, 108, 21, pal::kCyan, 1100);
+            c.DrawText(std::string("#Get Smackd v6.9.420  ·  GTA V menu manager  ·  v") + kAppVersion,
+                   64, 108, 21, pal::kCyan, 1100);
     {
         const std::string right = "FW " + ui.firmware + "  ·  " + ui.paths.goldhenDir;
         const int w = c.MeasureText(right, 19);
@@ -630,9 +837,36 @@ void DrawUi(Canvas& c, const Ui& ui) {
     c.FillRect(48, 1012, 1824, 1, pal::kBorder);
     c.DrawText("D-pad: Move   Cross: Open / Toggle   Square: Start game   Triangle: Refresh   L1 / R1: Filter   Circle: Back / Exit",
                64, 1046, 18, pal::kMuted, 1800);
+
+    if (!ui.updDismissed && (ui.updAvailable || ui.updDownloading || ui.updDone || ui.updFailed)) {
+        DrawUpdateModal(c, ui);
+    }
 }
 
 bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton button) {
+    // Update popup takes all input while it is open.
+    if (!ui.updDismissed && (ui.updAvailable || ui.updDownloading || ui.updDone || ui.updFailed)) {
+        if (ui.updDownloading) return true;
+        if (button == PadButton::Cross) {
+            if (ui.updDone) return false; // exit the app so the user can install it
+            if (ui.updFailed) {
+                ui.updFailed = false;
+                ui.updDone = false;
+                StartUpdateDownload();
+                return true;
+            }
+            if (ui.updAvailable) {
+                StartUpdateDownload();
+                return true;
+            }
+        }
+        if (button == PadButton::Circle) {
+            ui.updDismissed = true;
+            return true;
+        }
+        return true;
+    }
+
     if (button == PadButton::Options) return false;
 
     if (button == PadButton::Up || button == PadButton::Down) {
@@ -801,6 +1035,7 @@ int RunModLoader(const SystemAssets& assets) {
     ui.firmware = GetFirmwareString();
     RefreshGames(ui);
     UpdateGameCounts(ui);
+    StartUpdateCheck();
 
     uint32_t prevButtons = 0;
     uint32_t heldDir = 0;
@@ -813,6 +1048,8 @@ int RunModLoader(const SystemAssets& assets) {
         const uint32_t cur = raw.buttons;
         uint32_t edge = cur & ~prevButtons;
         prevButtons = cur;
+
+        SyncUpdateIntoUi(ui);
 
         const uint64_t now = display.NowMicros();
         const uint32_t dirMask = static_cast<uint32_t>(PadButton::Up) | static_cast<uint32_t>(PadButton::Down);
@@ -855,7 +1092,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.21 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.22 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

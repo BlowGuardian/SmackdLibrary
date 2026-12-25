@@ -3,6 +3,7 @@
 #include "logic.hpp"
 #include "sha256.hpp"
 #include "system.hpp"
+#include "update.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -483,6 +484,25 @@ int main() {
                 }
             }
         }
+    }
+
+    // ---- Update version file parsing and version compare ----
+    {
+        const std::string sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        ml::UpdateInfo info;
+        CHECK(ml::ParseUpdateFile("01.23\r\nSmackdModLoader_v01.23.pkg\r\n" + sha + "\r\n", info));
+        CHECK(info.ok);
+        CHECK(info.version == "01.23");
+        CHECK(info.pkgName == "SmackdModLoader_v01.23.pkg");
+        CHECK(info.sha256 == sha);
+        CHECK(info.url == "https://1405.smackd.xyz/SmackdModLoader_v01.23.pkg");
+        CHECK(!ml::ParseUpdateFile("01.23\n", info));
+        CHECK(!ml::ParseUpdateFile("01.23\nSmackdModLoader_v01.23.pkg\nxyz\n", info));
+        CHECK(!ml::ParseUpdateFile("01.23\n../evil.pkg\n" + sha + "\n", info));
+        CHECK(ml::IsNewerVersion("01.23", "01.22"));
+        CHECK(ml::IsNewerVersion("1.100", "1.99"));
+        CHECK(!ml::IsNewerVersion("01.22", "01.22"));
+        CHECK(!ml::IsNewerVersion("01.21", "01.22"));
     }
 
     const int cleanupRc = std::system(cleanup.c_str());

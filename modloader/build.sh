@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.21"
+VERSION="01.22"
 TITLE="Smackd Mod Loader"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -38,6 +38,7 @@ compile_one() {
 
 compile_one modloader/main.cpp main.o
 compile_one modloader/logic.cpp logic.o
+compile_one modloader/update.cpp update.o
 compile_one src/canvas.cpp canvas.o
 compile_one src/system.cpp system.o
 compile_one src/log.cpp log.o
@@ -46,14 +47,15 @@ compile_one src/platform_ps4.cpp platform_ps4.o
 compile_one src/libc_locks.cpp libc_locks.o
 
 echo "== 2/4 Link eboot =="
-ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/canvas.o" "$OBJ/system.o" "$OBJ/log.o" "$OBJ/sha256.o" \
+ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/update.o" "$OBJ/canvas.o" "$OBJ/system.o" "$OBJ/log.o" "$OBJ/sha256.o" \
     "$OBJ/platform_ps4.o" "$OBJ/libc_locks.o" \
     -o "$BUILD_DIR/modloader.elf" \
     --wrap=malloc --wrap=free --wrap=calloc --wrap=realloc --wrap=posix_memalign --wrap=memalign \
     --wrap=fopen --wrap=fdopen --wrap=fclose --wrap=fflush --wrap=__cxa_atexit \
     -m elf_x86_64 -pie --script "$TC/link.x" --eh-frame-hdr \
     -L"$TC/lib" \
-    -ljbc -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceSystemService \
+    -ljbc -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz \
+    -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceSystemService \
     -lc -lkernel -lc++ -lSceLibcInternal \
     "$TC/lib/crt1.o"
 

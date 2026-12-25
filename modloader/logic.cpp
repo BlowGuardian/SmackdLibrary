@@ -4,6 +4,7 @@
 #include "system.hpp"
 #include "log.hpp"
 #include "sha256.hpp"
+#include "update.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -895,6 +896,74 @@ bool ModMatchesFilter(const ModEntry& mod, ModFilter filter) {
 
 bool CopyDirectoryTree(const std::string& src, const std::string& dst) {
     return CopyDirMerge(src, dst);
+}
+
+bool ParseUpdateFile(const std::string& text, UpdateInfo& out) {
+    out = UpdateInfo{};
+    std::string lines[3];
+    int li = 0;
+    size_t pos = 0;
+    while (pos < text.size() && li < 3) {
+        const size_t nl = text.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? text.size() : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        line = Trim(line);
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+        lines[li++] = line;
+    }
+    if (li < 3) {
+        out.error = "Bad version file";
+        return false;
+    }
+    const std::string sha = ToLowerCopy(lines[2]);
+    bool shaOk = sha.size() == 64;
+    for (size_t i = 0; shaOk && i < sha.size(); ++i) {
+        const char ch = sha[i];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) shaOk = false;
+    }
+    if (!shaOk) {
+        out.error = "Bad sha256 in version file";
+        return false;
+    }
+    if (lines[1].find('/') != std::string::npos || lines[1].find('\\') != std::string::npos ||
+        lines[1].find("..") != std::string::npos) {
+        out.error = "Bad pkg name in version file";
+        return false;
+    }
+    out.version = lines[0];
+    out.pkgName = lines[1];
+    out.sha256 = sha;
+    out.url = std::string(kUpdateBaseUrl) + out.pkgName;
+    out.ok = true;
+    return true;
+}
+
+namespace {
+int ParseVersionPart(const std::string& s) {
+    int n = 0;
+    bool any = false;
+    for (char ch : s) {
+        if (ch >= '0' && ch <= '9') {
+            n = n * 10 + (ch - '0');
+            any = true;
+        } else if (any) {
+            break;
+        }
+    }
+    return n;
+}
+
+int VersionNumber(const std::string& v) {
+    const size_t dot = v.find('.');
+    const int major = ParseVersionPart(dot == std::string::npos ? v : v.substr(0, dot));
+    const int minor = dot == std::string::npos ? 0 : ParseVersionPart(v.substr(dot + 1));
+    return major * 10000 + minor;
+}
+} // namespace
+
+bool IsNewerVersion(const std::string& remote, const std::string& current) {
+    return VersionNumber(remote) > VersionNumber(current);
 }
 
 } // namespace smkd::ml
