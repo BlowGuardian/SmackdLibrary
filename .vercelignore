@@ -3,6 +3,7 @@ __pycache__/
 assets/
 docs/
 launcher/
+modloader/
 pkgs/
 sce_module/
 sce_sys/

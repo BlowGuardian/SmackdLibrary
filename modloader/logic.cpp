@@ -1,0 +1,572 @@
+// modloader/logic.cpp
+// C++17 / Mod loader core: installed game scan, mod scan, GoldHEN plugins.ini + file install / PS4 + Host
+#include "logic.hpp"
+#include "system.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <dirent.h>
+#include <set>
+#include <sys/stat.h>
+#include <utility>
+
+namespace smkd::ml {
+namespace {
+
+struct IniBlock {
+    std::string name; // empty = lines before the first [section]
+    std::vector<std::string> lines;
+};
+
+std::string ToLowerCopy(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+bool EndsWithCI(const std::string& s, const char* suffix) {
+    const size_t n = std::strlen(suffix);
+    if (s.size() < n) return false;
+    return ToLowerCopy(s.substr(s.size() - n)) == ToLowerCopy(suffix);
+}
+
+std::string StemOf(const std::string& fileName) {
+    const size_t dot = fileName.rfind('.');
+    return (dot == std::string::npos) ? fileName : fileName.substr(0, dot);
+}
+
+bool StartsWith(const std::string& s, const char* prefix) {
+    return s.rfind(prefix, 0) == 0;
+}
+
+uint16_t ReadU16LE(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
+}
+
+uint32_t ReadU32LE(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+// Finds "key": "value" in a JSON text, key case-insensitive. Good enough for param.json.
+std::string JsonStringField(const std::string& json, const std::string& key) {
+    const std::string lower = ToLowerCopy(json);
+    const std::string needle = "\"" + ToLowerCopy(key) + "\"";
+    size_t pos = 0;
+    while ((pos = lower.find(needle, pos)) != std::string::npos) {
+        size_t i = pos + needle.size();
+        while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
+        if (i < json.size() && json[i] == ':') {
+            ++i;
+            while (i < json.size() && std::isspace(static_cast<unsigned char>(json[i]))) ++i;
+            if (i < json.size() && json[i] == '"') {
+                ++i;
+                std::string out;
+                while (i < json.size() && json[i] != '"') {
+                    if (json[i] == '\\' && i + 1 < json.size()) ++i;
+                    out.push_back(json[i]);
+                    ++i;
+                }
+                if (!out.empty()) return out;
+            }
+        }
+        pos += needle.size();
+    }
+    return {};
+}
+
+std::string ReadJsonGameTitle(const std::string& jsonPath) {
+    std::string raw;
+    if (!ReadWholeFile(jsonPath, raw)) return {};
+    for (const char* key : {"title", "titleName", "name"}) {
+        std::string v = JsonStringField(raw, key);
+        if (!v.empty()) return v;
+    }
+    return {};
+}
+
+std::string ReadJsonGameVersion(const std::string& jsonPath) {
+    std::string raw;
+    if (!ReadWholeFile(jsonPath, raw)) return {};
+    for (const char* key : {"appVersion", "appVer", "APP_VER", "version", "contentVersion"}) {
+        std::string v = JsonStringField(raw, key);
+        if (!v.empty()) return v;
+    }
+    return {};
+}
+
+std::string ReadSfoGameTitle(const std::string& sfoPath) {
+    std::string raw, title, ver, cat;
+    if (ReadWholeFile(sfoPath, raw) && ParseSfoFields(raw, &title, &ver, &cat)) return title;
+    return {};
+}
+
+std::string ReadSfoGameVersion(const std::string& sfoPath) {
+    std::string raw, title, ver, cat;
+    if (ReadWholeFile(sfoPath, raw) && ParseSfoFields(raw, &title, &ver, &cat)) return ver;
+    return {};
+}
+
+std::vector<IniBlock> ParseIniBlocks(const std::string& text) {
+    std::vector<IniBlock> blocks(1); // blocks[0] = preamble (may stay empty)
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? text.size() : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+
+        const std::string t = Trim(line);
+        if (t.size() >= 2 && t.front() == '[' && t.back() == ']') {
+            IniBlock b;
+            b.name = Trim(t.substr(1, t.size() - 2));
+            blocks.push_back(std::move(b));
+        } else {
+            blocks.back().lines.push_back(line);
+        }
+    }
+    return blocks;
+}
+
+// Parses one plugin line: "/path/plugin.prx", optional "=true"/"=false".
+bool ParsePluginEntry(const std::string& line, std::string& outKey, bool& outEnabled) {
+    const std::string t = Trim(line);
+    outKey.clear();
+    outEnabled = true;
+    if (t.empty() || t[0] == ';' || t[0] == '#' || t[0] == '[') return false;
+
+    const size_t eq = t.find('=');
+    const std::string key = Trim(eq == std::string::npos ? t : t.substr(0, eq));
+    const std::string val = Trim(eq == std::string::npos ? std::string() : t.substr(eq + 1));
+    if (key.empty()) return false;
+
+    outKey = key;
+    if (!val.empty()) {
+        const std::string v = ToLowerCopy(val);
+        outEnabled = !(v == "false" || v == "0" || v == "off" || v == "no");
+    }
+    return true;
+}
+
+std::set<std::string> ReadEnabledPluginPaths(const Paths& paths, const std::string& titleId) {
+    std::set<std::string> out;
+    std::string ini;
+    if (!ReadWholeFile(paths.pluginsIni(), ini)) return out;
+    const auto blocks = ParseIniBlocks(ini);
+    for (const auto& b : blocks) {
+        if (b.name != titleId) continue;
+        for (const auto& line : b.lines) {
+            std::string key;
+            bool enabled = false;
+            if (ParsePluginEntry(line, key, enabled) && enabled) out.insert(key);
+        }
+    }
+    return out;
+}
+
+bool CopyFileContents(const std::string& src, const std::string& dst) {
+    FILE* in = std::fopen(src.c_str(), "rb");
+    if (!in) return false;
+    FILE* out = std::fopen(dst.c_str(), "wb");
+    if (!out) {
+        std::fclose(in);
+        return false;
+    }
+    char buf[65536];
+    bool ok = true;
+    for (;;) {
+        const size_t n = std::fread(buf, 1, sizeof(buf), in);
+        if (n > 0 && std::fwrite(buf, 1, n, out) != n) {
+            ok = false;
+            break;
+        }
+        if (n < sizeof(buf)) {
+            if (std::ferror(in)) ok = false;
+            break;
+        }
+    }
+    if (std::fclose(out) != 0) ok = false;
+    std::fclose(in);
+    if (!ok) std::remove(dst.c_str());
+    return ok;
+}
+
+bool CopyDirMerge(const std::string& src, const std::string& dst) {
+    if (!EnsureDirectoryTree(dst)) return false;
+    DIR* d = opendir(src.c_str());
+    if (!d) return false;
+    bool ok = true;
+    while (struct dirent* ent = readdir(d)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+        const std::string s = src + "/" + ent->d_name;
+        const std::string t = dst + "/" + ent->d_name;
+        struct stat st {};
+        if (lstat(s.c_str(), &st) != 0) {
+            ok = false;
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (!CopyDirMerge(s, t)) ok = false;
+        } else if (S_ISREG(st.st_mode)) {
+            if (!CopyFileContents(s, t)) ok = false;
+        }
+        // Symlinks are skipped on purpose.
+    }
+    closedir(d);
+    return ok;
+}
+
+bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
+                       const std::set<std::string>& managedPaths,
+                       const std::set<std::string>& enabledPaths,
+                       std::string& outErr) {
+    std::string existing;
+    const bool hadExisting = ReadWholeFile(paths.pluginsIni(), existing);
+    if (hadExisting && !existing.empty() && !FileExists(paths.pluginsIni() + ".bak")) {
+        WriteWholeFile(paths.pluginsIni() + ".bak", existing);
+    }
+
+    const auto blocks = ParseIniBlocks(existing);
+    std::vector<IniBlock> out;
+    bool foundSection = false;
+
+    for (const auto& b : blocks) {
+        if (b.name.empty()) {
+            out.push_back(b);
+            continue;
+        }
+        if (b.name != titleId) {
+            out.push_back(b);
+            continue;
+        }
+
+        IniBlock nb;
+        nb.name = b.name;
+        for (const auto& line : b.lines) {
+            std::string key;
+            bool enabled = false;
+            if (ParsePluginEntry(line, key, enabled) && managedPaths.count(key) != 0) {
+                continue; // line is owned by this app; it gets rebuilt below
+            }
+            nb.lines.push_back(line);
+        }
+        while (!nb.lines.empty() && Trim(nb.lines.back()).empty()) nb.lines.pop_back();
+
+        if (!foundSection) {
+            for (const auto& p : enabledPaths) nb.lines.push_back(p);
+            foundSection = true;
+        }
+
+        bool hasContent = false;
+        for (const auto& line : nb.lines) {
+            if (!Trim(line).empty()) {
+                hasContent = true;
+                break;
+            }
+        }
+        if (hasContent) out.push_back(std::move(nb));
+    }
+
+    if (!foundSection && !enabledPaths.empty()) {
+        IniBlock nb;
+        nb.name = titleId;
+        for (const auto& p : enabledPaths) nb.lines.push_back(p);
+        out.push_back(std::move(nb));
+    }
+
+    std::string result;
+    for (const auto& b : out) {
+        if (b.name.empty()) {
+            for (const auto& line : b.lines) {
+                result += line;
+                result += '\n';
+            }
+            continue;
+        }
+        // One blank line between blocks for readability.
+        if (!result.empty() && result.back() == '\n' &&
+            (result.size() < 2 || result[result.size() - 2] != '\n')) {
+            result += '\n';
+        }
+        result += "[" + b.name + "]\n";
+        for (const auto& line : b.lines) {
+            result += line;
+            result += '\n';
+        }
+    }
+
+    const std::string tmpPath = paths.pluginsIni() + ".tmp";
+    if (!EnsureDirectoryTree(paths.goldhenDir) || !WriteWholeFile(tmpPath, result)) {
+        outErr = "Cannot write " + paths.pluginsIni();
+        return false;
+    }
+    if (std::rename(tmpPath.c_str(), paths.pluginsIni().c_str()) != 0) {
+        std::remove(tmpPath.c_str());
+        outErr = "Cannot replace plugins.ini";
+        return false;
+    }
+    return true;
+}
+
+void ScanOneGameRoot(const Paths& paths, const std::string& root,
+                     std::set<std::string>& seen, std::vector<GameEntry>& out) {
+    DIR* d = opendir(root.c_str());
+    if (!d) return;
+    while (struct dirent* ent = readdir(d)) {
+        if (ent->d_name[0] == '.') continue;
+        const std::string tid(ent->d_name);
+        if (!IsGameTitleId(tid)) continue;
+        if (!seen.insert(tid).second) continue;
+
+        GameEntry g;
+        g.titleId = tid;
+        const std::string base = root + "/" + tid;
+        struct stat st {};
+        if (stat(base.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+
+        const std::string userBase = paths.userAppmeta + "/" + tid;
+        const std::string privBase = paths.privAppmeta + "/" + tid;
+
+        g.name = ReadJsonGameTitle(userBase + "/param.json");
+        if (g.name.empty()) g.name = ReadSfoGameTitle(userBase + "/param.sfo");
+        if (g.name.empty()) g.name = ReadSfoGameTitle(privBase + "/param.sfo");
+        if (g.name.empty()) g.name = tid;
+
+        g.version = ReadJsonGameVersion(userBase + "/param.json");
+        if (g.version.empty()) g.version = ReadSfoGameVersion(privBase + "/param.sfo");
+        if (g.version.empty()) g.version = ReadSfoGameVersion(userBase + "/param.sfo");
+
+        const auto mods = ScanMods(paths, tid);
+        g.modCount = static_cast<int>(mods.size());
+        for (const auto& m : mods) {
+            if (m.enabled) ++g.enabledCount;
+        }
+        out.push_back(std::move(g));
+    }
+    closedir(d);
+}
+
+} // namespace
+
+std::string Trim(const std::string& s) {
+    size_t b = 0;
+    size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+
+bool IsValidTitleId(const std::string& s) {
+    if (s.size() != 9) return false;
+    for (size_t i = 0; i < 4; ++i) {
+        if (s[i] < 'A' || s[i] > 'Z') return false;
+    }
+    for (size_t i = 4; i < 9; ++i) {
+        if (s[i] < '0' || s[i] > '9') return false;
+    }
+    return true;
+}
+
+bool IsGameTitleId(const std::string& s) {
+    if (!IsValidTitleId(s)) return false;
+    // PS4 retail/disc/hombrew game IDs: CUSA (US/EU), PCxx (Asia/Japan).
+    return StartsWith(s, "CUSA") || StartsWith(s, "PC");
+}
+
+bool IsPluginFileName(const std::string& s) {
+    return EndsWithCI(s, ".sprx") || EndsWithCI(s, ".prx");
+}
+
+bool ParseSfoFields(const std::string& bytes, std::string* outTitle, std::string* outAppVer, std::string* outCategory) {
+    if (outTitle) outTitle->clear();
+    if (outAppVer) outAppVer->clear();
+    if (outCategory) outCategory->clear();
+    if (bytes.size() < 20) return false;
+    const auto* b = reinterpret_cast<const uint8_t*>(bytes.data());
+    if (b[0] != 0x00 || b[1] != 'P' || b[2] != 'S' || b[3] != 'F') return false;
+
+    const uint32_t keyOff = ReadU32LE(b + 8);
+    const uint32_t dataOff = ReadU32LE(b + 12);
+    const uint32_t count = ReadU32LE(b + 16);
+    if (count > 512) return false;
+    if (20ull + static_cast<size_t>(count) * 16ull > bytes.size()) return false;
+
+    bool any = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint8_t* ent = b + 20 + static_cast<size_t>(i) * 16;
+        const uint16_t kRel = ReadU16LE(ent);
+        const uint16_t fmt = ReadU16LE(ent + 2);
+        const uint32_t len = ReadU32LE(ent + 4);
+        const uint32_t vRel = ReadU32LE(ent + 12);
+        if (fmt != 0x0204 && fmt != 0x0004) continue; // UTF-8 string types
+
+        const size_t kAbs = static_cast<size_t>(keyOff) + kRel;
+        const size_t vAbs = static_cast<size_t>(dataOff) + vRel;
+        if (kAbs >= bytes.size() || vAbs > bytes.size() || len > bytes.size() - vAbs) continue;
+
+        const size_t maxKey = bytes.size() - kAbs;
+        const size_t keyLen = strnlen(reinterpret_cast<const char*>(b + kAbs), maxKey);
+        if (keyLen == 0 || keyLen >= maxKey) continue;
+        const std::string key(reinterpret_cast<const char*>(b + kAbs), keyLen);
+
+        std::string val(reinterpret_cast<const char*>(b + vAbs), len);
+        while (!val.empty() && val.back() == '\0') val.pop_back();
+
+        if (key == "TITLE") {
+            if (outTitle) *outTitle = val;
+            any = true;
+        } else if (key == "APP_VER") {
+            if (outAppVer) *outAppVer = val;
+            any = true;
+        } else if (key == "VERSION") {
+            if (outAppVer && outAppVer->empty()) *outAppVer = val;
+        } else if (key == "CATEGORY") {
+            if (outCategory) *outCategory = val;
+        }
+    }
+    return any;
+}
+
+std::vector<GameEntry> ScanGames(const Paths& paths) {
+    std::vector<GameEntry> out;
+    std::set<std::string> seen;
+    ScanOneGameRoot(paths, paths.userAppmeta, seen, out);
+    ScanOneGameRoot(paths, paths.userAppmeta + "/external", seen, out);
+    ScanOneGameRoot(paths, paths.privAppmeta, seen, out);
+    std::sort(out.begin(), out.end(), [](const GameEntry& a, const GameEntry& b) {
+        const std::string la = ToLowerCopy(a.name);
+        const std::string lb = ToLowerCopy(b.name);
+        if (la != lb) return la < lb;
+        return a.titleId < b.titleId;
+    });
+    return out;
+}
+
+std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
+    std::vector<ModEntry> out;
+    if (!IsValidTitleId(titleId)) return out;
+
+    const std::string dir = paths.modsDir + "/" + titleId;
+    DIR* d = opendir(dir.c_str());
+    if (!d) return out;
+
+    const std::set<std::string> enabledPaths = ReadEnabledPluginPaths(paths, titleId);
+
+    while (struct dirent* ent = readdir(d)) {
+        if (ent->d_name[0] == '.') continue;
+        const std::string id(ent->d_name);
+        const std::string full = dir + "/" + id;
+        struct stat st {};
+        if (stat(full.c_str(), &st) != 0) continue;
+
+        ModEntry m;
+        if (S_ISREG(st.st_mode)) {
+            if (!IsPluginFileName(id)) continue;
+            m.id = id;
+            m.name = StemOf(id);
+            m.pluginSrc = full;
+            m.pluginName = id;
+        } else if (S_ISDIR(st.st_mode)) {
+            std::string sprx;
+            std::string prx;
+            DIR* md = opendir(full.c_str());
+            if (!md) continue;
+            while (struct dirent* me = readdir(md)) {
+                if (me->d_name[0] == '.') continue;
+                const std::string fn(me->d_name);
+                if (!IsPluginFileName(fn)) continue;
+                struct stat fst {};
+                if (stat((full + "/" + fn).c_str(), &fst) != 0 || !S_ISREG(fst.st_mode)) continue;
+                if (EndsWithCI(fn, ".sprx")) {
+                    if (sprx.empty() || fn < sprx) sprx = fn;
+                } else {
+                    if (prx.empty() || fn < prx) prx = fn;
+                }
+            }
+            closedir(md);
+            const std::string chosen = !sprx.empty() ? sprx : prx;
+            if (chosen.empty()) continue;
+
+            m.id = id;
+            m.name = id;
+            m.pluginSrc = full + "/" + chosen;
+            m.pluginName = chosen;
+
+            const std::string dataDir = full + "/data";
+            struct stat dst {};
+            if (stat(dataDir.c_str(), &dst) == 0 && S_ISDIR(dst.st_mode)) {
+                m.hasData = true;
+                m.dataSrc = dataDir;
+            }
+
+            std::string vraw;
+            if (ReadWholeFile(full + "/version.txt", vraw)) {
+                const size_t nl = vraw.find('\n');
+                m.version = Trim(nl == std::string::npos ? vraw : vraw.substr(0, nl));
+            }
+        } else {
+            continue;
+        }
+
+        m.enabled = enabledPaths.count(paths.pluginsDir() + "/" + m.pluginName) != 0;
+        out.push_back(std::move(m));
+    }
+    closedir(d);
+
+    std::sort(out.begin(), out.end(), [](const ModEntry& a, const ModEntry& b) {
+        const std::string la = ToLowerCopy(a.name);
+        const std::string lb = ToLowerCopy(b.name);
+        if (la != lb) return la < lb;
+        return a.id < b.id;
+    });
+    return out;
+}
+
+bool SetModEnabled(const Paths& paths, const std::string& titleId,
+                   const std::vector<ModEntry>& mods, const std::string& modId,
+                   bool enable, std::string& outErr) {
+    outErr.clear();
+    const ModEntry* target = nullptr;
+    for (const auto& m : mods) {
+        if (m.id == modId) {
+            target = &m;
+            break;
+        }
+    }
+    if (!target) {
+        outErr = "Mod not found";
+        return false;
+    }
+
+    if (enable) {
+        if (!EnsureDirectoryTree(paths.pluginsDir())) {
+            outErr = "Cannot create " + paths.pluginsDir();
+            return false;
+        }
+        if (!CopyFileContents(target->pluginSrc, paths.pluginsDir() + "/" + target->pluginName)) {
+            outErr = "Cannot copy plugin to " + paths.pluginsDir();
+            return false;
+        }
+        if (target->hasData) {
+            if (!CopyDirMerge(target->dataSrc, paths.dataRoot)) {
+                outErr = "Cannot copy data folder to " + paths.dataRoot;
+                return false;
+            }
+        }
+    }
+
+    std::set<std::string> managed;
+    std::set<std::string> enabled;
+    for (const auto& m : mods) {
+        const std::string dst = paths.pluginsDir() + "/" + m.pluginName;
+        managed.insert(dst);
+        const bool on = (m.id == modId) ? enable : m.enabled;
+        if (on) enabled.insert(dst);
+    }
+    return RewritePluginsIni(paths, titleId, managed, enabled, outErr);
+}
+
+} // namespace smkd::ml

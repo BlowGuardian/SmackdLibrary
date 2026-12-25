@@ -1,0 +1,307 @@
+// tests/modloader_test.cpp
+// Host test / Mod loader scan + plugins.ini rewriting / Linux CI
+#include "logic.hpp"
+#include "system.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+using namespace smkd;
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+            ++g_failures;                                                        \
+        }                                                                        \
+    } while (0)
+
+void Write(const std::string& path, const std::string& data) {
+    CHECK(WriteWholeFile(path, data));
+}
+
+void PutU16(std::string& s, uint16_t v) {
+    s.push_back(static_cast<char>(v & 0xFF));
+    s.push_back(static_cast<char>((v >> 8) & 0xFF));
+}
+void PutU32(std::string& s, uint32_t v) {
+    s.push_back(static_cast<char>(v & 0xFF));
+    s.push_back(static_cast<char>((v >> 8) & 0xFF));
+    s.push_back(static_cast<char>((v >> 16) & 0xFF));
+    s.push_back(static_cast<char>((v >> 24) & 0xFF));
+}
+
+// Minimal Sony PSF builder for tests.
+std::string BuildSfo(const std::vector<std::pair<std::string, std::string>>& fields) {
+    const uint32_t count = static_cast<uint32_t>(fields.size());
+    std::string keys;
+    std::string data;
+    struct Entry {
+        uint16_t kRel;
+        uint32_t len;
+        uint32_t vRel;
+    };
+    std::vector<Entry> entries;
+    for (const auto& f : fields) {
+        Entry e{};
+        e.kRel = static_cast<uint16_t>(keys.size());
+        keys += f.first;
+        keys.push_back('\0');
+        while (keys.size() % 4 != 0) keys.push_back('\0');
+        e.vRel = static_cast<uint32_t>(data.size());
+        e.len = static_cast<uint32_t>(f.second.size() + 1);
+        data += f.second;
+        data.push_back('\0');
+        while (data.size() % 4 != 0) data.push_back('\0');
+        entries.push_back(e);
+    }
+    const uint32_t keyOff = 20 + count * 16;
+    const uint32_t dataOff = keyOff + static_cast<uint32_t>(keys.size());
+    std::string out;
+    out += std::string("\0PSF", 4);
+    PutU32(out, 0x00000101u);
+    PutU32(out, keyOff);
+    PutU32(out, dataOff);
+    PutU32(out, count);
+    for (const auto& e : entries) {
+        PutU16(out, e.kRel);
+        PutU16(out, 0x0204);
+        PutU32(out, e.len);
+        PutU32(out, e.len);
+        PutU32(out, e.vRel);
+    }
+    out += keys;
+    out += data;
+    return out;
+}
+
+} // namespace
+
+int main() {
+    char tmpl[] = "/tmp/smkd_modloader_XXXXXX";
+    char* tmp = mkdtemp(tmpl);
+    if (!tmp) {
+        std::fprintf(stderr, "mkdtemp failed\n");
+        return 1;
+    }
+    const std::string base(tmp);
+    std::string cleanup = "rm -rf '" + base + "'";
+
+    // ---- SFO parser ----
+    {
+        const std::string sfo = BuildSfo({{"TITLE", "Grand Theft Auto V"},
+                                          {"APP_VER", "01.57"},
+                                          {"CATEGORY", "gd"}});
+        std::string title, ver, cat;
+        CHECK(ParseSfoFields(sfo, &title, &ver, &cat));
+        CHECK(title == "Grand Theft Auto V");
+        CHECK(ver == "01.57");
+        CHECK(cat == "gd");
+        CHECK(!ParseSfoFields("junk", &title, &ver, &cat));
+    }
+
+    // ---- Title IDs ----
+    CHECK(ml::IsGameTitleId("CUSA00419"));
+    CHECK(ml::IsGameTitleId("PCAS00001"));
+    CHECK(!ml::IsGameTitleId("NPXS12345"));
+    CHECK(!ml::IsGameTitleId("CUSA0041"));
+    CHECK(!ml::IsValidTitleId("cusa00419"));
+
+    // ---- Paths ----
+    ml::Paths P;
+    P.dataRoot = base + "/data";
+    P.homeDir = base + "/data/SmackdModLoader";
+    P.modsDir = base + "/data/SmackdModLoader/mods";
+    P.goldhenDir = base + "/data/GoldHEN";
+    P.userAppmeta = base + "/user/appmeta";
+    P.privAppmeta = base + "/system_data/priv/appmeta";
+
+    // Installed games: US GTA, JP game, system app (must be filtered), plus a stale dir entry.
+    const std::string usDir = P.userAppmeta + "/CUSA00419";
+    const std::string jpDir = P.privAppmeta + "/PCAS00001";
+    const std::string sysDir = P.userAppmeta + "/NPXS12345";
+    CHECK(EnsureDirectoryTree(usDir));
+    CHECK(EnsureDirectoryTree(jpDir));
+    CHECK(EnsureDirectoryTree(sysDir));
+    Write(usDir + "/param.sfo", BuildSfo({{"TITLE", "Grand Theft Auto V"}, {"APP_VER", "01.00"}, {"CATEGORY", "gd"}}));
+    Write(usDir + "/param.json", "{\"titleName\":\"Grand Theft Auto V\",\"appVersion\":\"01.57\"}");
+    Write(jpDir + "/param.sfo", BuildSfo({{"TITLE", "Nihon Game"}, {"APP_VER", "01.03"}, {"CATEGORY", "gd"}}));
+    Write(sysDir + "/param.sfo", BuildSfo({{"TITLE", "System App"}, {"APP_VER", "01.00"}}));
+
+    // Mods for the US game:
+    //  Crystalis/ (folder) with Crystalis.sprx + data/Crystalis/... + version.txt
+    //  Loose/ -> a single Velora.sprx file
+    const std::string usMods = P.modsDir + "/CUSA00419";
+    const std::string crys = usMods + "/Crystalis";
+    CHECK(EnsureDirectoryTree(crys + "/data/Crystalis/imgs"));
+    Write(crys + "/Crystalis.sprx", "SPRX-CRYSTALIS");
+    Write(crys + "/data/Crystalis/imgs/icon.png", "PNG-ICON");
+    Write(crys + "/version.txt", "1.57\n");
+    Write(usMods + "/Velora.sprx", "SPRX-VELORA");
+    Write(usMods + "/readme.txt", "ignored");
+
+    // Existing user plugins.ini: settings + manual plugin + managed Crystalis line + other title.
+    const std::string crPath = P.pluginsDir() + "/Crystalis.sprx";
+    const std::string velPath = P.pluginsDir() + "/Velora.sprx";
+    const std::string manualPath = P.pluginsDir() + "/LSOPlugin.prx";
+    std::string ini;
+    ini += "; my plugins\n";
+    ini += "[settings]\n";
+    ini += "show_load_notification=true\n\n";
+    ini += "[CUSA00419]\n";
+    ini += manualPath + "\n";
+    ini += crPath + "\n\n";
+    ini += "[CUSA00411]\n";
+    ini += "/data/GoldHEN/plugins/EUOnly.prx\n";
+    Write(P.pluginsIni(), ini);
+
+    // ---- Scan ----
+    const auto mods = ml::ScanMods(P, "CUSA00419");
+    CHECK(mods.size() == 2);
+    if (mods.size() == 2) {
+        CHECK(mods[0].id == "Crystalis");
+        CHECK(mods[0].enabled);
+        CHECK(mods[0].hasData);
+        CHECK(mods[0].version == "1.57");
+        CHECK(mods[0].pluginName == "Crystalis.sprx");
+        CHECK(mods[1].id == "Velora.sprx");
+        CHECK(!mods[1].enabled);
+        CHECK(mods[1].name == "Velora");
+        CHECK(!mods[1].hasData);
+    }
+    // Missing mods dir must not crash.
+    CHECK(ml::ScanMods(P, "CUSA00411").empty());
+
+    auto games = ml::ScanGames(P);
+    CHECK(games.size() == 2);
+    if (games.size() == 2) {
+        CHECK(games[0].titleId == "CUSA00419");
+        CHECK(games[0].name == "Grand Theft Auto V");
+        CHECK(games[0].version == "01.57");
+        CHECK(games[0].modCount == 2);
+        CHECK(games[0].enabledCount == 1);
+        CHECK(games[1].titleId == "PCAS00001");
+        CHECK(games[1].name == "Nihon Game");
+        CHECK(games[1].version == "01.03");
+        CHECK(games[1].modCount == 0);
+    }
+
+    // ---- Toggle 1: disable Crystalis (already enabled) ----
+    std::string err;
+    CHECK(ml::SetModEnabled(P, "CUSA00419", mods, "Crystalis", false, err));
+    std::string after;
+    CHECK(ReadWholeFile(P.pluginsIni(), after));
+    CHECK(after.find("[settings]") != std::string::npos);
+    CHECK(after.find("show_load_notification=true") != std::string::npos);
+    CHECK(after.find("; my plugins") != std::string::npos);
+    CHECK(after.find(manualPath) != std::string::npos);
+    CHECK(after.find("Crystalis.sprx") == std::string::npos);
+    CHECK(after.find("[CUSA00411]") != std::string::npos);
+    CHECK(after.find("/data/GoldHEN/plugins/EUOnly.prx") != std::string::npos);
+    CHECK(FileExists(P.pluginsIni() + ".bak"));
+    // Section header must remain because the manual plugin line is still there.
+    const size_t t = after.find("[CUSA00419]");
+    CHECK(t != std::string::npos);
+    if (t != std::string::npos) {
+        const size_t next = after.find("[CUSA00411]", t);
+        const std::string block = after.substr(t, next == std::string::npos ? std::string::npos : next - t);
+        CHECK(block.find("[/data") == std::string::npos);
+    }
+
+    auto mods2 = ml::ScanMods(P, "CUSA00419");
+    CHECK(mods2.size() == 2);
+    if (mods2.size() == 2) {
+        CHECK(!mods2[0].enabled);
+        CHECK(!mods2[1].enabled);
+    }
+
+    // ---- Toggle 2: enable Velora (loose file) ----
+    CHECK(ml::SetModEnabled(P, "CUSA00419", mods2, "Velora.sprx", true, err));
+    CHECK(FileExists(velPath));
+    std::string velCopy;
+    CHECK(ReadWholeFile(velPath, velCopy));
+    CHECK(velCopy == "SPRX-VELORA");
+    CHECK(ReadWholeFile(P.pluginsIni(), after));
+    CHECK(after.find(velPath) != std::string::npos);
+    CHECK(after.find(crPath) == std::string::npos);
+    CHECK(after.find(manualPath) != std::string::npos);
+
+    // ---- Toggle 3: enable Crystalis again (copies sprx + data folder) ----
+    auto mods3 = ml::ScanMods(P, "CUSA00419");
+    CHECK(mods3.size() == 2);
+    if (mods3.size() == 2) {
+        CHECK(!mods3[0].enabled);
+        CHECK(mods3[1].enabled);
+        CHECK(ml::SetModEnabled(P, "CUSA00419", mods3, "Crystalis", true, err));
+    }
+    CHECK(FileExists(crPath));
+    std::string copied;
+    CHECK(ReadWholeFile(crPath, copied));
+    CHECK(copied == "SPRX-CRYSTALIS");
+    CHECK(FileExists(P.dataRoot + "/Crystalis/imgs/icon.png"));
+    CHECK(ReadWholeFile(P.dataRoot + "/Crystalis/imgs/icon.png", copied));
+    CHECK(copied == "PNG-ICON");
+    CHECK(ReadWholeFile(P.pluginsIni(), after));
+    CHECK(after.find(crPath) != std::string::npos);
+    CHECK(after.find(velPath) != std::string::npos);
+
+    auto mods4 = ml::ScanMods(P, "CUSA00419");
+    CHECK(mods4.size() == 2);
+    if (mods4.size() == 2) {
+        CHECK(mods4[0].enabled);
+        CHECK(mods4[1].enabled);
+    }
+
+    // ---- Brand-new plugins.ini + new title section ----
+    std::remove(P.pluginsIni().c_str());
+    ml::Paths fresh = P;
+    fresh.goldhenDir = base + "/fresh/GoldHEN";
+    CHECK(ml::SetModEnabled(fresh, "CUSA00419", mods4, "Crystalis", true, err));
+    std::string freshIni;
+    CHECK(ReadWholeFile(fresh.pluginsIni(), freshIni));
+    CHECK(freshIni.find("[CUSA00419]\n" + fresh.pluginsDir() + "/Crystalis.sprx\n") != std::string::npos);
+    CHECK(FileExists(fresh.pluginsDir() + "/Crystalis.sprx"));
+
+    // Disabling everything on a fresh title must remove its section.
+    auto freshMods = ml::ScanMods(fresh, "CUSA00419");
+    CHECK(freshMods.size() == 2);
+    if (freshMods.size() == 2) {
+        CHECK(ml::SetModEnabled(fresh, "CUSA00419", freshMods, "Crystalis", false, err));
+        std::string midIni;
+        CHECK(ReadWholeFile(fresh.pluginsIni(), midIni));
+        CHECK(midIni.find("[CUSA00419]") != std::string::npos);
+        CHECK(midIni.find("Crystalis.sprx") == std::string::npos);
+        CHECK(midIni.find("Velora.sprx") != std::string::npos);
+
+        auto freshMods2 = ml::ScanMods(fresh, "CUSA00419");
+        CHECK(freshMods2.size() == 2);
+        if (freshMods2.size() == 2) {
+            CHECK(ml::SetModEnabled(fresh, "CUSA00419", freshMods2, "Velora.sprx", false, err));
+        }
+    }
+    std::string freshIni2;
+    CHECK(ReadWholeFile(fresh.pluginsIni(), freshIni2));
+    CHECK(freshIni2.find("[CUSA00419]") == std::string::npos);
+
+    // Unknown mod id must fail with a message.
+    CHECK(!ml::SetModEnabled(P, "CUSA00419", mods4, "does-not-exist", true, err));
+    CHECK(!err.empty());
+
+    std::system(cleanup.c_str());
+
+    if (g_failures == 0) {
+        std::printf("modloader_test: all checks passed\n");
+        return 0;
+    }
+    std::printf("modloader_test: %d check(s) failed\n", g_failures);
+    return 1;
+}

@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# modloader/build.sh
+# Build the Smackd Mod Loader PKG. It lists installed games and local mods, then writes GoldHEN plugins.ini.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+: "${OO_PS4_TOOLCHAIN:?Set OO_PS4_TOOLCHAIN to your OpenOrbis PS4 toolchain root}"
+TC="$OO_PS4_TOOLCHAIN"
+PKGTOOL="$TC/bin/linux/PkgTool.Core"
+
+VERSION="01.00"
+TITLE="Smackd Mod Loader"
+TITLE_ID="SMKD00003"
+CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER"
+PKG_OUT="SmackdModLoader_v${VERSION}.pkg"
+BUILD_DIR="build/modloader"
+OBJ="$BUILD_DIR/obj"
+STAGE="$BUILD_DIR/pkg"
+
+rm -rf "$BUILD_DIR"
+mkdir -p "$OBJ" "$STAGE/sce_sys/about" "$STAGE/sce_module" "$STAGE/assets/fonts"
+
+echo "== 1/4 Compile mod loader objects =="
+CXXFLAGS=(
+    --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra
+    -D__ORBIS__ -D__PS4__ -D_POSIX_C_SOURCE=200809L
+    -isysroot "$TC" -isystem "$TC/include" -isystem "$TC/include/c++/v1"
+    -std=c++17 -Isrc -Imodloader -Ithird_party/stb
+)
+
+compile_one() {
+    local src="$1"
+    local out="$2"
+    clang++ "${CXXFLAGS[@]}" -c "$src" -o "$OBJ/$out"
+}
+
+compile_one modloader/main.cpp main.o
+compile_one modloader/logic.cpp logic.o
+compile_one src/canvas.cpp canvas.o
+compile_one src/system.cpp system.o
+compile_one src/log.cpp log.o
+compile_one src/platform_ps4.cpp platform_ps4.o
+compile_one src/libc_locks.cpp libc_locks.o
+
+echo "== 2/4 Link eboot =="
+ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/canvas.o" "$OBJ/system.o" "$OBJ/log.o" \
+    "$OBJ/platform_ps4.o" "$OBJ/libc_locks.o" \
+    -o "$BUILD_DIR/modloader.elf" \
+    --wrap=malloc --wrap=free --wrap=calloc --wrap=realloc --wrap=posix_memalign --wrap=memalign \
+    --wrap=fopen --wrap=fdopen --wrap=fclose --wrap=fflush --wrap=__cxa_atexit \
+    -m elf_x86_64 -pie --script "$TC/link.x" --eh-frame-hdr \
+    -L"$TC/lib" \
+    -ljbc -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceSystemService \
+    -lc -lkernel -lc++ -lSceLibcInternal \
+    "$TC/lib/crt1.o"
+
+"$TC/bin/linux/create-fself" -in="$BUILD_DIR/modloader.elf" -out="$BUILD_DIR/modloader.oelf" \
+    --eboot "$STAGE/eboot.bin" --paid 0x3800000000000011
+
+echo "== Undefined imports in modloader.elf =="
+if command -v llvm-nm-18 >/dev/null 2>&1; then NM="llvm-nm-18"; else NM="llvm-nm"; fi
+"$NM" -u "$BUILD_DIR/modloader.elf" | tee "$BUILD_DIR/undef.txt"
+
+echo "== 3/4 Stage pkg files =="
+cp sce_sys/icon0.png "$STAGE/sce_sys/icon0.png"
+cp launcher/pic1.png "$STAGE/sce_sys/pic1.png"
+cp assets/fonts/NotoSans-Regular.ttf "$STAGE/assets/fonts/NotoSans-Regular.ttf"
+
+RIGHT_PATH="$(find "$TC" -name right.sprx 2>/dev/null | head -n1 || true)"
+if [ -z "$RIGHT_PATH" ]; then
+    echo "right.sprx not found in toolchain" >&2
+    exit 1
+fi
+cp "$RIGHT_PATH" "$STAGE/sce_sys/about/right.sprx"
+
+LIBC_PRX="$(find "$TC" -name libc.prx 2>/dev/null | head -n1 || true)"
+FIOS_PRX="$(find "$TC" -name libSceFios2.prx 2>/dev/null | head -n1 || true)"
+if [ -z "$LIBC_PRX" ] || [ -z "$FIOS_PRX" ]; then
+    echo "libc.prx or libSceFios2.prx not found in toolchain" >&2
+    exit 1
+fi
+cp "$LIBC_PRX" "$STAGE/sce_module/libc.prx"
+cp "$FIOS_PRX" "$STAGE/sce_module/libSceFios2.prx"
+
+"$PKGTOOL" sfo_new "$STAGE/sce_sys/param.sfo"
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" APP_TYPE --type Integer --maxsize 4 --value 1
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" APP_VER --type Utf8 --maxsize 8 --value "$VERSION"
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" ATTRIBUTE --type Integer --maxsize 4 --value 0
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" CATEGORY --type Utf8 --maxsize 4 --value gd
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" CONTENT_ID --type Utf8 --maxsize 48 --value "$CONTENT_ID"
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" SYSTEM_VER --type Integer --maxsize 4 --value 0
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" TITLE --type Utf8 --maxsize 128 --value "$TITLE"
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" TITLE_ID --type Utf8 --maxsize 12 --value "$TITLE_ID"
+"$PKGTOOL" sfo_setentry "$STAGE/sce_sys/param.sfo" VERSION --type Utf8 --maxsize 8 --value "$VERSION"
+
+FILES=(eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png \
+    sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx \
+    assets/fonts/NotoSans-Regular.ttf)
+
+(
+    cd "$STAGE"
+    python3 "$ROOT/tools/make_gp4.py" --out pkg.gp4 --content-id "$CONTENT_ID" "${FILES[@]}"
+
+    echo "== 4/4 Build and validate ${PKG_OUT} =="
+    "$PKGTOOL" pkg_build pkg.gp4 .
+    mv -f "${CONTENT_ID}.pkg" "${PKG_OUT}"
+    "$PKGTOOL" pkg_validate "${PKG_OUT}" | tee validate.log
+    if grep -qiE "fail|error|invalid" validate.log; then
+        echo "pkg_validate reported errors" >&2
+        exit 1
+    fi
+)
+
+mkdir -p dist
+cp "$STAGE/${PKG_OUT}" "dist/${PKG_OUT}"
+(cd dist && sha256sum "${PKG_OUT}" > "${PKG_OUT}.sha256" && cat "${PKG_OUT}.sha256")
