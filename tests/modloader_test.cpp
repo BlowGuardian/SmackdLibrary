@@ -102,11 +102,11 @@ int main() {
                                           {"APP_VER", "01.57"},
                                           {"CATEGORY", "gd"}});
         std::string title, ver, cat;
-        CHECK(ParseSfoFields(sfo, &title, &ver, &cat));
+        CHECK(ml::ParseSfoFields(sfo, &title, &ver, &cat));
         CHECK(title == "Grand Theft Auto V");
         CHECK(ver == "01.57");
         CHECK(cat == "gd");
-        CHECK(!ParseSfoFields("junk", &title, &ver, &cat));
+        CHECK(!ml::ParseSfoFields("junk", &title, &ver, &cat));
     }
 
     // ---- Title IDs ----
@@ -296,7 +296,8 @@ int main() {
     CHECK(!ml::SetModEnabled(P, "CUSA00419", mods4, "does-not-exist", true, err));
     CHECK(!err.empty());
 
-    std::system(cleanup.c_str());
+    const int cleanupRc = std::system(cleanup.c_str());
+    (void)cleanupRc;
 
     if (g_failures == 0) {
         std::printf("modloader_test: all checks passed\n");
