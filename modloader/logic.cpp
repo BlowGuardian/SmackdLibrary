@@ -782,16 +782,28 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
         LogMessage(LogLevel::Info, "Enabling %s: source=%s size=%lld sha256=%s", target->name.c_str(),
                    target->pluginSrc.c_str(), haveSrc ? static_cast<long long>(srcSt.st_size) : -1LL,
                    haveHash ? srcHash.c_str() : "(read failed)");
+        const std::string dst = paths.pluginsDir() + "/" + target->pluginName;
         const auto expected = LoadExpectedHashes(paths);
         const auto it = expected.find(target->pluginName);
+        bool reuseDst = false;
         if (it != expected.end()) {
             if (!haveHash || srcHash != it->second) {
-                outErr = "Old or broken file: " + target->pluginSrc + ". Re-copy the mod pack to the PS4.";
-                LogMessage(LogLevel::Warn, "Hash check FAILED for %s: want=%s got=%s", target->pluginName.c_str(),
-                           it->second.c_str(), haveHash ? srcHash.c_str() : "(read failed)");
-                return false;
+                // The pack copy on the PS4 is old or broken. If the plugin in GoldHEN's folder
+                // is already the correct file (for example installed by an installer), keep it.
+                std::string dstHash;
+                if (FileExists(dst) && Sha256FileHex(dst, dstHash) && dstHash == it->second) {
+                    LogMessage(LogLevel::Warn, "Pack file is old/broken (%s), but %s is already correct; keeping it",
+                               target->pluginSrc.c_str(), dst.c_str());
+                    reuseDst = true;
+                } else {
+                    outErr = "Old or broken file: " + target->pluginSrc + ". Re-copy the mod pack to the PS4.";
+                    LogMessage(LogLevel::Warn, "Hash check FAILED for %s: want=%s got=%s", target->pluginName.c_str(),
+                               it->second.c_str(), haveHash ? srcHash.c_str() : "(read failed)");
+                    return false;
+                }
+            } else {
+                LogMessage(LogLevel::Info, "Hash check OK for %s", target->pluginName.c_str());
             }
-            LogMessage(LogLevel::Info, "Hash check OK for %s", target->pluginName.c_str());
         } else {
             LogMessage(LogLevel::Info, "No hash entry for %s; check skipped", target->pluginName.c_str());
         }
@@ -799,30 +811,38 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
             outErr = "Cannot create " + paths.pluginsDir();
             return false;
         }
-        const std::string dst = paths.pluginsDir() + "/" + target->pluginName;
-        if (!CopyFileContents(target->pluginSrc, dst)) {
-            outErr = "Cannot copy plugin to " + paths.pluginsDir();
-            return false;
-        }
-        ::chmod(dst.c_str(), 0755);
-        struct stat dstSt {};
-        std::string dstHash;
-        const bool copiedOk = haveSrc && stat(dst.c_str(), &dstSt) == 0 &&
-                              dstSt.st_size == srcSt.st_size && Sha256FileHex(dst, dstHash) &&
-                              (!haveHash || dstHash == srcHash);
-        if (!copiedOk) {
-            outErr = "Copy check failed: " + dst + ". Copy the mod pack to the PS4 again.";
-            LogMessage(LogLevel::Warn, "Copy verify FAILED: %s", dst.c_str());
-            return false;
-        }
-        LogMessage(LogLevel::Info, "Copied %s (%lld bytes, mode %s)", dst.c_str(),
-                   static_cast<long long>(dstSt.st_size), ModeString(dstSt.st_mode).c_str());
-        if (target->hasData) {
-            std::string fail;
-            if (!CopyDirMergeImpl(target->dataSrc, paths.dataRoot, &fail)) {
-                outErr = "Cannot copy data folder to " + paths.dataRoot;
-                if (!fail.empty()) outErr += " (failed: " + fail + ")";
+        if (!reuseDst) {
+            if (!CopyFileContents(target->pluginSrc, dst)) {
+                outErr = "Cannot copy plugin to " + paths.pluginsDir();
                 return false;
+            }
+            ::chmod(dst.c_str(), 0755);
+            struct stat dstSt {};
+            std::string dstHash;
+            const bool copiedOk = haveSrc && stat(dst.c_str(), &dstSt) == 0 &&
+                                  dstSt.st_size == srcSt.st_size && Sha256FileHex(dst, dstHash) &&
+                                  (!haveHash || dstHash == srcHash);
+            if (!copiedOk) {
+                outErr = "Copy check failed: " + dst + ". Copy the mod pack to the PS4 again.";
+                LogMessage(LogLevel::Warn, "Copy verify FAILED: %s", dst.c_str());
+                return false;
+            }
+            LogMessage(LogLevel::Info, "Copied %s (%lld bytes, mode %s)", dst.c_str(),
+                       static_cast<long long>(dstSt.st_size), ModeString(dstSt.st_mode).c_str());
+        } else {
+            ::chmod(dst.c_str(), 0755);
+            LogMessage(LogLevel::Info, "Kept existing good plugin %s", dst.c_str());
+        }
+        if (target->hasData) {
+            if (reuseDst) {
+                LogMessage(LogLevel::Warn, "Skipped data copy for %s because the pack file is old", target->name.c_str());
+            } else {
+                std::string fail;
+                if (!CopyDirMergeImpl(target->dataSrc, paths.dataRoot, &fail)) {
+                    outErr = "Cannot copy data folder to " + paths.dataRoot;
+                    if (!fail.empty()) outErr += " (failed: " + fail + ")";
+                    return false;
+                }
             }
         }
     }

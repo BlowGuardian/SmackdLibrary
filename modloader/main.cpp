@@ -414,7 +414,7 @@ void DrawUi(Canvas& c, const Ui& ui) {
     c.FillRect(0, 5, 1920, 121, pal::kBg1, 220);
 
     c.DrawText("Smackd Mod Loader", 64, 74, 44, pal::kText, 1100);
-            c.DrawText("#Get Smackd v6.9.420  ·  GTA V menu manager  ·  v01.19", 64, 108, 21, pal::kCyan, 1100);
+            c.DrawText("#Get Smackd v6.9.420  ·  GTA V menu manager  ·  v01.20", 64, 108, 21, pal::kCyan, 1100);
     {
         const std::string right = "FW " + ui.firmware + "  ·  " + ui.paths.goldhenDir;
         const int w = c.MeasureText(right, 19);
@@ -832,7 +832,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.19 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.20 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

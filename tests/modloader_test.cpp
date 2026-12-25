@@ -460,6 +460,27 @@ int main() {
                 if (stat(w.pluginsIni().c_str(), &iniSt) == 0) {
                     CHECK((iniSt.st_mode & 0777) == 0644);
                 }
+
+                // Old pack copy on the PS4, but the plugin already in GoldHEN's folder is good:
+                // keep the good file, skip old data, and enable works.
+                Write(expDir + "/LushModz-Expulsion-1.57.prx", "OLD-V7-PRX");
+                CHECK(EnsureDirectoryTree(expDir + "/data/Old"));
+                Write(expDir + "/data/Old/old.txt", "old");
+                CHECK(ml::SetModEnabled(w, "CUSA00419", wm2, "Expulsion", false, werr, true));
+                auto wm3 = ml::ScanMods(w, "CUSA00419");
+                CHECK(wm3.size() == 1);
+                if (wm3.size() == 1) {
+                    CHECK(!wm3[0].enabled);
+                    CHECK(wm3[0].hasData);
+                    CHECK(ml::SetModEnabled(w, "CUSA00419", wm3, "Expulsion", true, werr, true));
+                    std::string keptPrx;
+                    CHECK(ReadWholeFile(w.pluginsDir() + "/LushModz-Expulsion-1.57.prx", keptPrx));
+                    CHECK(keptPrx == "V8-PRX-BYTES");
+                    CHECK(!FileExists(w.dataRoot + "/Old/old.txt"));
+                    std::string gotIni2;
+                    CHECK(ReadWholeFile(w.pluginsIni(), gotIni2));
+                    CHECK(gotIni2 == workingIni);
+                }
             }
         }
     }
