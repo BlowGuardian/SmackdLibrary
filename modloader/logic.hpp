@@ -57,6 +57,7 @@ std::string Trim(const std::string& s);
 bool IsValidTitleId(const std::string& s);
 bool IsGameTitleId(const std::string& s);
 bool IsGtaTitleId(const std::string& s);
+bool IsFortniteTitleId(const std::string& s);
 bool IsPluginFileName(const std::string& s);
 
 // Sony PSF/param.sfo string fields. Any output pointer may be null.
@@ -82,5 +83,8 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
 
 // Recursively copies a folder (files only, symlinks skipped). Used for the bundled #Get Smackd menu.
 bool CopyDirectoryTree(const std::string& src, const std::string& dst);
+
+// Decompresses and extracts a .tar.gz archive into dstDir (blocks path traversal and symlinks).
+bool ExtractTarGz(const std::string& targzBytes, const std::string& dstDir, std::string& outErr);
 
 } // namespace smkd::ml

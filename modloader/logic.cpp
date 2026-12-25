@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
+#include <zlib.h>
 
 namespace smkd::ml {
 namespace {
@@ -258,8 +259,10 @@ std::set<std::string> ReadEnabledPluginPaths(const Paths& paths, const std::stri
     if (!ReadWholeFile(paths.pluginsIni(), ini)) return out;
     const auto blocks = ParseIniBlocks(ini);
     for (const auto& b : blocks) {
-        // For GTA V, a menu line in either region section means it is ON.
-        const bool match = (b.name == titleId) || (IsGtaTitleId(titleId) && IsGtaTitleId(b.name));
+        // For GTA V and Fortnite, a menu line in any region section means it is ON.
+        const bool match = (b.name == titleId) ||
+                           (IsGtaTitleId(titleId) && IsGtaTitleId(b.name)) ||
+                           (IsFortniteTitleId(titleId) && IsFortniteTitleId(b.name));
         if (!match) continue;
         for (const auto& line : b.lines) {
             std::string key;
@@ -293,7 +296,11 @@ bool CopyFileContents(const std::string& src, const std::string& dst) {
     }
     if (std::fclose(out) != 0) ok = false;
     std::fclose(in);
-    if (!ok) std::remove(dst.c_str());
+    if (!ok) {
+        std::remove(dst.c_str());
+    } else {
+        ::chmod(dst.c_str(), 0666);
+    }
     return ok;
 }
 
@@ -302,6 +309,7 @@ bool CopyDirMergeImpl(const std::string& src, const std::string& dst, std::strin
         if (outFail && outFail->empty()) *outFail = dst;
         return false;
     }
+    ::chmod(dst.c_str(), 0777);
     DIR* d = opendir(src.c_str());
     if (!d) {
         if (outFail && outFail->empty()) *outFail = src;
@@ -366,6 +374,9 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
     if (IsGtaTitleId(titleId)) {
         targetIds.insert("CUSA00411");
         targetIds.insert("CUSA00419");
+    } else if (IsFortniteTitleId(titleId)) {
+        targetIds.insert("CUSA07022");
+        targetIds.insert("CUSA07669");
     }
 
     std::vector<IniBlock> out;
@@ -566,6 +577,11 @@ bool IsGtaTitleId(const std::string& s) {
     return s == "CUSA00419" || s == "CUSA00411" || s == "CUSA00880";
 }
 
+bool IsFortniteTitleId(const std::string& s) {
+    // Fortnite US / EU title IDs.
+    return s == "CUSA07022" || s == "CUSA07669";
+}
+
 bool IsPluginFileName(const std::string& s) {
     return EndsWithCI(s, ".sprx") || EndsWithCI(s, ".prx");
 }
@@ -643,6 +659,13 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
     dirs.push_back(paths.modsDir + "/" + titleId);
     if (IsGtaTitleId(titleId)) {
         for (const char* tid : {"CUSA00419", "CUSA00411", "CUSA00880"}) {
+            const std::string extra = paths.modsDir + "/" + tid;
+            if (titleId != tid && std::find(dirs.begin(), dirs.end(), extra) == dirs.end()) {
+                dirs.push_back(extra);
+            }
+        }
+    } else if (IsFortniteTitleId(titleId)) {
+        for (const char* tid : {"CUSA07022", "CUSA07669"}) {
             const std::string extra = paths.modsDir + "/" + tid;
             if (titleId != tid && std::find(dirs.begin(), dirs.end(), extra) == dirs.end()) {
                 dirs.push_back(extra);
@@ -898,12 +921,175 @@ bool CopyDirectoryTree(const std::string& src, const std::string& dst) {
     return CopyDirMerge(src, dst);
 }
 
+namespace {
+bool GunzipBytes(const std::string& gz, std::string& outTar, std::string& outErr) {
+    outTar.clear();
+    if (gz.empty()) {
+        outErr = "Empty gzip stream";
+        return false;
+    }
+    z_stream zs{};
+    if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) {
+        outErr = "inflateInit2 failed";
+        return false;
+    }
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(gz.data()));
+    zs.avail_in = static_cast<uInt>(gz.size());
+
+    constexpr size_t kMaxTarBytes = 96ull * 1024ull * 1024ull;
+    char buf[65536];
+    int rc = Z_OK;
+    do {
+        zs.next_out = reinterpret_cast<Bytef*>(buf);
+        zs.avail_out = sizeof(buf);
+        rc = inflate(&zs, Z_NO_FLUSH);
+        if (rc != Z_OK && rc != Z_STREAM_END) {
+            inflateEnd(&zs);
+            outErr = "gzip inflate error";
+            return false;
+        }
+        const size_t have = sizeof(buf) - zs.avail_out;
+        if (outTar.size() + have > kMaxTarBytes) {
+            inflateEnd(&zs);
+            outErr = "Tar archive exceeds 96 MB safety limit";
+            return false;
+        }
+        outTar.append(buf, have);
+    } while (rc != Z_STREAM_END);
+
+    inflateEnd(&zs);
+    return true;
+}
+
+bool ParseOctalField(const char* p, size_t len, size_t& out) {
+    out = 0;
+    size_t i = 0;
+    while (i < len && (p[i] == ' ' || p[i] == '\0')) ++i;
+    bool any = false;
+    while (i < len && p[i] != ' ' && p[i] != '\0') {
+        if (p[i] < '0' || p[i] > '7') return false;
+        out = (out << 3) + static_cast<size_t>(p[i] - '0');
+        any = true;
+        ++i;
+    }
+    return any;
+}
+
+bool IsSafeTarRelPath(const std::string& rel) {
+    if (rel.empty() || rel.front() == '/' || rel.front() == '\\') return false;
+    if (rel.find('\\') != std::string::npos) return false;
+    if (rel.find('\0') != std::string::npos) return false;
+    size_t pos = 0;
+    while (pos <= rel.size()) {
+        const size_t slash = rel.find('/', pos);
+        const std::string seg = (slash == std::string::npos) ? rel.substr(pos) : rel.substr(pos, slash - pos);
+        if (seg == ".." || seg == ".") return false;
+        if (slash == std::string::npos) break;
+        pos = slash + 1;
+    }
+    return true;
+}
+} // namespace
+
+bool ExtractTarGz(const std::string& targzBytes, const std::string& dstDir, std::string& outErr) {
+    outErr.clear();
+    std::string tar;
+    if (!GunzipBytes(targzBytes, tar, outErr)) return false;
+    if (!EnsureDirectoryTree(dstDir)) {
+        outErr = "Cannot create " + dstDir;
+        return false;
+    }
+    ::chmod(dstDir.c_str(), 0777);
+
+    size_t off = 0;
+    std::string nextLongName;
+    while (off + 512 <= tar.size()) {
+        const char* hdr = tar.data() + off;
+        off += 512;
+
+        bool allZero = true;
+        for (size_t i = 0; i < 512; ++i) {
+            if (hdr[i] != '\0') {
+                allZero = false;
+                break;
+            }
+        }
+        if (allZero) break;
+
+        size_t fileSize = 0;
+        if (!ParseOctalField(hdr + 124, 12, fileSize)) {
+            outErr = "Invalid tar size field";
+            return false;
+        }
+        const size_t padded = ((fileSize + 511) / 512) * 512;
+        if (off + padded > tar.size()) {
+            outErr = "Truncated tar entry";
+            return false;
+        }
+
+        const char typeFlag = hdr[156];
+        if (typeFlag == 'L') {
+            nextLongName.assign(tar.data() + off, fileSize);
+            while (!nextLongName.empty() && nextLongName.back() == '\0') nextLongName.pop_back();
+            off += padded;
+            continue;
+        }
+
+        std::string rel;
+        if (!nextLongName.empty()) {
+            rel = std::move(nextLongName);
+            nextLongName.clear();
+        } else {
+            const std::string name(hdr, strnlen(hdr, 100));
+            const std::string prefix(hdr + 345, strnlen(hdr + 345, 155));
+            rel = prefix.empty() ? name : (prefix + "/" + name);
+        }
+        while (rel.size() >= 2 && rel[0] == '.' && rel[1] == '/') rel.erase(0, 2);
+        while (!rel.empty() && rel.back() == '/') rel.pop_back();
+
+        if (typeFlag == '0' || typeFlag == '\0') {
+            if (!IsSafeTarRelPath(rel)) {
+                outErr = "Unsafe path in tar archive: " + rel;
+                return false;
+            }
+            const std::string full = dstDir + "/" + rel;
+            const size_t sl = full.rfind('/');
+            if (sl != std::string::npos && !EnsureDirectoryTree(full.substr(0, sl))) {
+                outErr = "Cannot create parent directory for " + full;
+                return false;
+            }
+            FILE* f = std::fopen(full.c_str(), "wb");
+            if (!f) {
+                outErr = "Cannot write extracted file: " + full;
+                return false;
+            }
+            const bool wrote = (fileSize == 0) || (std::fwrite(tar.data() + off, 1, fileSize, f) == fileSize);
+            const bool closed = (std::fclose(f) == 0);
+            if (!wrote || !closed) {
+                std::remove(full.c_str());
+                outErr = "Failed writing extracted file: " + full;
+                return false;
+            }
+            ::chmod(full.c_str(), 0666);
+        } else if (typeFlag == '5') {
+            if (!rel.empty() && IsSafeTarRelPath(rel)) {
+                const std::string d = dstDir + "/" + rel;
+                EnsureDirectoryTree(d);
+                ::chmod(d.c_str(), 0777);
+            }
+        }
+        // Other entry types (symlinks, PAX headers) are skipped safely.
+        off += padded;
+    }
+    return true;
+}
+
 bool ParseUpdateFile(const std::string& text, UpdateInfo& out) {
     out = UpdateInfo{};
-    std::string lines[3];
+    std::string lines[4];
     int li = 0;
     size_t pos = 0;
-    while (pos < text.size() && li < 3) {
+    while (pos < text.size() && li < 4) {
         const size_t nl = text.find('\n', pos);
         std::string line = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
         pos = (nl == std::string::npos) ? text.size() : nl + 1;
@@ -934,7 +1120,11 @@ bool ParseUpdateFile(const std::string& text, UpdateInfo& out) {
     out.version = lines[0];
     out.pkgName = lines[1];
     out.sha256 = sha;
-    out.url = std::string(kUpdateBaseUrl) + out.pkgName;
+    if (li >= 4 && (lines[3].rfind("https://", 0) == 0 || lines[3].rfind("http://", 0) == 0)) {
+        out.url = lines[3];
+    } else {
+        out.url = std::string(kUpdateBaseUrl) + out.pkgName;
+    }
     out.ok = true;
     return true;
 }

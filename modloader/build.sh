@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.22"
+VERSION="01.23"
 TITLE="Smackd Mod Loader"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -23,11 +23,16 @@ rm -rf "$BUILD_DIR"
 mkdir -p "$OBJ" "$STAGE/sce_sys/about" "$STAGE/sce_module" "$STAGE/assets/fonts"
 
 echo "== 1/4 Compile mod loader objects =="
+CFLAGS=(
+    --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra
+    -D__ORBIS__ -D__PS4__ -D_POSIX_C_SOURCE=200809L
+    -isysroot "$TC" -isystem "$TC/include" -Ithird_party/cjson
+)
 CXXFLAGS=(
     --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra
     -D__ORBIS__ -D__PS4__ -D_POSIX_C_SOURCE=200809L
     -isysroot "$TC" -isystem "$TC/include" -isystem "$TC/include/c++/v1"
-    -std=c++17 -Isrc -Imodloader -Ithird_party/stb
+    -std=c++17 -Isrc -Imodloader -Ithird_party/stb -Ithird_party/cjson
 )
 
 compile_one() {
@@ -36,9 +41,12 @@ compile_one() {
     clang++ "${CXXFLAGS[@]}" -c "$src" -o "$OBJ/$out"
 }
 
+clang "${CFLAGS[@]}" -c third_party/cjson/cJSON.c -o "$OBJ/cJSON.o"
 compile_one modloader/main.cpp main.o
 compile_one modloader/logic.cpp logic.o
 compile_one modloader/update.cpp update.o
+compile_one modloader/sync.cpp sync.o
+compile_one src/installer.cpp installer.o
 compile_one src/canvas.cpp canvas.o
 compile_one src/system.cpp system.o
 compile_one src/log.cpp log.o
@@ -47,7 +55,8 @@ compile_one src/platform_ps4.cpp platform_ps4.o
 compile_one src/libc_locks.cpp libc_locks.o
 
 echo "== 2/4 Link eboot =="
-ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/update.o" "$OBJ/canvas.o" "$OBJ/system.o" "$OBJ/log.o" "$OBJ/sha256.o" \
+ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/update.o" "$OBJ/sync.o" "$OBJ/installer.o" \
+    "$OBJ/cJSON.o" "$OBJ/canvas.o" "$OBJ/system.o" "$OBJ/log.o" "$OBJ/sha256.o" \
     "$OBJ/platform_ps4.o" "$OBJ/libc_locks.o" \
     -o "$BUILD_DIR/modloader.elf" \
     --wrap=malloc --wrap=free --wrap=calloc --wrap=realloc --wrap=posix_memalign --wrap=memalign \

@@ -3,9 +3,11 @@
 // toggles them and writes GoldHEN plugins.ini / PS4
 #include "logic.hpp"
 #include "canvas.hpp"
+#include "installer.hpp"
 #include "log.hpp"
 #include "platform.hpp"
 #include "sha256.hpp"
+#include "sync.hpp"
 #include "system.hpp"
 #include "update.hpp"
 
@@ -84,7 +86,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.22";
+constexpr const char* kAppVersion = "01.23";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -122,11 +124,13 @@ struct Ui {
     bool updDownloading = false;
     bool updDone = false;
     bool updFailed = false;
+    bool updBgftStarted = false;
     int updPercent = 0;
     std::string updVersion;
     std::string updPkgName;
     std::string updMsg;
     bool updDismissed = false;
+    uint32_t syncGenSeen = 0;
 };
 
 // ---- App update check and in-app PKG download ----
@@ -136,6 +140,7 @@ struct UpdateShared {
     bool downloading = false;
     bool done = false;
     bool failed = false;
+    bool bgftStarted = false;
     int percent = 0;
     std::string version;
     std::string pkgName;
@@ -145,6 +150,61 @@ struct UpdateShared {
 };
 std::mutex gUpdMutex;
 UpdateShared gUpd;
+
+// ---- GitHub mod catalog sync (background worker) ----
+struct SyncShared {
+    bool running = false;
+    uint32_t doneGen = 0;
+    ml::SyncProgress progress;
+    bool statusDirty = false;
+    std::string statusMsg;
+    uint32_t statusColor = pal::kCyan;
+};
+std::mutex gSyncMutex;
+SyncShared gSync;
+
+void StartModSync(const std::vector<ml::GameEntry>& games, const ml::Paths& paths) {
+    {
+        std::lock_guard<std::mutex> lock(gSyncMutex);
+        if (gSync.running) return;
+        gSync.running = true;
+        gSync.progress = ml::SyncProgress{};
+        gSync.statusMsg = "Checking GitHub mod catalog for installed games...";
+        gSync.statusColor = pal::kCyan;
+        gSync.statusDirty = true;
+    }
+    std::thread([games, paths]() {
+        const auto tr = ml::MakeDefaultSyncTransport();
+        const ml::SyncProgress res = ml::SyncModsFromGitHub(paths, games, tr, [](const ml::SyncProgress& p) {
+            std::lock_guard<std::mutex> lock(gSyncMutex);
+            gSync.progress = p;
+            if (!p.currentMod.empty() && p.totalMatched > 0) {
+                gSync.statusMsg = "GitHub sync (" + std::to_string(p.completed + 1) + "/" +
+                                  std::to_string(p.totalMatched) + "): " + p.currentMod + " ...";
+                gSync.statusColor = pal::kCyan;
+                gSync.statusDirty = true;
+            }
+        });
+        std::lock_guard<std::mutex> lock(gSyncMutex);
+        gSync.running = false;
+        gSync.progress = res;
+        ++gSync.doneGen;
+        if (!res.lastError.empty() && res.totalMatched == 0) {
+            gSync.statusMsg = "GitHub sync offline/unavailable (" + res.lastError + ")";
+            gSync.statusColor = pal::kWarn;
+        } else if (res.failedCount > 0) {
+            gSync.statusMsg = "GitHub sync: " + std::to_string(res.updatedCount) + " updated, " +
+                              std::to_string(res.skippedCount) + " current, " +
+                              std::to_string(res.failedCount) + " failed.";
+            gSync.statusColor = pal::kWarn;
+        } else {
+            gSync.statusMsg = "GitHub sync ready: " + std::to_string(res.totalMatched) + " mod(s) for installed games (" +
+                              std::to_string(res.updatedCount) + " downloaded/updated).";
+            gSync.statusColor = pal::kOk;
+        }
+        gSync.statusDirty = true;
+    }).detach();
+}
 
 void StartUpdateCheck() {
     static bool started = false;
@@ -184,27 +244,29 @@ void StartUpdateDownload() {
         gUpd.msg.clear();
     }
     std::thread([]() {
-        std::string url, pkgName, wantSha;
+        std::string url, pkgName, wantSha, version;
         {
             std::lock_guard<std::mutex> lock(gUpdMutex);
             url = gUpd.url;
             pkgName = gUpd.pkgName;
             wantSha = gUpd.sha256;
+            version = gUpd.version;
         }
         LogMessage(LogLevel::Info, "Update download start: %s", url.c_str());
-        EnsureDirectoryTree("/data/pkg");
-        // Remove older Smackd Mod Loader update PKGs from /data/pkg (they are not needed).
-        if (DIR* d = opendir("/data/pkg")) {
+        const std::string pkgDir = "/user/data/pkg";
+        EnsureDirectoryTree(pkgDir);
+        // Remove older Smackd Mod Loader update PKGs from /user/data/pkg (they are not needed).
+        if (DIR* d = opendir(pkgDir.c_str())) {
             while (struct dirent* e = readdir(d)) {
                 const std::string n(e->d_name);
                 if (n.rfind("SmackdModLoader_", 0) != 0) continue;
                 if (n == pkgName || n == pkgName + ".part") continue;
-                std::remove((std::string("/data/pkg/") + n).c_str());
+                std::remove((pkgDir + "/" + n).c_str());
             }
             closedir(d);
         }
-        const std::string partPath = "/data/pkg/" + pkgName + ".part";
-        const std::string finalPath = "/data/pkg/" + pkgName;
+        const std::string partPath = pkgDir + "/" + pkgName + ".part";
+        const std::string finalPath = pkgDir + "/" + pkgName;
         std::atomic<int> pct{0};
         bool ok = ml::DownloadUpdatePkg(url, partPath, pct);
         std::string gotMsg;
@@ -241,11 +303,25 @@ void StartUpdateDownload() {
             }
         }
         if (!ok) std::remove(partPath.c_str());
-        if (ok) LogMessage(LogLevel::Info, "Update downloaded and verified: %s", finalPath.c_str());
+        bool bgftStarted = false;
+        if (ok) {
+            LogMessage(LogLevel::Info, "Update downloaded and verified: %s", finalPath.c_str());
+            if (InstallerInit()) {
+                const InstallRegisterResult reg = InstallerRegisterLocal(
+                    finalPath, "Smackd Mod Loader v" + version, "");
+                if (reg.ok) {
+                    bgftStarted = true;
+                    LogMessage(LogLevel::Info, "Update registered with PS4 BGFT installer (taskId=%d)", reg.taskId);
+                } else {
+                    LogMessage(LogLevel::Warn, "Update BGFT register fallback: %s", reg.message.c_str());
+                }
+            }
+        }
         std::lock_guard<std::mutex> lock(gUpdMutex);
         gUpd.downloading = false;
         gUpd.done = ok;
         gUpd.failed = !ok;
+        gUpd.bgftStarted = bgftStarted;
         gUpd.percent = ok ? 100 : pct.load();
         gUpd.msg = ok ? std::string() : gotMsg;
     }).detach();
@@ -257,6 +333,7 @@ void SyncUpdateIntoUi(Ui& ui) {
     ui.updDownloading = gUpd.downloading;
     ui.updDone = gUpd.done;
     ui.updFailed = gUpd.failed;
+    ui.updBgftStarted = gUpd.bgftStarted;
     ui.updPercent = gUpd.percent;
     ui.updVersion = gUpd.version;
     ui.updPkgName = gUpd.pkgName;
@@ -581,17 +658,29 @@ void DrawUpdateModal(Canvas& c, const Ui& ui) {
         ty += 66;
         c.DrawText("Keep the app open. The new PKG goes to /data/pkg/.", tx, ty, 21, pal::kSub, tw);
     } else if (ui.updDone) {
-        c.DrawText("UPDATE DOWNLOADED  ·  v" + ui.updVersion, tx, ty, 34, pal::kOk, tw);
-        ty += 64;
-        c.DrawText("Saved to: /data/pkg/" + ui.updPkgName, tx, ty, 22, pal::kText, tw);
-        ty += 48;
-        c.DrawText("Now open GoldHEN > Debug Settings > Package Installer.", tx, ty, 24, pal::kText, tw);
-        ty += 40;
-        c.DrawText("Set Package Source to Hdd [hdd:/data/pkg/] and install it.", tx, ty, 21, pal::kSub, tw);
-        ty += 38;
-        c.DrawText("Then start Smackd Mod Loader again.", tx, ty, 21, pal::kSub, tw);
-        ty += 72;
-        c.DrawText("Cross: Close app now     Circle: Later", tx, ty, 23, pal::kCyan, tw);
+        if (ui.updBgftStarted) {
+            c.DrawText("UPDATE INSTALLING  ·  v" + ui.updVersion, tx, ty, 34, pal::kOk, tw);
+            ty += 64;
+            c.DrawText("Queued directly in PS4 Notifications / Downloads.", tx, ty, 24, pal::kText, tw);
+            ty += 44;
+            c.DrawText("Saved to: /user/data/pkg/" + ui.updPkgName, tx, ty, 20, pal::kSub, tw);
+            ty += 42;
+            c.DrawText("Wait for the PS4 install popup, then relaunch Smackd Mod Loader.", tx, ty, 21, pal::kSub, tw);
+            ty += 76;
+            c.DrawText("Cross: Close app now     Circle: Continue using app", tx, ty, 23, pal::kCyan, tw);
+        } else {
+            c.DrawText("UPDATE DOWNLOADED  ·  v" + ui.updVersion, tx, ty, 34, pal::kOk, tw);
+            ty += 64;
+            c.DrawText("Saved to: /data/pkg/" + ui.updPkgName, tx, ty, 22, pal::kText, tw);
+            ty += 48;
+            c.DrawText("Now open GoldHEN > Debug Settings > Package Installer.", tx, ty, 24, pal::kText, tw);
+            ty += 40;
+            c.DrawText("Set Package Source to Hdd [hdd:/data/pkg/] and install it.", tx, ty, 21, pal::kSub, tw);
+            ty += 38;
+            c.DrawText("Then start Smackd Mod Loader again.", tx, ty, 21, pal::kSub, tw);
+            ty += 72;
+            c.DrawText("Cross: Close app now     Circle: Later", tx, ty, 23, pal::kCyan, tw);
+        }
     } else if (ui.updFailed) {
         c.DrawText("UPDATE FAILED", tx, ty, 34, pal::kErr, tw);
         ty += 64;
@@ -620,8 +709,8 @@ void DrawUi(Canvas& c, const Ui& ui) {
     c.FillRect(0, 5, 1920, 121, pal::kBg1, 220);
 
     c.DrawText("Smackd Mod Loader", 64, 74, 44, pal::kText, 1100);
-            c.DrawText(std::string("#Get Smackd v6.9.420  ·  GTA V menu manager  ·  v") + kAppVersion,
-                   64, 108, 21, pal::kCyan, 1100);
+    c.DrawText(std::string("#Get Smackd  ·  GitHub Auto-Sync Mod Manager  ·  v") + kAppVersion,
+               64, 108, 21, pal::kCyan, 1100);
     {
         const std::string right = "FW " + ui.firmware + "  ·  " + ui.paths.goldhenDir;
         const int w = c.MeasureText(right, 19);
@@ -935,7 +1024,9 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
     }
     if (button == PadButton::Triangle) {
         RefreshGames(ui);
-        SetStatus(ui, "Refreshed installed games and mods.", pal::kCyan);
+        UpdateGameCounts(ui);
+        StartModSync(ui.games, ui.paths);
+        SetStatus(ui, "Refreshing games and syncing mods from GitHub...", pal::kCyan);
         return true;
     }
     if (button == PadButton::Square) {
@@ -1036,6 +1127,7 @@ int RunModLoader(const SystemAssets& assets) {
     RefreshGames(ui);
     UpdateGameCounts(ui);
     StartUpdateCheck();
+    StartModSync(ui.games, ui.paths);
 
     uint32_t prevButtons = 0;
     uint32_t heldDir = 0;
@@ -1050,6 +1142,30 @@ int RunModLoader(const SystemAssets& assets) {
         prevButtons = cur;
 
         SyncUpdateIntoUi(ui);
+        {
+            uint32_t doneGen = 0;
+            bool dirty = false;
+            std::string smsg;
+            uint32_t scol = pal::kCyan;
+            {
+                std::lock_guard<std::mutex> lock(gSyncMutex);
+                doneGen = gSync.doneGen;
+                if (gSync.statusDirty) {
+                    dirty = true;
+                    smsg = gSync.statusMsg;
+                    scol = gSync.statusColor;
+                    gSync.statusDirty = false;
+                }
+            }
+            if (doneGen != ui.syncGenSeen) {
+                ui.syncGenSeen = doneGen;
+                RefreshGames(ui);
+                UpdateGameCounts(ui);
+            }
+            if (dirty) {
+                SetStatus(ui, smsg, scol);
+            }
+        }
 
         const uint64_t now = display.NowMicros();
         const uint32_t dirMask = static_cast<uint32_t>(PadButton::Up) | static_cast<uint32_t>(PadButton::Down);
@@ -1092,7 +1208,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.22 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.23 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

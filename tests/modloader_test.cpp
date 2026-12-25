@@ -2,6 +2,7 @@
 // Host test / Mod loader scan + plugins.ini rewriting / Linux CI
 #include "logic.hpp"
 #include "sha256.hpp"
+#include "sync.hpp"
 #include "system.hpp"
 #include "update.hpp"
 
@@ -12,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
+#include <zlib.h>
 
 namespace {
 
@@ -496,6 +498,10 @@ int main() {
         CHECK(info.pkgName == "SmackdModLoader_v01.23.pkg");
         CHECK(info.sha256 == sha);
         CHECK(info.url == "https://1405.smackd.xyz/SmackdModLoader_v01.23.pkg");
+        CHECK(ml::ParseUpdateFile("01.23\nSmackdModLoader_v01.23.pkg\n" + sha +
+                                  "\nhttps://raw.githubusercontent.com/BlowGuardian/SmackdLibrary/main/SmackdModLoader_v01.23.pkg\n",
+                                  info));
+        CHECK(info.url == "https://raw.githubusercontent.com/BlowGuardian/SmackdLibrary/main/SmackdModLoader_v01.23.pkg");
         CHECK(!ml::ParseUpdateFile("01.23\n", info));
         CHECK(!ml::ParseUpdateFile("01.23\nSmackdModLoader_v01.23.pkg\nxyz\n", info));
         CHECK(!ml::ParseUpdateFile("01.23\n../evil.pkg\n" + sha + "\n", info));
@@ -503,6 +509,152 @@ int main() {
         CHECK(ml::IsNewerVersion("1.100", "1.99"));
         CHECK(!ml::IsNewerVersion("01.22", "01.22"));
         CHECK(!ml::IsNewerVersion("01.21", "01.22"));
+    }
+
+    // ---- Fortnite cross-region plugins.ini + GitHub catalog sync + tar.gz extract ----
+    {
+        auto buildTarGz = [](const std::string& entryPath, const std::string& content) -> std::string {
+            std::string hdr(512, '\0');
+            std::memcpy(&hdr[0], entryPath.data(), std::min<size_t>(entryPath.size(), 99));
+            std::snprintf(&hdr[100], 8, "%07o", 0666);
+            std::snprintf(&hdr[108], 8, "%07o", 0);
+            std::snprintf(&hdr[116], 8, "%07o", 0);
+            std::snprintf(&hdr[124], 12, "%011lo", static_cast<unsigned long>(content.size()));
+            std::snprintf(&hdr[136], 12, "%011o", 0);
+            std::memset(&hdr[148], ' ', 8);
+            hdr[156] = '0';
+            std::memcpy(&hdr[257], "ustar\0", 6);
+            std::memcpy(&hdr[263], "00", 2);
+            unsigned sum = 0;
+            for (unsigned char ch : hdr) sum += ch;
+            std::snprintf(&hdr[148], 7, "%06o", sum);
+            hdr[155] = ' ';
+
+            std::string tar = hdr + content;
+            while (tar.size() % 512 != 0) tar.push_back('\0');
+            tar.append(1024, '\0');
+
+            z_stream zs{};
+            if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 16 + MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+                return {};
+            }
+            zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(tar.data()));
+            zs.avail_in = static_cast<uInt>(tar.size());
+            std::string gz;
+            char out[8192];
+            int rc = Z_OK;
+            do {
+                zs.next_out = reinterpret_cast<Bytef*>(out);
+                zs.avail_out = sizeof(out);
+                rc = deflate(&zs, Z_FINISH);
+                gz.append(out, sizeof(out) - zs.avail_out);
+            } while (rc == Z_OK);
+            deflateEnd(&zs);
+            return gz;
+        };
+
+        std::string err;
+        const std::string badGz = buildTarGz("../evil.txt", "nope");
+        CHECK(!badGz.empty());
+        CHECK(!ml::ExtractTarGz(badGz, base + "/tar_bad", err));
+
+        const std::string goodGz = buildTarGz("FnCfg/cfg.ini", "ok=1\n");
+        CHECK(!goodGz.empty());
+        CHECK(ml::ExtractTarGz(goodGz, base + "/tar_good", err));
+        std::string extTxt;
+        CHECK(ReadWholeFile(base + "/tar_good/FnCfg/cfg.ini", extTxt));
+        CHECK(extTxt == "ok=1\n");
+
+        ml::Paths sp;
+        sp.dataRoot = base + "/sync_data";
+        sp.homeDir = base + "/sync_home";
+        sp.modsDir = sp.homeDir + "/mods";
+        sp.goldhenDir = base + "/sync_goldhen";
+        CHECK(EnsureDirectoryTree(sp.homeDir));
+        CHECK(EnsureDirectoryTree(sp.goldhenDir));
+
+        const std::string fnPrx = "FN-SPRX-V1";
+        const std::string gtaPrx = "GTA-PRX-V2";
+        const std::string otherPrx = "UNINSTALLED";
+        const std::string fnMeta = "name=FN Menu\nversion=1.0\nmode=both\n";
+        const std::string gtaMeta = "name=GTA Menu\nversion=2.0\nmode=online\n";
+        const std::string fnCtrl = "R1+Square: Open\n";
+
+        const std::string fnSha = Sha256HexString(fnPrx);
+        const std::string gtaSha = Sha256HexString(gtaPrx);
+        const std::string gzSha = Sha256HexString(goodGz);
+
+        const std::string catalogJson =
+            std::string("{\"schema\":1,\"mods\":[") +
+            "{\"id\":\"fn_chests\",\"primaryTitleId\":\"CUSA07022\",\"titleIds\":[\"CUSA07022\",\"CUSA07669\"],"
+            "\"name\":\"FN Menu\",\"version\":\"1.0\",\"mode\":\"both\",\"pluginName\":\"fn_chests.sprx\","
+            "\"pluginUrl\":\"https://mock/fn.sprx\",\"pluginSha256\":\"" + fnSha + "\","
+            "\"metaUrl\":\"https://mock/fn.meta\",\"controlsUrl\":\"https://mock/fn.ctrl\","
+            "\"dataBundleUrl\":\"https://mock/fn.tar.gz\",\"dataBundleSha256\":\"" + gzSha + "\"}," +
+            "{\"id\":\"GtaMenu\",\"primaryTitleId\":\"CUSA00419\",\"titleIds\":[\"CUSA00419\",\"CUSA00411\",\"CUSA00880\"],"
+            "\"name\":\"GTA Menu\",\"version\":\"2.0\",\"mode\":\"online\",\"pluginName\":\"GtaMenu.prx\","
+            "\"pluginUrl\":\"https://mock/gta.prx\",\"pluginSha256\":\"" + gtaSha + "\","
+            "\"metaUrl\":\"https://mock/gta.meta\"}," +
+            "{\"id\":\"OtherMod\",\"primaryTitleId\":\"CUSA99999\",\"titleIds\":[\"CUSA99999\"],"
+            "\"name\":\"Other\",\"version\":\"1.0\",\"mode\":\"both\",\"pluginName\":\"Other.prx\","
+            "\"pluginUrl\":\"https://mock/other.prx\",\"pluginSha256\":\"" + Sha256HexString(otherPrx) + "\"}" +
+            "]}";
+
+        ml::SyncTransport tr;
+        tr.getText = [&](const std::string& url, std::string& outBody, std::string& outErr) -> bool {
+            (void)outErr;
+            if (url == ml::kModsHashesUrl) {
+                outBody = fnSha + "  fn_chests.sprx\n" + gtaSha + "  GtaMenu.prx\n";
+                return true;
+            }
+            if (url == ml::kModsCatalogUrl) {
+                outBody = catalogJson;
+                return true;
+            }
+            return false;
+        };
+        tr.downloadFile = [&](const std::string& url, const std::string& partPath, std::string& outErr) -> bool {
+            (void)outErr;
+            if (url == "https://mock/fn.sprx") return WriteWholeFile(partPath, fnPrx);
+            if (url == "https://mock/fn.meta") return WriteWholeFile(partPath, fnMeta);
+            if (url == "https://mock/fn.ctrl") return WriteWholeFile(partPath, fnCtrl);
+            if (url == "https://mock/fn.tar.gz") return WriteWholeFile(partPath, goodGz);
+            if (url == "https://mock/gta.prx") return WriteWholeFile(partPath, gtaPrx);
+            if (url == "https://mock/gta.meta") return WriteWholeFile(partPath, gtaMeta);
+            return false;
+        };
+
+        std::vector<ml::GameEntry> installed = {
+            {"CUSA07669", "Fortnite", "01.00", 0, 0},
+            {"CUSA00411", "Grand Theft Auto V", "01.57", 0, 0},
+        };
+        const ml::SyncProgress p1 = ml::SyncModsFromGitHub(sp, installed, tr);
+        CHECK(p1.totalMatched == 2);
+        CHECK(p1.updatedCount == 2);
+        CHECK(p1.failedCount == 0);
+        CHECK(!FileExists(sp.modsDir + "/CUSA99999/OtherMod/Other.prx"));
+
+        // Second sync should skip unchanged files.
+        const ml::SyncProgress p2 = ml::SyncModsFromGitHub(sp, installed, tr);
+        CHECK(p2.totalMatched == 2);
+        CHECK(p2.updatedCount == 0);
+        CHECK(p2.skippedCount == 2);
+
+        // ScanMods on EU Fortnite CUSA07669 must see fn_chests synced under CUSA07022 and write both regions.
+        auto fnMods = ml::ScanMods(sp, "CUSA07669");
+        CHECK(fnMods.size() == 1);
+        if (fnMods.size() == 1) {
+            CHECK(fnMods[0].id == "fn_chests");
+            CHECK(fnMods[0].hasData);
+            std::string ferr;
+            CHECK(ml::SetModEnabled(sp, "CUSA07669", fnMods, "fn_chests", true, ferr, true));
+            std::string fnIni;
+            CHECK(ReadWholeFile(sp.pluginsIni(), fnIni));
+            CHECK(fnIni.find("[CUSA07022]") != std::string::npos);
+            CHECK(fnIni.find("[CUSA07669]") != std::string::npos);
+            CHECK(fnIni.find(sp.pluginsDir() + "/fn_chests.sprx") != std::string::npos);
+            CHECK(FileExists(sp.dataRoot + "/FnCfg/cfg.ini"));
+        }
     }
 
     const int cleanupRc = std::system(cleanup.c_str());
