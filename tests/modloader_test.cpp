@@ -416,10 +416,11 @@ int main() {
         Write(expDir + "/README.txt", "x");
         // Old extra plugin in the same folder must not win over the manifest-listed file.
         Write(expDir + "/OldExpulsion.sprx", "OLD-V7");
+        const std::string expLine = w.pluginsDir() + "/LushModz-Expulsion-1.57.prx";
         const std::string workingIni =
             "[settings]\nshow_load_notification=true\n\n"
-            "[CUSA00411]\n/data/GoldHEN/plugins/LushModz-Expulsion-1.57.prx\n\n"
-            "[CUSA00419]\n/data/GoldHEN/plugins/LushModz-Expulsion-1.57.prx\n";
+            "[CUSA00411]\n" + expLine + "\n\n"
+            "[CUSA00419]\n" + expLine + "\n";
         CHECK(EnsureDirectoryTree(w.goldhenDir));
         Write(w.pluginsIni(), workingIni);
         std::string expHash;
