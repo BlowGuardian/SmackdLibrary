@@ -6,6 +6,7 @@
 #include "installed.hpp"
 #include "log.hpp"
 #include "mods.hpp"
+#include "self_update.hpp"
 #include "sources.hpp"
 #include "state.hpp"
 #include "system.hpp"
@@ -238,6 +239,30 @@ void TestInstalledAndAltToggles() {
     std::printf("Installed tab (param.json + param.sfo) & Settings alt-source toggles PASSED\n");
 }
 
+void TestSelfUpdateManifestAndVersion() {
+    smkd::LibraryUpdateInfo info;
+    const std::string sha(64, 'a');
+    assert(smkd::ParseLibraryUpdateManifest(
+        "01.02\nSmackdLibrary_v01.02.pkg\n" + sha + "\n",
+        smkd::kLibraryGithubBaseUrl,
+        info));
+    assert(info.ok);
+    assert(info.version == "01.02");
+    assert(info.pkgName == "SmackdLibrary_v01.02.pkg");
+    assert(info.sha256 == sha);
+    assert(info.url == std::string(smkd::kLibraryGithubBaseUrl) + "SmackdLibrary_v01.02.pkg");
+
+    smkd::LibraryUpdateInfo bad;
+    assert(!smkd::ParseLibraryUpdateManifest("01.02\n../evil.pkg\n" + sha + "\n", smkd::kLibraryGithubBaseUrl, bad));
+    assert(!smkd::ParseLibraryUpdateManifest("01.02\nSmackdLibrary_v01.02.pkg\nshort\n", smkd::kLibraryGithubBaseUrl, bad));
+
+    assert(smkd::IsLibraryVersionNewer("01.01", "01.00"));
+    assert(smkd::IsLibraryVersionNewer("1.2.0", "01.01"));
+    assert(!smkd::IsLibraryVersionNewer("01.00", "01.00"));
+    assert(!smkd::IsLibraryVersionNewer("00.99", "01.00"));
+    std::printf("SmackdLibrary self-update manifest & semver tests PASSED\n");
+}
+
 } // namespace
 
 int main() {
@@ -245,6 +270,7 @@ int main() {
     TestModsFlow();
     TestCheatsFlow();
     TestInstalledAndAltToggles();
+    TestSelfUpdateManifestAndVersion();
     std::printf("SmackdLibrary Milestone 5 tests PASSED\n");
     return 0;
 }

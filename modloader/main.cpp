@@ -397,12 +397,17 @@ void LoadMods(Ui& ui) {
         ui.modScroll = 0;
         return;
     }
+    std::string keepId;
+    if (ui.modSel >= 0 && ui.modSel < static_cast<int>(ui.visible.size())) {
+        const size_t idx = static_cast<size_t>(ui.visible[static_cast<size_t>(ui.modSel)]);
+        if (idx < ui.mods.size()) keepId = ui.mods[idx].id;
+    }
     ui.mods = ml::ScanMods(ui.paths, ui.games[static_cast<size_t>(ui.gameSel)].titleId);
     if (ui.mods.empty()) {
         ui.modSel = 0;
         ui.modScroll = 0;
     }
-    RebuildVisible(ui);
+    RebuildVisible(ui, keepId);
 }
 
 void UpdateGameCounts(Ui& ui) {
@@ -1070,7 +1075,10 @@ void PreloadBundledData() {
 void InstallBundledMenu(const ml::Paths& paths) {
     // Notification helper: always refresh the copy in /data/GoldHEN/plugins/.
     if (!gBundled.notifyPrx.empty() && EnsureDirectoryTree(paths.pluginsDir())) {
-        if (!WriteWholeFile(paths.pluginsDir() + "/" + kNotifyPluginName, gBundled.notifyPrx)) {
+        const std::string notifyDst = paths.pluginsDir() + "/" + kNotifyPluginName;
+        if (WriteWholeFile(notifyDst, gBundled.notifyPrx)) {
+            ::chmod(notifyDst.c_str(), 0777);
+        } else {
             LogMessage(LogLevel::Warn, "Could not install SmackdNotify.prx to %s", paths.pluginsDir().c_str());
         }
     }
@@ -1078,6 +1086,7 @@ void InstallBundledMenu(const ml::Paths& paths) {
     // Pack checksum manifest: the app uses it to refuse old or half-copied menu files.
     if (!gBundled.manifest.empty() && EnsureDirectoryTree(paths.homeDir) &&
         WriteWholeFile(paths.hashManifest(), gBundled.manifest)) {
+        ::chmod(paths.hashManifest().c_str(), 0666);
         LogMessage(LogLevel::Info, "Installed plugin hash manifest (%zu bytes)", gBundled.manifest.size());
     } else {
         LogMessage(LogLevel::Warn, "Could not install plugin hash manifest (preloaded %zu bytes)", gBundled.manifest.size());
@@ -1093,9 +1102,20 @@ void InstallBundledMenu(const ml::Paths& paths) {
         LogMessage(LogLevel::Warn, "Could not create %s", dst.c_str());
         return;
     }
-    bool ok = WriteWholeFile(dst + "/GetSmackd.prx", gBundled.getSmackdPrx);
-    if (!gBundled.getSmackdMeta.empty()) ok = WriteWholeFile(dst + "/meta.ini", gBundled.getSmackdMeta) && ok;
-    if (!gBundled.getSmackdControls.empty()) ok = WriteWholeFile(dst + "/controls.txt", gBundled.getSmackdControls) && ok;
+    ::chmod(dst.c_str(), 0777);
+    const std::string bundledPrxDst = dst + "/GetSmackd.prx";
+    bool ok = WriteWholeFile(bundledPrxDst, gBundled.getSmackdPrx);
+    if (ok) ::chmod(bundledPrxDst.c_str(), 0777);
+    if (!gBundled.getSmackdMeta.empty()) {
+        const std::string metaDst = dst + "/meta.ini";
+        if (WriteWholeFile(metaDst, gBundled.getSmackdMeta)) ::chmod(metaDst.c_str(), 0666);
+        else ok = false;
+    }
+    if (!gBundled.getSmackdControls.empty()) {
+        const std::string ctrlDst = dst + "/controls.txt";
+        if (WriteWholeFile(ctrlDst, gBundled.getSmackdControls)) ::chmod(ctrlDst.c_str(), 0666);
+        else ok = false;
+    }
     if (ok) {
         LogMessage(LogLevel::Info, "Refreshed bundled #Get Smackd menu in %s (%zu bytes)", dst.c_str(), gBundled.getSmackdPrx.size());
     } else {

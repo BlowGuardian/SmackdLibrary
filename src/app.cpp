@@ -15,6 +15,7 @@
 #include "mods.hpp"
 #include "platform.hpp"
 #include "queue.hpp"
+#include "self_update.hpp"
 #include "state.hpp"
 #include "theme.hpp"
 
@@ -122,6 +123,11 @@ int RunApplication(const SystemAssets& assets) {
     CatalogEngine catalogEngine;
     catalogEngine.StartRefresh(state.sources, state.cacheDir, state.caFile, state.consoleFw, state.config.favorites);
 
+    SelfUpdateManager selfUpdater;
+#ifdef __ORBIS__
+    selfUpdater.StartCheck(kLibraryVersion, state.cacheDir, state.config.downloadPath, state.caFile, state.bgftAvailable);
+#endif
+
     ModsManager modsMgr;
     state.modsMgr = &modsMgr;
     CheatsManager cheatsMgr;
@@ -168,6 +174,13 @@ int RunApplication(const SystemAssets& assets) {
         if (state.modsSnapshot.empty() && !modsMgr.IsLoading()) {
             auto ms = modsMgr.Snapshot(state.searchQuery);
             if (!ms.empty()) state.modsSnapshot = std::move(ms);
+        }
+        {
+            std::string updMsg;
+            uint32_t updCol = 0;
+            if (selfUpdater.PollToast(updMsg, updCol)) {
+                ShowToast(state, updMsg, updCol, frameStartUs, 6000000ull);
+            }
         }
         if (state.cheatsSnapshot.empty() && !cheatsMgr.IsLoading()) {
             auto cs = cheatsMgr.Snapshot(state.searchQuery, state.cheatsInstalledOnly);

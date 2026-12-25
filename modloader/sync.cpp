@@ -179,9 +179,12 @@ SyncProgress SyncModsFromGitHub(const Paths& paths,
 
     // 1. Update plugin_hashes.txt so new/updated GitHub menus pass hash validation.
     std::string hashesTxt, err;
-    if (transport.getText(kModsHashesUrl, hashesTxt, err) && !hashesTxt.empty()) {
+    if (transport.getText(kModsHashesUrl, hashesTxt, err) && hashesTxt.size() >= 64 &&
+        hashesTxt.find('\n') != std::string::npos) {
         EnsureDirectoryTree(paths.homeDir);
-        WriteWholeFile(paths.hashManifest(), hashesTxt);
+        if (WriteWholeFile(paths.hashManifest(), hashesTxt)) {
+            ::chmod(paths.hashManifest().c_str(), 0666);
+        }
         LogMessage(LogLevel::Info, "Sync: updated plugin_hashes.txt (%zu bytes)", hashesTxt.size());
     }
 
