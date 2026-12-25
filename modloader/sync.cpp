@@ -4,7 +4,6 @@
 #include "log.hpp"
 #include "sha256.hpp"
 #include "system.hpp"
-#include "update.hpp"
 #include "cJSON.h"
 
 #include <algorithm>
@@ -318,17 +317,6 @@ SyncProgress SyncModsFromGitHub(const Paths& paths,
     prog.currentMod.clear();
     notify();
     return prog;
-}
-
-SyncTransport MakeDefaultSyncTransport() {
-    SyncTransport tr;
-    tr.getText = [](const std::string& url, std::string& outBody, std::string& outErr) {
-        return FetchUrlText(url, 4ull * 1024ull * 1024ull, outBody, outErr, 25L);
-    };
-    tr.downloadFile = [](const std::string& url, const std::string& partPath, std::string& outErr) {
-        return DownloadUrlToFile(url, partPath, outErr, 300L);
-    };
-    return tr;
 }
 
 } // namespace smkd::ml
