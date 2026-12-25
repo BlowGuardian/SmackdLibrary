@@ -41,29 +41,23 @@ bool ReadWholeFile(const std::string& path, std::string& out) {
     if (!f) {
         return false;
     }
-    if (std::fseek(f, 0, SEEK_END) != 0) {
-        std::fclose(f);
-        return false;
-    }
-    long sz = std::ftell(f);
-    if (sz < 0) {
-        std::fclose(f);
-        return false;
-    }
-    if (std::fseek(f, 0, SEEK_SET) != 0) {
-        std::fclose(f);
-        return false;
-    }
-    out.resize(static_cast<size_t>(sz));
-    if (sz > 0) {
-        size_t got = std::fread(&out[0], 1, static_cast<size_t>(sz), f);
-        if (got != static_cast<size_t>(sz)) {
-            out.clear();
+    // Read in chunks until EOF. Do not trust stat() sizes or ftell() on PS4 /data.
+    char buf[65536];
+    for (;;) {
+        const size_t n = std::fread(buf, 1, sizeof(buf), f);
+        if (n > 0) {
+            out.append(buf, n);
+        }
+        if (n < sizeof(buf)) {
+            const bool err = std::ferror(f) != 0;
             std::fclose(f);
-            return false;
+            if (err) {
+                out.clear();
+                return false;
+            }
+            break;
         }
     }
-    std::fclose(f);
     return true;
 }
 

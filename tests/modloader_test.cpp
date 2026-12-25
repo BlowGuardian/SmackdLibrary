@@ -458,7 +458,7 @@ int main() {
                 CHECK(!FileExists(w.pluginsDir() + "/OldExpulsion.sprx"));
                 struct stat iniSt {};
                 if (stat(w.pluginsIni().c_str(), &iniSt) == 0) {
-                    CHECK((iniSt.st_mode & 0777) == 0644);
+                    CHECK((iniSt.st_mode & 0777) == 0666);
                 }
 
                 // Old pack copy on the PS4, but the plugin already in GoldHEN's folder is good:

@@ -414,7 +414,7 @@ void DrawUi(Canvas& c, const Ui& ui) {
     c.FillRect(0, 5, 1920, 121, pal::kBg1, 220);
 
     c.DrawText("Smackd Mod Loader", 64, 74, 44, pal::kText, 1100);
-            c.DrawText("#Get Smackd v6.9.420  ·  GTA V menu manager  ·  v01.20", 64, 108, 21, pal::kCyan, 1100);
+            c.DrawText("#Get Smackd v6.9.420  ·  GTA V menu manager  ·  v01.21", 64, 108, 21, pal::kCyan, 1100);
     {
         const std::string right = "FW " + ui.firmware + "  ·  " + ui.paths.goldhenDir;
         const int w = c.MeasureText(right, 19);
@@ -722,34 +722,57 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
 }
 
 #ifdef __ORBIS__
-// Copies the bundled #Get Smackd menu out of the PKG the first time the app runs.
-// Also refreshes the bundled meta.ini and controls.txt so older installs get the new help text.
+// Files bundled in the PKG. They MUST be read before EscapeSandbox(): after the sandbox
+// escape, /app0 (the app's own PKG content) is not reachable from the new credentials.
+struct BundledData {
+    std::string manifest;
+    std::string getSmackdPrx;
+    std::string getSmackdMeta;
+    std::string getSmackdControls;
+    std::string notifyPrx;
+};
+BundledData gBundled;
+
+void PreloadBundledData() {
+    ReadWholeFile("/app0/assets/plugin_hashes.txt", gBundled.manifest);
+    ReadWholeFile("/app0/assets/mods/default/GetSmackd/GetSmackd.prx", gBundled.getSmackdPrx);
+    ReadWholeFile("/app0/assets/mods/default/GetSmackd/meta.ini", gBundled.getSmackdMeta);
+    ReadWholeFile("/app0/assets/mods/default/GetSmackd/controls.txt", gBundled.getSmackdControls);
+    ReadWholeFile("/app0/assets/notify/SmackdNotify.prx", gBundled.notifyPrx);
+}
+
+// Writes the preloaded PKG files into /data (called after the sandbox escape).
 void InstallBundledMenu(const ml::Paths& paths) {
     // Notification helper: always refresh the copy in /data/GoldHEN/plugins/.
-    const std::string notifySrc = "/app0/assets/notify/SmackdNotify.prx";
-    if (FileExists(notifySrc) && EnsureDirectoryTree(paths.pluginsDir())) {
-        if (!ml::CopyDirectoryTree(notifySrc, paths.pluginsDir() + "/" + kNotifyPluginName)) {
+    if (!gBundled.notifyPrx.empty() && EnsureDirectoryTree(paths.pluginsDir())) {
+        if (!WriteWholeFile(paths.pluginsDir() + "/" + kNotifyPluginName, gBundled.notifyPrx)) {
             LogMessage(LogLevel::Warn, "Could not install SmackdNotify.prx to %s", paths.pluginsDir().c_str());
         }
     }
 
     // Pack checksum manifest: the app uses it to refuse old or half-copied menu files.
-    {
-        std::string manifest;
-        if (ReadWholeFile("/app0/assets/plugin_hashes.txt", manifest) && !manifest.empty() &&
-            EnsureDirectoryTree(paths.homeDir) && WriteWholeFile(paths.hashManifest(), manifest)) {
-            LogMessage(LogLevel::Info, "Installed plugin hash manifest (%zu bytes)", manifest.size());
-        } else {
-            LogMessage(LogLevel::Warn, "Could not install plugin hash manifest");
-        }
+    if (!gBundled.manifest.empty() && EnsureDirectoryTree(paths.homeDir) &&
+        WriteWholeFile(paths.hashManifest(), gBundled.manifest)) {
+        LogMessage(LogLevel::Info, "Installed plugin hash manifest (%zu bytes)", gBundled.manifest.size());
+    } else {
+        LogMessage(LogLevel::Warn, "Could not install plugin hash manifest (preloaded %zu bytes)", gBundled.manifest.size());
     }
 
     // Always refresh the bundled #Get Smackd menu + meta + controls from the PKG.
     const std::string dst = paths.modsDir + "/CUSA00419/GetSmackd";
-    const std::string src = "/app0/assets/mods/default/GetSmackd";
-    if (!FileExists(src + "/GetSmackd.prx")) return;
-    if (ml::CopyDirectoryTree(src, dst)) {
-        LogMessage(LogLevel::Info, "Refreshed bundled #Get Smackd menu in %s", dst.c_str());
+    if (gBundled.getSmackdPrx.empty()) {
+        LogMessage(LogLevel::Warn, "Bundled #Get Smackd PRX is missing from the PKG");
+        return;
+    }
+    if (!EnsureDirectoryTree(dst)) {
+        LogMessage(LogLevel::Warn, "Could not create %s", dst.c_str());
+        return;
+    }
+    bool ok = WriteWholeFile(dst + "/GetSmackd.prx", gBundled.getSmackdPrx);
+    if (!gBundled.getSmackdMeta.empty()) ok = WriteWholeFile(dst + "/meta.ini", gBundled.getSmackdMeta) && ok;
+    if (!gBundled.getSmackdControls.empty()) ok = WriteWholeFile(dst + "/controls.txt", gBundled.getSmackdControls) && ok;
+    if (ok) {
+        LogMessage(LogLevel::Info, "Refreshed bundled #Get Smackd menu in %s (%zu bytes)", dst.c_str(), gBundled.getSmackdPrx.size());
     } else {
         LogMessage(LogLevel::Warn, "Could not install bundled #Get Smackd menu to %s", dst.c_str());
     }
@@ -832,10 +855,13 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.20 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.21 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
+#ifdef __ORBIS__
+    PreloadBundledData();
+#endif
 
     if (!smkd::EscapeSandbox()) {
         smkd::LogMessage(smkd::LogLevel::Warn, "Running without sandbox escape");

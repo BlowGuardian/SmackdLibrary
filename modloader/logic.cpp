@@ -462,8 +462,10 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
 
     struct stat oldSt {};
     if (stat(paths.pluginsIni().c_str(), &oldSt) == 0) {
-        LogMessage(LogLevel::Info, "plugins.ini before: %lld bytes, mode %s",
-                   static_cast<long long>(oldSt.st_size), ModeString(oldSt.st_mode).c_str());
+        LogMessage(LogLevel::Info, "plugins.ini before: %zu bytes read, mode %s",
+                   existing.size(), ModeString(oldSt.st_mode).c_str());
+    } else {
+        LogMessage(LogLevel::Info, "plugins.ini before: not found");
     }
 
     const std::string tmpPath = paths.pluginsIni() + ".tmp";
@@ -476,12 +478,12 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
         outErr = "Cannot replace plugins.ini";
         return false;
     }
-    // Make sure the game process can read the file after the app (root) rewrote it.
-    ::chmod(paths.pluginsIni().c_str(), 0644);
+    // Open permissions like the files the working Expulsion installer leaves behind.
+    ::chmod(paths.pluginsIni().c_str(), 0666);
     struct stat iniSt {};
     if (stat(paths.pluginsIni().c_str(), &iniSt) == 0) {
-        LogMessage(LogLevel::Info, "plugins.ini after: %lld bytes, mode %s, section [%s]",
-                   static_cast<long long>(iniSt.st_size), ModeString(iniSt.st_mode).c_str(), titleId.c_str());
+        LogMessage(LogLevel::Info, "plugins.ini after: %zu bytes written, mode %s, section [%s]",
+                   result.size(), ModeString(iniSt.st_mode).c_str(), titleId.c_str());
     }
     size_t lpos = 0;
     while (lpos < result.size()) {
@@ -775,13 +777,15 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
     }
 
     if (enable) {
-        struct stat srcSt {};
-        const bool haveSrc = stat(target->pluginSrc.c_str(), &srcSt) == 0;
-        std::string srcHash;
-        const bool haveHash = Sha256FileHex(target->pluginSrc, srcHash);
-        LogMessage(LogLevel::Info, "Enabling %s: source=%s size=%lld sha256=%s", target->name.c_str(),
-                   target->pluginSrc.c_str(), haveSrc ? static_cast<long long>(srcSt.st_size) : -1LL,
-                   haveHash ? srcHash.c_str() : "(read failed)");
+        std::string srcData;
+        const bool haveSrc = ReadWholeFile(target->pluginSrc, srcData);
+        const std::string srcHash = haveSrc ? Sha256HexString(srcData) : std::string();
+        const bool haveHash = haveSrc;
+        const size_t srcSize = srcData.size();
+        srcData.clear();
+        srcData.shrink_to_fit();
+        LogMessage(LogLevel::Info, "Enabling %s: source=%s size=%zu sha256=%s", target->name.c_str(),
+                   target->pluginSrc.c_str(), srcSize, haveHash ? srcHash.c_str() : "(read failed)");
         const std::string dst = paths.pluginsDir() + "/" + target->pluginName;
         const auto expected = LoadExpectedHashes(paths);
         const auto it = expected.find(target->pluginName);
@@ -812,25 +816,33 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
             return false;
         }
         if (!reuseDst) {
+            if (!haveSrc) {
+                outErr = "Cannot read menu file: " + target->pluginSrc;
+                return false;
+            }
             if (!CopyFileContents(target->pluginSrc, dst)) {
                 outErr = "Cannot copy plugin to " + paths.pluginsDir();
                 return false;
             }
-            ::chmod(dst.c_str(), 0755);
-            struct stat dstSt {};
-            std::string dstHash;
-            const bool copiedOk = haveSrc && stat(dst.c_str(), &dstSt) == 0 &&
-                                  dstSt.st_size == srcSt.st_size && Sha256FileHex(dst, dstHash) &&
-                                  (!haveHash || dstHash == srcHash);
+            ::chmod(dst.c_str(), 0777);
+            std::string dstData;
+            const bool dstRead = ReadWholeFile(dst, dstData);
+            const bool copiedOk = dstRead && dstData.size() == srcSize &&
+                                  Sha256HexString(dstData) == srcHash;
+            const size_t dstSize = dstData.size();
+            dstData.clear();
+            dstData.shrink_to_fit();
             if (!copiedOk) {
                 outErr = "Copy check failed: " + dst + ". Copy the mod pack to the PS4 again.";
                 LogMessage(LogLevel::Warn, "Copy verify FAILED: %s", dst.c_str());
                 return false;
             }
-            LogMessage(LogLevel::Info, "Copied %s (%lld bytes, mode %s)", dst.c_str(),
-                       static_cast<long long>(dstSt.st_size), ModeString(dstSt.st_mode).c_str());
+            struct stat dstSt {};
+            const bool haveDstSt = stat(dst.c_str(), &dstSt) == 0;
+            LogMessage(LogLevel::Info, "Copied %s (%zu bytes, sha256=%s, mode %s)", dst.c_str(), dstSize,
+                       srcHash.c_str(), haveDstSt ? ModeString(dstSt.st_mode).c_str() : "?");
         } else {
-            ::chmod(dst.c_str(), 0755);
+            ::chmod(dst.c_str(), 0777);
             LogMessage(LogLevel::Info, "Kept existing good plugin %s", dst.c_str());
         }
         if (target->hasData) {
