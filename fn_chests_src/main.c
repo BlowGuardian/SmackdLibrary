@@ -8131,6 +8131,8 @@ static void umg_ensure(void) {
 }
 
 // ---- v161 Dear ImGui <-> C Bridge Implementation ---------------------------------------------------------
+static void pad_install_tapout(void);
+static void request(const Fn *f);
 static void share_options_poll_gt(void) {
     static int s_was_down = 0;
     if (!g_pc || !plausible(g_pc) || !actor_alive(g_pc)) { s_was_down = 0; return; }
