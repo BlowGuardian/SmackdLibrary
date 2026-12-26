@@ -125,7 +125,7 @@ static void *resolve_detour_target(void *fn, const char *sym)
 
 static void *find_videoout_sym(const char *sym)
 {
-    int mods[256];
+    OrbisKernelModule mods[256];
     size_t count = 0;
     if (sceKernelGetModuleList(mods, 256, &count) == 0) {
         for (size_t i = 0; i < count && i < 256; ++i) {
@@ -134,7 +134,7 @@ static void *find_videoout_sym(const char *sym)
                 return addr;
         }
     }
-    int h = sceKernelLoadStartModule("/system/common/lib/libSceVideoOut.sprx", 0, NULL, 0, NULL, NULL);
+    OrbisKernelModule h = sceKernelLoadStartModule("/system/common/lib/libSceVideoOut.sprx", 0, NULL, 0, NULL, NULL);
     if (h >= 0) {
         void *addr = NULL;
         if (sceKernelDlsym(h, sym, &addr) == 0 && addr != NULL)
