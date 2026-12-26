@@ -645,6 +645,43 @@ int main() {
         CHECK(p2.totalMatched == 2);
         CHECK(p2.updatedCount == 0);
         CHECK(p2.skippedCount == 2);
+        CHECK(p2.removedCount == 0);
+
+        // Stale mods deleted off GitHub (plus active GoldHEN copies/ini lines) must be pruned,
+        // while bundled global mods under [default] stay untouched.
+        const std::string staleDir = sp.modsDir + "/CUSA07022/WeDoItBetterFN";
+        CHECK(EnsureDirectoryTree(staleDir));
+        Write(staleDir + "/wedoitbetterfn.prx", "STALE-PRX");
+        Write(staleDir + "/meta.ini", "name=WeDoItBetter\n");
+        CHECK(EnsureDirectoryTree(sp.pluginsDir()));
+        Write(sp.pluginsDir() + "/wedoitbetterfn.prx", "STALE-PRX");
+        Write(sp.pluginsIni(),
+              "[settings]\nshow_load_notification=true\n\n[CUSA07022]\n" +
+              sp.pluginsDir() + "/wedoitbetterfn.prx\n");
+        const std::string keepDef = sp.modsDir + "/default/LocalTool";
+        CHECK(EnsureDirectoryTree(keepDef));
+        Write(keepDef + "/LocalTool.prx", "KEEP-LOCAL");
+
+        const ml::SyncProgress pPrune = ml::SyncModsFromGitHub(sp, installed, tr);
+        CHECK(pPrune.removedCount == 1);
+        CHECK(!FileExists(staleDir + "/wedoitbetterfn.prx"));
+        CHECK(!FileExists(sp.pluginsDir() + "/wedoitbetterfn.prx"));
+        std::string prunedIni;
+        CHECK(ReadWholeFile(sp.pluginsIni(), prunedIni));
+        CHECK(prunedIni.find("wedoitbetterfn.prx") == std::string::npos);
+        CHECK(prunedIni.find("[CUSA07022]") == std::string::npos);
+        CHECK(FileExists(keepDef + "/LocalTool.prx"));
+
+        // Offline / failed catalog fetch must never prune existing local mods.
+        ml::SyncTransport offlineTr = tr;
+        offlineTr.getText = [](const std::string& url, std::string& outBody, std::string& outErr) -> bool {
+            (void)url; (void)outBody;
+            outErr = "offline";
+            return false;
+        };
+        const ml::SyncProgress pOffline = ml::SyncModsFromGitHub(sp, installed, offlineTr);
+        CHECK(pOffline.removedCount == 0);
+        CHECK(FileExists(sp.modsDir + "/CUSA07022/fn_chests/fn_chests.sprx"));
 
         // ScanMods on EU Fortnite CUSA07669 must see fn_chests synced under CUSA07022 and write both regions.
         auto fnMods = ml::ScanMods(sp, "CUSA07669");

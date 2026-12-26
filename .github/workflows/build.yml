@@ -193,8 +193,8 @@ jobs:
         with:
           name: SmackdModLoader-pkg
           path: |
-            dist/SmackdModLoader_v01.26.pkg
-            dist/SmackdModLoader_v01.26.pkg.sha256
+            dist/SmackdModLoader_v01.27.pkg
+            dist/SmackdModLoader_v01.27.pkg.sha256
             smackdfpsunlock/build/SmackdFPSUnlock.prx
             smackdfpsunlock/build/SmackdFPSUnlock.elf
           retention-days: 30

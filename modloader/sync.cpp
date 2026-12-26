@@ -9,9 +9,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
+#include <dirent.h>
 #include <memory>
 #include <set>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace smkd::ml {
 namespace {
@@ -87,6 +90,177 @@ bool TitleMatchesGroup(const std::string& a, const std::string& b) {
     if (IsGtaTitleId(a) && IsGtaTitleId(b)) return true;
     if (IsFortniteTitleId(a) && IsFortniteTitleId(b)) return true;
     return false;
+}
+
+void CollectPluginNames(const std::string& path, std::set<std::string>& outNames) {
+    struct stat st {};
+    if (lstat(path.c_str(), &st) != 0) return;
+    if (S_ISREG(st.st_mode)) {
+        const size_t slash = path.find_last_of('/');
+        const std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
+        if (IsPluginFileName(base)) outNames.insert(base);
+        return;
+    }
+    if (!S_ISDIR(st.st_mode)) return;
+    DIR* d = opendir(path.c_str());
+    if (!d) return;
+    while (struct dirent* ent = readdir(d)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+        CollectPluginNames(path + "/" + ent->d_name, outNames);
+    }
+    closedir(d);
+}
+
+bool RemovePathTree(const std::string& path) {
+    struct stat st {};
+    if (lstat(path.c_str(), &st) != 0) return false;
+    if (S_ISDIR(st.st_mode)) {
+        DIR* d = opendir(path.c_str());
+        if (d) {
+            while (struct dirent* ent = readdir(d)) {
+                if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+                RemovePathTree(path + "/" + ent->d_name);
+            }
+            closedir(d);
+        }
+        return ::rmdir(path.c_str()) == 0;
+    }
+    return std::remove(path.c_str()) == 0;
+}
+
+void PrunePluginsIniPaths(const Paths& paths, const std::set<std::string>& deadPaths) {
+    if (deadPaths.empty()) return;
+    std::string ini;
+    if (!ReadWholeFile(paths.pluginsIni(), ini) || ini.empty()) return;
+
+    struct Block {
+        std::string header;
+        std::vector<std::string> lines;
+        bool hasSection = false;
+    };
+    std::vector<Block> blocks;
+    blocks.push_back(Block{});
+
+    size_t pos = 0;
+    while (pos <= ini.size()) {
+        const size_t nl = ini.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? ini.substr(pos) : ini.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? ini.size() + 1 : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const std::string t = Trim(line);
+        if (t.size() >= 3 && t.front() == '[' && t.back() == ']') {
+            Block nb;
+            nb.header = t;
+            nb.hasSection = true;
+            blocks.push_back(std::move(nb));
+        } else {
+            blocks.back().lines.push_back(line);
+        }
+    }
+
+    bool changed = false;
+    std::string rebuilt;
+    for (const auto& b : blocks) {
+        std::vector<std::string> kept;
+        for (const auto& line : b.lines) {
+            const std::string t = Trim(line);
+            if (!t.empty() && t[0] != ';') {
+                const size_t eq = t.find('=');
+                const std::string key = Trim(eq == std::string::npos ? t : t.substr(0, eq));
+                if (deadPaths.count(key) != 0) {
+                    changed = true;
+                    continue;
+                }
+            }
+            if (!t.empty() || !b.hasSection) kept.push_back(line);
+        }
+        bool hasNonEmpty = false;
+        for (const auto& l : kept) {
+            if (!Trim(l).empty()) {
+                hasNonEmpty = true;
+                break;
+            }
+        }
+        if (b.hasSection) {
+            if (!hasNonEmpty && LowerCopy(b.header) != "[settings]") {
+                changed = true;
+                continue;
+            }
+            if (!rebuilt.empty() && rebuilt.back() != '\n') rebuilt += "\n";
+            if (!rebuilt.empty()) rebuilt += "\n";
+            rebuilt += b.header + "\n";
+        }
+        for (const auto& l : kept) {
+            if (!b.hasSection && Trim(l).empty()) continue;
+            rebuilt += l + "\n";
+        }
+    }
+
+    if (changed && WriteWholeFile(paths.pluginsIni(), rebuilt)) {
+        ::chmod(paths.pluginsIni().c_str(), 0666);
+        LogMessage(LogLevel::Info, "Sync: removed deleted plugin entries from plugins.ini");
+    }
+}
+
+int PruneRemovedCatalogMods(const Paths& paths,
+                            const std::set<std::string>& keepFolderKeys,
+                            const std::set<std::string>& keepPluginNames) {
+    DIR* root = opendir(paths.modsDir.c_str());
+    if (!root) return 0;
+
+    int removed = 0;
+    std::set<std::string> deadPluginNames;
+    while (struct dirent* tent = readdir(root)) {
+        if (tent->d_name[0] == '.') continue;
+        const std::string tid(tent->d_name);
+        if (!IsGameTitleId(tid)) continue;
+
+        const std::string tidDir = paths.modsDir + "/" + tid;
+        struct stat tst {};
+        if (lstat(tidDir.c_str(), &tst) != 0 || !S_ISDIR(tst.st_mode)) continue;
+
+        DIR* td = opendir(tidDir.c_str());
+        if (!td) continue;
+        bool remaining = false;
+        while (struct dirent* ment = readdir(td)) {
+            if (std::strcmp(ment->d_name, ".") == 0 || std::strcmp(ment->d_name, "..") == 0) continue;
+            const std::string modId(ment->d_name);
+            const std::string full = tidDir + "/" + modId;
+            if (ment->d_name[0] == '.') {
+                remaining = true;
+                continue;
+            }
+            const std::string key = tid + "/" + modId;
+            if (keepFolderKeys.count(key) == 0) {
+                CollectPluginNames(full, deadPluginNames);
+                if (RemovePathTree(full)) {
+                    ++removed;
+                    LogMessage(LogLevel::Info, "Sync: pruned deleted GitHub mod %s", key.c_str());
+                } else {
+                    remaining = true;
+                }
+            } else {
+                remaining = true;
+            }
+        }
+        closedir(td);
+        if (!remaining) ::rmdir(tidDir.c_str());
+    }
+    closedir(root);
+
+    std::set<std::string> deadIniPaths;
+    for (const auto& pname : deadPluginNames) {
+        if (keepPluginNames.count(pname) != 0) continue;
+        const std::string livePath = paths.pluginsDir() + "/" + pname;
+        if (FileExists(livePath)) {
+            if (std::remove(livePath.c_str()) == 0) {
+                LogMessage(LogLevel::Info, "Sync: removed deleted plugin %s", livePath.c_str());
+            }
+        }
+        deadIniPaths.insert(livePath);
+    }
+    PrunePluginsIniPaths(paths, deadIniPaths);
+    return removed;
 }
 
 } // namespace
@@ -204,6 +378,16 @@ SyncProgress SyncModsFromGitHub(const Paths& paths,
         LogMessage(LogLevel::Warn, "Sync: catalog parse error: %s", err.c_str());
         notify();
         return prog;
+    }
+
+    if (!allMods.empty()) {
+        std::set<std::string> keepFolderKeys;
+        std::set<std::string> keepPluginNames;
+        for (const auto& m : allMods) {
+            keepFolderKeys.insert(m.primaryTitleId + "/" + m.id);
+            if (!m.pluginName.empty()) keepPluginNames.insert(m.pluginName);
+        }
+        prog.removedCount = PruneRemovedCatalogMods(paths, keepFolderKeys, keepPluginNames);
     }
 
     std::vector<RemoteModEntry> matched;

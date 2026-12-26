@@ -89,7 +89,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.26";
+constexpr const char* kAppVersion = "01.27";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -238,7 +238,8 @@ void RunModSyncWork(const std::vector<ml::GameEntry>& games, const ml::Paths& pa
         gSync.statusColor = pal::kWarn;
     } else {
         gSync.statusMsg = "GitHub sync ready: " + std::to_string(res.totalMatched) + " mod(s) for installed games (" +
-                          std::to_string(res.updatedCount) + " downloaded/updated).";
+                          std::to_string(res.updatedCount) + " updated" +
+                          (res.removedCount > 0 ? (", " + std::to_string(res.removedCount) + " removed") : "") + ").";
         gSync.statusColor = pal::kOk;
     }
     gSync.statusDirty = true;
@@ -1333,7 +1334,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.26 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.27 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

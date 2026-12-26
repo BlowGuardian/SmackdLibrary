@@ -41,6 +41,7 @@ struct SyncProgress {
     int completed = 0;
     int updatedCount = 0;
     int skippedCount = 0;
+    int removedCount = 0;
     int failedCount = 0;
     std::string currentMod;
     std::string lastError;
