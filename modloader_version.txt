@@ -1,4 +1,4 @@
-01.27
-SmackdModLoader_v01.27.pkg
-2422d95bdabe90952ca11d8260f71180c3dde8f6c74ccc48c1f854c7c7cbf8a7
-https://raw.githubusercontent.com/BlowGuardian/SmackdLibrary/main/SmackdModLoader_v01.27.pkg
+01.28
+SmackdModLoader_v01.28.pkg
+114e2501ee4890efd9f8df429ccc237d8b4da19fb594bf918cfa3bf7bca51b86
+https://raw.githubusercontent.com/BlowGuardian/SmackdLibrary/main/SmackdModLoader_v01.28.pkg
