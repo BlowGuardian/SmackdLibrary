@@ -17,8 +17,9 @@ attr_public const char *g_pluginDesc    = "Unlocks 30fps and VSync frame caps on
 attr_public const char *g_pluginAuth    = "Smackd";
 attr_public uint32_t g_pluginVersion    = 0x00000100;
 
-#define LOG_PATH   "/data/SmackdModLoader/fps_unlocker.log"
-#define MODE_PATH  "/data/SmackdModLoader/fps_vsync.txt"
+#define LOG_PATH     "/data/SmackdModLoader/fps_unlocker.log"
+#define MODE_PATH    "/data/SmackdModLoader/fps_vsync.txt"
+#define ENABLED_PATH "/data/SmackdModLoader/fps_enabled.txt"
 
 #define ORBIS_O_RDONLY 0x0000
 #define ORBIS_O_WRONLY 0x0001
@@ -58,6 +59,25 @@ static void send_notification(const char *msg)
     strncpy(req.iconUri, "cxml://psnotification/tex_icon_system", sizeof(req.iconUri) - 1);
     strncpy(req.message, msg, sizeof(req.message) - 1);
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+}
+
+static int is_enabled_flag(void)
+{
+    int fd = sceKernelOpen(ENABLED_PATH, ORBIS_O_RDONLY, 0);
+    if (fd < 0)
+        return 1; // manual [default] install without Mod Loader flag stays active
+    char buf[16];
+    int64_t n = (int64_t)sceKernelRead(fd, buf, sizeof(buf) - 1);
+    sceKernelClose(fd);
+    if (n <= 0)
+        return 1;
+    buf[(size_t)n] = '\0';
+    for (int i = 0; i < (int)n; ++i) {
+        if (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n')
+            continue;
+        return buf[i] != '0';
+    }
+    return 1;
 }
 
 static void load_mode_config(void)
@@ -234,6 +254,9 @@ int module_start(size_t argc, const void *argp)
     memset(&pinfo, 0, sizeof(pinfo));
     if (sys_sdk_proc_info(&pinfo) == 0 && strcmp(pinfo.titleid, "SMKD00003") == 0)
         return 0; // Keep Smackd Mod Loader UI at clean 60Hz VSync
+
+    if (!is_enabled_flag())
+        return 0; // Explicitly turned OFF in Smackd Mod Loader
 
     load_mode_config();
     char hdr[128];

@@ -902,7 +902,22 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
         }
     }
     if (enableHelper && !helperPluginPath.empty() && !enabled.empty()) enabled.insert(helperPluginPath);
-    return RewritePluginsIni(paths, titleId, managed, enabled, outErr);
+    if (!RewritePluginsIni(paths, titleId, managed, enabled, outErr)) return false;
+
+    if (IsGlobalTitleId(titleId)) {
+        const std::string dst = paths.pluginsDir() + "/" + target->pluginName;
+        if (!enable) {
+            // Remove the global PRX from GoldHEN's plugins dir and write the runtime kill-switch
+            // so even if GoldHEN cached [default] at boot, FPS Unlocker stays inactive on relaunch.
+            std::remove(dst.c_str());
+        }
+        EnsureDirectoryTree(paths.homeDir);
+        const std::string flagPath = paths.homeDir + "/fps_enabled.txt";
+        if (WriteWholeFile(flagPath, enable ? "1\n" : "0\n")) {
+            ::chmod(flagPath.c_str(), 0666);
+        }
+    }
+    return true;
 }
 
 const char* ModeLabel(const std::string& mode) {

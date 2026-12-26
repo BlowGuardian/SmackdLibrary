@@ -89,7 +89,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.25";
+constexpr const char* kAppVersion = "01.26";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -1208,6 +1208,23 @@ void InstallBundledMenu(const ml::Paths& paths) {
             LogMessage(LogLevel::Info, "Refreshed bundled SmackdFPSUnlock.prx in %s (%zu bytes)", fdst.c_str(), gBundled.fpsUnlockPrx.size());
         }
     }
+
+    // Keep GoldHEN's global [default] FPS Unlocker state consistent on startup:
+    // if turned off in plugins.ini, remove any lingering PRX and keep fps_enabled.txt = 0.
+    bool fpsOn = false;
+    for (const auto& gm : ml::ScanMods(paths, "default")) {
+        if (gm.pluginName == "SmackdFPSUnlock.prx" && gm.enabled) {
+            fpsOn = true;
+            break;
+        }
+    }
+    const std::string flagPath = paths.homeDir + "/fps_enabled.txt";
+    if (WriteWholeFile(flagPath, fpsOn ? "1\n" : "0\n")) {
+        ::chmod(flagPath.c_str(), 0666);
+    }
+    if (!fpsOn) {
+        std::remove((paths.pluginsDir() + "/SmackdFPSUnlock.prx").c_str());
+    }
 }
 #endif
 
@@ -1316,7 +1333,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.25 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.26 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

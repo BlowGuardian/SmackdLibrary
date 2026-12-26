@@ -677,6 +677,22 @@ int main() {
             CHECK(defIni.find("[default]") != std::string::npos);
             CHECK(defIni.find(sp.pluginsDir() + "/SmackdFPSUnlock.prx") != std::string::npos);
             CHECK(defIni.find("[CUSA07022]") != std::string::npos);
+            CHECK(FileExists(sp.pluginsDir() + "/SmackdFPSUnlock.prx"));
+            std::string fpsFlag;
+            CHECK(ReadWholeFile(sp.homeDir + "/fps_enabled.txt", fpsFlag));
+            CHECK(fpsFlag == "1\n");
+
+            // Turning FPS Unlocker OFF must remove [default], delete the GoldHEN PRX, and set fps_enabled.txt to 0.
+            auto defMods2 = ml::ScanMods(sp, "default");
+            CHECK(defMods2.size() == 1 && defMods2[0].enabled);
+            CHECK(ml::SetModEnabled(sp, "default", defMods2, "SmackdFPSUnlock", false, derr, false));
+            std::string offIni;
+            CHECK(ReadWholeFile(sp.pluginsIni(), offIni));
+            CHECK(offIni.find("[default]") == std::string::npos);
+            CHECK(offIni.find("SmackdFPSUnlock.prx") == std::string::npos);
+            CHECK(!FileExists(sp.pluginsDir() + "/SmackdFPSUnlock.prx"));
+            CHECK(ReadWholeFile(sp.homeDir + "/fps_enabled.txt", fpsFlag));
+            CHECK(fpsFlag == "0\n");
         }
     }
 
