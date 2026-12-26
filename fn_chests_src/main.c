@@ -11,12 +11,13 @@
 #include <orbis/UserService.h>
 #include <orbis/_types/pad.h>
 #include "plugin_common.h"
+#include "fn_bridge.h"
 
 attr_public const char *g_pluginName = "fn_chests";
 attr_public const char *g_pluginDesc = "Fortnite FortCheatManager caller (private server)";
 attr_public const char *g_pluginAuth = "B33";
-#define BUILD_VER "v149"
-#define BUILD_TAG "BUILD-V149 (CUSA07022 v05.31 TrueFont Z=999999 UI + No-Leak UMG + Fixed Silent Aim + Visual Skin Changer + Pixel-Locked ESP)"
+#define BUILD_VER "v161"
+#define BUILD_TAG "BUILD-V161 (CUSA07022 v05.31 #GetSmackd DearImGui + Follow-Rig + BulletTP)"
 #define BOOT_PATH "/data/GoldHEN/fn_chests_boot.txt"     // one letter per stage of plugin_load
 attr_public uint32_t g_pluginVersion = 0x00001B10;
 
@@ -220,6 +221,15 @@ static const Fn FNS[] = {
     { "skinapply",     0, 0, 0, 49 },                                            // refresh / apply selected match skin
     { "skinreset",     0, 0, 0, 50 },                                            // restore original player skin
     { "fpsunlock",     0, 0, 0, 51 },                                            // unlock FPS (GameUserSettings + Engine + cvars)
+    { "thankbus",      0, 0, 0, 52 },                                            // ServerThankBusDriver
+    { "tpmarker",      0, 0, 0, 53 },                                            // Teleport/Warp to active map marker
+    { "trophies",      0, 0, 0, 54 },                                            // ShowPlatformSpecificAchievementsScreen
+    { "destroytgt",    0, 0, 0, 55 },                                            // K2_DestroyActor on aimed world object
+    { "hidetgt",       0, 0, 0, 56 },                                            // SetActorHiddenInGame on aimed world object
+    { "conexec",       0, 0, 0, 57 },                                            // Execute selected console command
+    { "gfxcustom",     0, 0, 0, 58 },                                            // Apply custom resolution + view scale
+    { "tour5",         0, 0, 0, 59 },                                            // Quick 5-chest tour
+    { "scannow",       0, 0, 0, 60 },                                            // Rescan level actors now
 };
 #define NFNS (sizeof FNS / sizeof FNS[0])
 
@@ -864,7 +874,11 @@ static uint64_t get_vehicle(uint64_t pawn) {
 // Fortnite's teleport only works reliably while the local player is seated in a cannon (the plugin moves the
 // vehicle the player is riding). Before every teleport we verify that the player really is in a cannon; if
 // not, the running sequence pauses and resumes automatically as soon as the player is back on a cannon.
-static int g_need_cannon = 0;          // off by default unless turned on via command
+static int g_need_cannon = 0;          // off by default unless turned on via menu/command
+static int g_player_fly = 0, g_fly_spd = 2500;
+static uint64_t g_fly_applied_pawn = 0;
+static volatile float g_pad_lx = 0.0f, g_pad_ly = 0.0f;
+static volatile int g_pad_cross = 0, g_pad_l3 = 0;
 static int g_cannon_paused = 0;        // sequence is waiting for a cannon
 static uint64_t g_cannon_note = 0;
 // perf preset disabled (cvars caused screen-blocking texture artifacts on PS4)
@@ -1064,13 +1078,12 @@ static int teleport_pawn(uint64_t pawn, double x, double y, double z) {
 // step, so nothing (gravity, physics drift, server correction) bends the line.
 static double g_flypos[3]; static int g_flypos_ok = 0; static uint64_t g_fly_t = 0;
 static void fly_hold(uint64_t pawn) {
-    // Only the mounted character's movement velocity is zeroed, and that is a plain memory write (free).
-    // The cannon used to get SetPhysicsLinearVelocity(0) 20x/s here: that is a ProcessEvent + physics wake-up
-    // on the very actor we are seated in, and every one of them is a chance for the game to break the seat.
-    // Position AND rotation are re-sent every flight step / hover tick instead, which pins the cannon anyway.
     if (!plausible(pawn)) return;
     uint64_t cm = frd64(pawn + 0x2f0);                           // UCharacterMovementComponent
-    if (!plausible(cm) || !fast_ok(cm + 0xd0, 24)) return;
+    if (!plausible(cm)) return;
+    if (g_tmode == 0 && !get_vehicle(pawn) && fast_ok(cm + 0x231, 1))
+        *(volatile uint8_t *)(cm + 0x231) = 5;                   // MOVE_Flying on bare pawn so floor snap does not fight teleport
+    if (!fast_ok(cm + 0xd0, 24)) return;
     *(volatile double *)(cm + 0xd0) = 0.0;                       // UMovementComponent.Velocity (FVector, doubles)
     *(volatile double *)(cm + 0xd8) = 0.0;
     *(volatile double *)(cm + 0xe0) = 0.0;
@@ -1186,11 +1199,12 @@ static int g_tauto; static void tour_tick(void);
 static int g_esp = 0;                          // cannon ESP on/off
 static int g_esp_plr = 0, g_esp_veh = 0;       // player ESP (name + bot flag) / vehicle ESP (box + tower)
 static int g_esp_hp = 1, g_esp_skel = 1, g_esp_chest = 0, g_esp_snap = 0;   // health bars / skeleton / chests / snaplines (0=off,1=bot,2=ctr,3=top)
-static int g_esp_box = 1, g_esp_head = 1;      // player box style (0=off, 1=corner, 2=full) / head dot
+static int g_esp_box = 1, g_esp_head = 1, g_esp_chams = 0; // player box style (0=off, 1=corner, 2=full) / head dot / chams (0=off,1=outline,2=glow,3=wire)
 static int g_esp_plr_dist = 300, g_esp_world_dist = 300;   // ESP max distances in meters
 static int g_esp_ammo = 0, g_esp_drop = 0, g_esp_loot = 0;   // world ESP: ammo boxes / supply drops + llamas / loot pickups
-static int esp_any_world(void) { return g_esp || g_esp_veh || g_esp_chest || g_esp_ammo || g_esp_drop || g_esp_loot; }
-static int esp_any(void) { return esp_any_world() || g_esp_plr; }
+static int g_autopick = 0, g_autodoor = 0;
+static int esp_any_world(void) { return g_esp || g_esp_veh || g_esp_chest || g_esp_ammo || g_esp_drop || g_esp_loot || g_autopick || g_autodoor; }
+static int esp_any(void) { return esp_any_world() || g_esp_plr || g_esp_chams; }
 static void esp_tick(void);
 static void fov_tick(void);
 static void esp_draw(uint64_t cv);
@@ -1212,21 +1226,40 @@ static int g_ingame = 0; static uint64_t g_pawn_lost = 0;
 #define CTRL_ROT  0x2e0                         // AController::ControlRotation (3 doubles)
 #define AIM_PARTS 4
 static const char *const AIM_PART_NAME[AIM_PARTS] = { "HEAD", "CHEST", "PELVIS", "NEAREST" };
-#define AIM_KEYS 6
-static const char *const AIM_KEY_NAMES[AIM_KEYS] = { "L2", "R2", "L1", "R1", "L3", "R3" };
+#define AIM_KEYS 7
+static const char *const AIM_KEY_NAMES[AIM_KEYS] = { "L2", "R2", "L1", "R1", "L3", "R3", "ALWAYS" };
 static int g_aim = 0, g_aim_key = 0, g_aim_part = 0, g_aim_fov = 12, g_aim_smooth = 1;
+static int g_aim_mode = 0, g_aim_bone_off = 0, g_aim_prio = 0;           // 0=Normal 1=Silent | cm Z off | 0=Crosshair 1=Dist
 static int g_silent = 0, g_silent_part = 0, g_silent_fov = 45, g_silent_mode = 0; // silent aim (0=ON FIRE, 1=ALWAYS; 180=360deg)
 static int g_aim_vis = 1, g_aim_skip_bot = 0, g_aim_skip_dbno = 1, g_team_check = 1; // combat filters
-static int g_fov_circle = 1, g_crosshair = 0;                              // HUD reticle helpers (0=off, 1=cross, 2=dot)
+static int g_fov_circle = 1, g_fov_thick = 2, g_fov_col = 0, g_crosshair = 0; // HUD reticle helpers (fov 0=off,1=always,2=ads)
+static int g_ch_sz = 10, g_ch_gap = 4, g_ch_thk = 2, g_ch_col = 0, g_dmg_nums = 1;
 static int g_enemy_hud = 1, g_hitmarker = 1;                             // nearby enemy counter + center hitmarker/damage popup
 static int g_triggerbot = 0, g_trig_mode = 0;                            // 0=ON AIM KEY, 1=ALWAYS
 static int g_spinbot = 0, g_spinbot_spd = 720;                           // deg/s
-static int g_esp_fill = 0, g_rainbow = 0, g_esp_thick = 2;               // box fill, rainbow cycle, line thickness 1..4
-static int g_esp_wpn = 0, g_esp_kills = 0, g_streamer = 0;               // held weapon, kill count, streamer privacy
-static int g_wm_on = 1, g_wm_x = 2, g_wm_y = 2;                          // HUD watermark ON + % screen pos
+static int g_esp_fill = 0, g_rainbow = 0, g_esp_thick = 2;               // box fill, rainbow cycle, line thickness 1..5
+static int g_esp_name = 1, g_esp_dist_lbl = 1, g_arrow_esp = 0, g_clean_lbl = 1;
+static int g_vis_col = 0, g_nvis_col = 1, g_snap_thk = 1, g_rgb_chams = 0, g_stencil_id = 2;
+static int g_skel_dist = 160, g_name_dist = 300, g_wpn_dist = 200, g_arrow_dist = 300, g_simp_dist = 0;
+static int g_loot_dist = 150, g_loot_heal = 1, g_loot_wpn = 1, g_loot_min_rar = 0, g_autopick_r = 280;
+static int g_pk_mod = 0, g_pk_mult = 15, g_autopk = 0;                   // pickaxe multiplier (15 = 1.5x .. 50 = 5.0x)
+static int g_inst_revive = 0;                                            // auto/instant revive
+static int g_esp_wpn = 1, g_esp_kills = 0, g_streamer = 0;               // held weapon, kill count, streamer privacy
+static int g_wm_on = 1, g_wm_x = 2, g_wm_y = 2, g_fps_show = 1;          // HUD watermark ON + % screen pos + FPS
+static int g_bullet_tp = 1, g_open_bind = 0, g_esp_preview = 1, g_cfg_slot = 0; // v161: BulletTP, Share+Opts default, Preview, Config slot
+static uint64_t g_fn_setloc = 0x117b0058ULL, g_fn_iskeydown = 0x11ab67b8ULL, g_cls_proj = 0x135d1798ULL;
+static int g_btp_hits = 0;
+static uint32_t g_fn_sp_l = 0, g_fn_sp_r = 0;
+static int g_menu_scale = 100, g_text_scale = 100, g_menu_pos = 0, g_menu_bg_op = 94; // 0=Custom,1=Center,2=Left,3=Right
 static int g_feat_list = 1, g_fl_x = 98, g_fl_y = 2;                     // Active Feature List (ArrayList) + % screen pos
 static int g_eh_x = 50, g_eh_y = 2;                                      // Enemy Counter HUD % screen pos
 static int g_menu_x = 10, g_menu_y = 14;                                 // Menu % screen pos
+static int g_wpn_rate = 100, g_no_overheat = 0;                          // weapon rate % (100..300) + turret overheat off
+static int g_veh_fly = 0, g_marker_spd = 4500, g_marker_fly = 0;         // vehicle fly + fly vehicle to map marker
+static int g_move_style = 0, g_hold_move = 0;                            // 0=Walk,1=Fly,2=Ghost + keep asserting movement style
+static int g_esp_filter = 0, g_show_opened = 1;                          // container filter & searched state toggle
+static int g_gfx_res = 100, g_gfx_view = 100, g_console_sel = 0;
+static int g_adv_mode = 0, g_adv_tab = 0, g_menu_lvl = 0;                // 2-level nested nav (Main 11 <-> Tools 10 <-> Settings)
 static int g_fps_boost = 0, g_fps_shadows = 0, g_fps_foliage = 0;        // Safe PS4 FPS Boost settings
 static int g_fps_applied_lvl = -1;
 static int g_fps_unlock = 0, g_fps_unlock_applied = -1, g_fps_unlock_cvars = 0; // 0=OFF, 1=120 FPS, 2=UNLIMITED
@@ -1277,7 +1310,7 @@ static uint64_t g_aim_write_last = 0;
 static uint64_t g_fn_gpvp = 0, g_fn_hitnotify = 0;  // GetPlayerViewPoint / OnDisplayHitNotify UFunctions
 static uint64_t g_gpvp_hits = 0, g_hitnotify_hits = 0;
 static int g_fov_chg = 0, g_fov_orig = 0, g_fov_done = 0, g_fov_logged = 0;   // camera FOV changer
-static volatile uint64_t g_pad_r2_until = 0;    // keep silent aim alive ~120 ms after the trigger
+static volatile uint64_t g_pad_r2_until = 0;    // keep silent aim alive ~200 ms after the trigger
 static volatile uint32_t g_pad_buttons = 0;
 static uint64_t g_viewpt_calls = 0, g_viewpt_hits = 0;
 static uint64_t g_aim_lock_ps = 0, g_aim_lock_until = 0;
@@ -1313,6 +1346,9 @@ static void gvp_nat_hook(void *self, double *loc, double *rot);
 static void install_gvp_native(void);
 static Detour g_det_vp;
 static double g_silent_rot[2];                  // pitch/yaw applied only inside ProcessEvent
+static double g_silent_proj_spd = 0.0;
+static float g_silent_proj_grav = 0.0f;
+static int silent_trigger_ok(void);
 static double g_silent_pt[3];                   // world position of the silent-aim target
 static uint64_t g_fn_firerot = 0, g_fn_projvals = 0, g_fn_projvals_tgt = 0, g_fn_lw_dmg = 0;
 static uint64_t g_fn_pawn_tgt = 0, g_fn_pawn_defrot = 0, g_fn_cam_tgt = 0;
@@ -1448,16 +1484,18 @@ static void kick_guard_tick(void) {
     pad_inject(ORBIS_PAD_BUTTON_SQUARE, 150);
 }
 static void flight_guard(void) {
-    if (g_tauto) return;
+    if (g_tauto || g_player_fly) return;
     if (!g_grav_zeroed && !g_nograv_n && !g_noclip_n) return;
     logf_("fly: no run active - gravity/collision restored (pawn %lx, veh %d, noclip %d)", get_pawn(), g_nograv_n, g_noclip_n);
     tour_stop_gravity(0);
 }
 static void umg_ensure(void);
+static void share_options_poll_gt(void);
 static void auto_tick(void) {
     ph(PH_TICK);
     life_gate();                                        // death / lobby: suspend before anything else
     match_quick();
+    if (g_open_bind == 0) share_options_poll_gt();
     ph(PH_WORLD);
     world_guard();
     ph(PH_TICK);
@@ -1891,6 +1929,8 @@ static void tour_tick(void) {
             g_ti++; g_tphase = 0; g_tnext = t; return;
         }
         if (fly_step(pawn, p[0], p[1], p[2] + TP_LIFT, 90.0)) {
+            g_hover[0] = p[0]; g_hover[1] = p[1]; g_hover[2] = p[2] + TP_LIFT;
+            g_hover_ok = 1; g_hover_next = t;
             g_tphase = 2; g_tnext = t + FLY_SETTLE_MS; return;
         }
         if (++g_flyn % 10 == 0) {
@@ -1916,7 +1956,16 @@ static void tour_tick(void) {
         double d = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
         int under = (pp[2] < p[2] - 1200.0) || (pp[2] < -3000.0 && p[2] > -1000.0);   // fell through the floor
         if (!in_world(pp[0], pp[1], pp[2]) || d > 6000.0 || under) {
-            if (g_instant && g_tp_tries < 8) { g_tphase = 1; g_tnext = t + 60; return; }   // retry, like the PC tool
+            if (g_instant && g_tp_tries < 8) { g_tphase = 1; g_tnext = t + 60; return; }
+            if (!g_instant && g_tp_tries < 3) {
+                g_tp_tries++;
+                fly_hold(pawn);
+                teleport_pawn(pawn, p[0], p[1], p[2] + TP_LIFT);
+                g_hover[0] = p[0]; g_hover[1] = p[1]; g_hover[2] = p[2] + TP_LIFT;
+                g_hover_ok = 1; g_hover_next = t;
+                g_tnext = t + 45;
+                return;
+            }
             logf_("tour: %d/%d bad landing (pawn %.0f %.0f %.0f, chest %.0f %.0f %.0f, %.0f uu%s)",
                   g_ti + 1, g_tn, pp[0], pp[1], pp[2], p[0], p[1], p[2], d, under ? ", UNDER THE MAP" : "");
             tour_recover(pawn);
@@ -1988,16 +2037,9 @@ static uint64_t g_esp_cv = 0;
 static int g_fov_calib_log = 0;
 static double g_cb_f[3], g_cb_r[3], g_cb_u[3], g_cb_k;
 static int g_cb_w = 0, g_cb_h = 0, g_cb_ok = 0;
-static uint64_t g_umg_w = 0, g_umg_pc = 0, g_umg_paint_ms = 0, g_umg_try_ms = 0;
-static uint64_t g_slate_font = 0, g_slate_font_try = 0;
-static uint32_t g_slate_tf = 0;
-static uint8_t g_umg_ctx[0x30];
-static int g_umg_painting = 0, g_umg_sw = 1920, g_umg_sh = 1080;
-static double g_umg_dpi = 1.0;
+static uint64_t g_umg_w = 0, g_umg_pc = 0, g_umg_paint_ms = 0, g_umg_try_ms = 0, g_endplay_ms = 0;
 static int fn_matches(uint64_t fn, uint64_t obj);
-static void umg_ensure(void);
 static void umg_detach(void);
-static void umg_paint_draw(void *params);
 static int g_draw_n = 0, g_draw_ok = 0, g_in_draw = 0;
 static uint64_t g_menu_since = 0;
 static volatile uint64_t g_tapout_until = 0;   // keep the game deaf for a moment after the menu closes
@@ -2067,70 +2109,6 @@ static uint64_t find_font(void) {
     for (uint64_t o = 0x28; o < 0x400; o += 8) { uint64_t f = rd64(g_eng + o); if (obj_is_class(f, "Font")) { logf_("menu: font at engine+%lx (scan)", o); return f; } }
     return 0;
 }
-static int font_typeface_of(uint64_t f, uint32_t *out_tf) {
-    if (!plausible(f) || !fast_ok(f + 0x160, 8)) return 0;
-    uint8_t cache = *(volatile uint8_t *)(f + 0x30);
-    if (cache != 1) return 0;                            // Slate DrawTextFormatted requires FontCacheType == Runtime (1)
-    uint64_t data = frd64(f + 0x140);                    // CompositeFont.DefaultTypeface.Fonts.Data
-    int32_t cnt = *(volatile int32_t *)(f + 0x148);
-    if (plausible(data) && cnt > 0 && cnt < 64 && readable(data, 8)) {
-        if (out_tf) *out_tf = *(volatile uint32_t *)data;
-        return 1;
-    }
-    data = frd64(f + 0x150);                             // FallbackTypeface.Typeface.Fonts.Data
-    cnt = *(volatile int32_t *)(f + 0x158);
-    if (plausible(data) && cnt > 0 && cnt < 64 && readable(data, 8)) {
-        if (out_tf) *out_tf = *(volatile uint32_t *)data;
-        return 1;
-    }
-    return 0;
-}
-static uint64_t find_slate_font(void) {
-    if (g_slate_font && plausible(g_slate_font) && actor_alive(g_slate_font)) return g_slate_font;
-    uint64_t now = now_ms();
-    if (g_slate_font_try && now - g_slate_font_try < 1500) return 0;
-    g_slate_font_try = now;
-    if (!g_eng && !resolve_engine()) return 0;
-    static const uint64_t eoffs[6] = { 0x50, 0x70, 0x30, 0x90, 0xb0, 0xd0 };
-    for (int i = 0; i < 6; i++) {
-        uint64_t f = rd64(g_eng + eoffs[i]);
-        uint32_t tf = 0;
-        if (obj_is_class(f, "Font") && font_typeface_of(f, &tf)) {
-            g_slate_font = f; g_slate_tf = tf;
-            char nm[64] = "", tfn[64] = ""; obj_name(f, nm, sizeof nm); fname_str(tf, tfn, sizeof tfn);
-            logf_("ui: slate font %lx '%s' (engine+%lx, typeface '%s')", f, nm, eoffs[i], tfn);
-            return f;
-        }
-    }
-    // Scan GObjects for any Runtime composite UFont (e.g., Burbank / Roboto / Noto) loaded by Fortnite UMG.
-    uint64_t chunks = rd64(A_GOBJECTS);
-    uint64_t fcls = 0x11921818ULL;
-    if (plausible(chunks) && readable(fcls, 8)) {
-        for (int ci = 0; ci < 64; ci++) {
-            uint64_t chunk = rd64(chunks + ci * 8);
-            if (!plausible(chunk) || !readable(chunk, 65536ULL * 24)) break;
-            for (int i = 0; i < 65536; i++) {
-                const uint8_t *it = (const uint8_t *)(chunk + (uint64_t)i * 24);
-                uint64_t q0 = *(const uint64_t *)it;
-                if (!q0 || (q0 & 0x1020000000000000ULL)) continue;
-                uint64_t obj = ((q0 & 0x3fff00000000ULL) | *(const uint32_t *)(it + 8)) << 3;
-                if (!plausible(obj) || !fast_ok(obj + OBJ_CLASS, 8)) continue;
-                if (*(volatile uint64_t *)(obj + OBJ_CLASS) != fcls) continue;
-                uint32_t tf = 0;
-                if (font_typeface_of(obj, &tf)) {
-                    char nm[64] = "", tfn[64] = ""; obj_name(obj, nm, sizeof nm); fname_str(tf, tfn, sizeof tfn);
-                    if (strstr(nm, "Default__")) continue;
-                    g_slate_font = obj; g_slate_tf = tf;
-                    logf_("ui: slate font %lx '%s' (gobjects, typeface '%s')", obj, nm, tfn);
-                    return obj;
-                }
-            }
-        }
-    }
-    logf_("ui: no runtime UFont found yet (engine+70=%lx cache=%d)",
-          g_font, (plausible(g_font) && fast_ok(g_font + 0x31, 1)) ? *(volatile uint8_t *)(g_font + 0x30) : -1);
-    return 0;
-}
 static uint64_t find_canvas(uint64_t hud) {
     uint64_t c = rd64(hud + g_canvas_off);
     if (obj_is_class(c, "canvas")) return c;
@@ -2172,27 +2150,14 @@ static void resolve_canvas_fns(uint64_t canvas) {
 }
 
 static void get_cv_size(uint64_t cv, int *sw, int *sh) {
-    int w = (g_umg_painting || !cv) ? g_umg_sw : *(volatile int *)(cv + 0x40);
-    int h = (g_umg_painting || !cv) ? g_umg_sh : *(volatile int *)(cv + 0x44);
+    int w = cv ? *(volatile int *)(cv + 0x40) : 1920;
+    int h = cv ? *(volatile int *)(cv + 0x44) : 1080;
     if (w < 640 || w > 7680) w = 1920;
     if (h < 360 || h > 4320) h = 1080;
     *sw = w; *sh = h;
 }
 static void c_line_raw(double x1, double y1, double x2, double y2, double th, LC c, int aa) {
-    if (g_umg_painting) {
-        uint64_t cdo = 0x11038c2ed0ULL;
-        if (!readable(0x11c18b50ULL, 8)) return;
-        double s = g_umg_dpi > 0.2 ? g_umg_dpi : 1.0;
-        uint8_t p[0x68] __attribute__((aligned(16))); memset(p, 0, sizeof p);
-        memcpy(p, g_umg_ctx, 0x30);
-        V2 a = { x1 / s, y1 / s }, b = { x2 / s, y2 / s };
-        *(V2 *)(p + 0x30) = a; *(V2 *)(p + 0x40) = b;
-        *(LC *)(p + 0x50) = c;
-        p[0x60] = (uint8_t)(aa ? 1 : 0);
-        *(float *)(p + 0x64) = (float)(th / s);
-        call_pe2(cdo, 0x11c18b50ULL, p);             // WidgetBlueprintLibrary::DrawLine
-        return;
-    }
+    (void)aa;
     uint8_t p[0x38] __attribute__((aligned(16))); memset(p, 0, sizeof p);
     V2 a = { x1, y1 }, b = { x2, y2 };
     *(V2 *)(p + 0x00) = a; *(V2 *)(p + 0x10) = b;
@@ -2203,112 +2168,27 @@ static void c_line(double x1, double y1, double x2, double y2, double th, LC c) 
     c_line_raw(x1, y1, x2, y2, th, c, 1);
 }
 static void c_box(double x, double y, double w, double h, double th, LC c) {
-    if (g_umg_painting) {
-        c_line_raw(x, y, x + w, y, th, c, 1);
-        c_line_raw(x + w, y, x + w, y + h, th, c, 1);
-        c_line_raw(x + w, y + h, x, y + h, th, c, 1);
-        c_line_raw(x, y + h, x, y, th, c, 1);
-        return;
-    }
     uint8_t p[0x38] __attribute__((aligned(16))); memset(p, 0, sizeof p);
     V2 a = { x, y }, b = { w, h };
     *(V2 *)(p + 0x00) = a; *(V2 *)(p + 0x10) = b;
     *(float *)(p + 0x20) = (float)th; *(LC *)(p + 0x24) = c;
     call_pe2(g_canvas, g_cfn_box, p);
 }
-// Real Slate TrueType FText cache + DrawTextFormatted (0x11c19920) renderer for Z=999999 UMG overlay
-typedef struct { uint64_t hash; char str[96]; uint8_t ftext[16]; uint8_t ok; } FTextSlot;
-static FTextSlot g_ft_cache[256];
-static int g_ft_dyn = 0;
-
-static void ftext_make(const char *s, uint8_t out[16]) {
-    memset(out, 0, 16);
-    if (!s || !s[0]) return;
-    uint64_t ktl = 0x110386e838ULL;                   // Default__KismetTextLibrary
-    if (!readable(ktl + OBJ_CLASS, 8) || !readable(0x11a24828ULL, 8)) return;
-    static uint16_t cwbuf[256];
-    int n = 0; while (s[n] && n < 250) { cwbuf[n] = (uint16_t)(uint8_t)s[n]; n++; } cwbuf[n] = 0;
-    uint8_t cp[0x20] __attribute__((aligned(16))); memset(cp, 0, sizeof cp);
-    *(uint64_t *)(cp + 0x00) = (uint64_t)cwbuf;
-    *(int32_t *)(cp + 0x08) = n + 1;
-    *(int32_t *)(cp + 0x0c) = 256;
-    call_pe2(ktl, 0x11a24828ULL, cp);                 // UKismetTextLibrary::Conv_StringToText
-    memcpy(out, cp + 0x10, 16);
-}
-static void ftext_cached(const char *s, uint8_t out[16]) {
-    uint64_t h = 14695981039346656037ULL;
-    size_t len = 0;
-    while (s[len] && len < 95) { h ^= (unsigned char)s[len]; h *= 1099511628211ULL; len++; }
-    unsigned idx = (unsigned)(h & 255u);
-    for (int probe = 0; probe < 8; probe++) {
-        FTextSlot *sl = &g_ft_cache[(idx + (unsigned)probe) & 255u];
-        if (!sl->ok) {
-            sl->hash = h; snprintf(sl->str, sizeof sl->str, "%s", s);
-            ftext_make(s, sl->ftext); sl->ok = 1;
-            memcpy(out, sl->ftext, 16);
-            return;
-        }
-        if (sl->hash == h && strncmp(sl->str, s, sizeof sl->str - 1) == 0) {
-            memcpy(out, sl->ftext, 16);
-            return;
-        }
-    }
-    FTextSlot *dyn = &g_ft_cache[240 + (g_ft_dyn++ & 15)];
-    dyn->hash = h; snprintf(dyn->str, sizeof dyn->str, "%s", s);
-    ftext_make(s, dyn->ftext); dyn->ok = 1;
-    memcpy(out, dyn->ftext, 16);
-}
 static void c_text_ex(const char *s, double x, double y, double scale, LC c, LC sh, int cx, int cy) {
-    if (g_umg_painting) {
-        uint64_t cdo = 0x11038c2ed0ULL;               // Default__WidgetBlueprintLibrary
-        if (!g_slate_font) find_slate_font();
-        uint64_t sf = g_slate_font ? g_slate_font : g_font;
-        if (!sf || !readable(0x11c19920ULL, 8)) return;
-        int n = 0; while (s[n]) n++;
-        if (!n) return;
-        double dp = g_umg_dpi > 0.2 ? g_umg_dpi : 1.0;
-        int32_t fsz = (int32_t)(14.5 * scale + 0.5);
-        if (fsz < 9) fsz = 9; if (fsz > 32) fsz = 32;
-        double est_w = (double)n * (double)fsz * 0.54;
-        double est_h = (double)fsz * 1.25;
-        double tx = cx ? (x - est_w * 0.5) : x;
-        double ty = cy ? (y - est_h * 0.5) : y;
-        uint8_t ftxt[16]; ftext_cached(s, ftxt);
-        uint8_t p[0x70] __attribute__((aligned(16)));
-        if (sh.a > 0.1f && scale >= 0.80) {
-            memset(p, 0, sizeof p);
-            memcpy(p, g_umg_ctx, 0x30);
-            memcpy(p + 0x30, ftxt, 16);
-            *(V2 *)(p + 0x40) = (V2){ (tx + 1.0) / dp, (ty + 1.0) / dp };
-            *(uint64_t *)(p + 0x50) = sf;
-            *(int32_t *)(p + 0x58) = fsz;
-            *(uint32_t *)(p + 0x5c) = g_slate_tf;
-            *(LC *)(p + 0x60) = sh;
-            call_pe2(cdo, 0x11c19920ULL, p);         // WidgetBlueprintLibrary::DrawTextFormatted shadow
-        }
-        memset(p, 0, sizeof p);
-        memcpy(p, g_umg_ctx, 0x30);
-        memcpy(p + 0x30, ftxt, 16);
-        *(V2 *)(p + 0x40) = (V2){ tx / dp, ty / dp };
-        *(uint64_t *)(p + 0x50) = sf;
-        *(int32_t *)(p + 0x58) = fsz;
-        *(uint32_t *)(p + 0x5c) = g_slate_tf;
-        *(LC *)(p + 0x60) = c;
-        call_pe2(cdo, 0x11c19920ULL, p);             // WidgetBlueprintLibrary::DrawTextFormatted
-        return;
-    }
     static uint16_t wbuf[256];
     int n = 0; while (s[n] && n < 250) { wbuf[n] = (uint16_t)(uint8_t)s[n]; n++; } wbuf[n] = 0;
+    double draw_x = x;
+    if (cx == 2) draw_x -= (double)n * 8.1 * scale;
     uint8_t p[0x88] __attribute__((aligned(16))); memset(p, 0, sizeof p);
     *(uint64_t *)(p + 0x00) = g_font;
     *(uint64_t *)(p + 0x08) = (uint64_t)wbuf; *(int32_t *)(p + 0x10) = n + 1; *(int32_t *)(p + 0x14) = 256;
-    *(double *)(p + 0x18) = x; *(double *)(p + 0x20) = y;
+    *(double *)(p + 0x18) = draw_x; *(double *)(p + 0x20) = y;
     *(double *)(p + 0x28) = scale; *(double *)(p + 0x30) = scale;
     *(LC *)(p + 0x38) = c;
     *(float *)(p + 0x48) = 0.0f;
     *(LC *)(p + 0x4c) = sh;
     *(double *)(p + 0x60) = 1.0; *(double *)(p + 0x68) = 1.0;
-    p[0x70] = (uint8_t)(cx ? 1 : 0);
+    p[0x70] = (uint8_t)(cx == 1 ? 1 : 0);
     p[0x71] = (uint8_t)(cy ? 1 : 0);
     p[0x72] = 0;
     call_pe2(g_canvas, g_cfn_text, p);
@@ -2317,11 +2197,8 @@ static void c_text(const char *s, double x, double y, double scale, LC c, LC sh)
     c_text_ex(s, x, y, scale, c, sh, 0, 0);
 }
 
-// Bounded solid rectangle using horizontal scanlines so DrawLine endpoint cap
-// padding never bleeds outside [x, x+w] x [y, y+h].
 static void c_fill(double x, double y, double w, double h, LC c) {
-    if (w <= 0.0 || h <= 0.0) return;
-    if (!g_umg_painting && !g_cfn_line) return;
+    if (w <= 0.0 || h <= 0.0 || !g_cfn_line) return;
     double step = h < 12.0 ? h : 12.0;
     double pad = (w > step) ? (step * 0.5) : 0.0;
     double x1 = x + pad, x2 = x + w - pad;
@@ -2330,8 +2207,45 @@ static void c_fill(double x, double y, double w, double h, LC c) {
         double rem = (y + h) - yy;
         double th = rem < step ? rem : step;
         double cy = yy + th * 0.5;
-        if (g_umg_painting) c_line_raw(x1, cy, x2, cy, th, c, 0);
-        else c_line(x1, cy, x2, cy, th, c);
+        c_line(x1, cy, x2, cy, th, c);
+    }
+}
+static void c_fill_round(double x, double y, double w, double h, double r, LC c) {
+    if (w <= 0.0 || h <= 0.0 || !g_cfn_line) return;
+    if (r < 1.5) { c_fill(x, y, w, h, c); return; }
+    if (r > w * 0.48) r = w * 0.48;
+    if (r > h * 0.48) r = h * 0.48;
+    c_fill(x, y + r, w, h - r * 2.0, c);
+    int ir = (int)(r + 0.5);
+    if (ir < 1) ir = 1;
+    double strip_h = r / (double)ir;
+    for (int i = 0; i < ir; i++) {
+        double dy = r - ((double)i + 0.5) * strip_h;
+        double dx = r - __builtin_sqrt(r * r - dy * dy > 0.0 ? r * r - dy * dy : 0.0);
+        double sx1 = x + dx, sx2 = x + w - dx;
+        if (sx2 > sx1) {
+            c_line(sx1, y + ((double)i + 0.5) * strip_h, sx2, y + ((double)i + 0.5) * strip_h, strip_h + 0.45, c);
+            c_line(sx1, y + h - ((double)i + 0.5) * strip_h, sx2, y + h - ((double)i + 0.5) * strip_h, strip_h + 0.45, c);
+        }
+    }
+}
+static void c_box_round(double x, double y, double w, double h, double r, double th, LC c) {
+    if (w <= 0.0 || h <= 0.0 || !g_cfn_line) return;
+    if (r < 1.5) { c_box(x, y, w, h, th, c); return; }
+    if (r > w * 0.48) r = w * 0.48;
+    if (r > h * 0.48) r = h * 0.48;
+    c_line(x + r, y, x + w - r, y, th, c);
+    c_line(x + r, y + h, x + w - r, y + h, th, c);
+    c_line(x, y + r, x, y + h - r, th, c);
+    c_line(x + w, y + r, x + w, y + h - r, th, c);
+    static const double S4[5] = { 0.0, 0.38268343, 0.70710678, 0.92387953, 1.0 };
+    static const double C4[5] = { 1.0, 0.92387953, 0.70710678, 0.38268343, 0.0 };
+    double cx0 = x + r, cx1 = x + w - r, cy0 = y + r, cy1 = y + h - r;
+    for (int i = 0; i < 4; i++) {
+        c_line(cx0 - r * C4[i], cy0 - r * S4[i], cx0 - r * C4[i+1], cy0 - r * S4[i+1], th, c);
+        c_line(cx1 + r * S4[i], cy0 - r * C4[i], cx1 + r * S4[i+1], cy0 - r * C4[i+1], th, c);
+        c_line(cx1 + r * C4[i], cy1 + r * S4[i], cx1 + r * C4[i+1], cy1 + r * S4[i+1], th, c);
+        c_line(cx0 - r * S4[i], cy1 + r * C4[i], cx0 - r * S4[i+1], cy1 + r * C4[i+1], th, c);
     }
 }
 static void c_corner_box(double x, double y, double w, double h, double th, LC c) {
@@ -2368,18 +2282,68 @@ static void settings_apply_kv(const char *k, int v) {
     else if (!strcmp(k, "no_spread"))     g_no_spread = v ? 1 : 0;
     else if (!strcmp(k, "autofire"))      g_autofire = v ? 1 : 0;
     else if (!strcmp(k, "ads_air"))       g_ads_air = v ? 1 : 0;
+    else if (!strcmp(k, "aim_mode"))      { g_aim_mode = (v >= 0 && v <= 1) ? v : 0; g_aim_key = g_aim_key; }
+    else if (!strcmp(k, "aim_bone_off"))  g_aim_bone_off = (v >= -20 && v <= 20) ? v : 0;
+    else if (!strcmp(k, "aim_prio"))      g_aim_prio = (v >= 0 && v <= 1) ? v : 0;
+    else if (!strcmp(k, "fov_thick"))     g_fov_thick = (v >= 1 && v <= 5) ? v : 2;
+    else if (!strcmp(k, "fov_col"))       g_fov_col = (v >= 0 && v <= 6) ? v : 0;
     else if (!strcmp(k, "esp_plr"))       g_esp_plr = v ? 1 : 0;
     else if (!strcmp(k, "esp_box"))       g_esp_box = (v >= 0 && v <= 2) ? v : 1;
     else if (!strcmp(k, "esp_hp"))        g_esp_hp = v ? 1 : 0;
     else if (!strcmp(k, "esp_skel"))      g_esp_skel = v ? 1 : 0;
     else if (!strcmp(k, "esp_head"))      g_esp_head = v ? 1 : 0;
+    else if (!strcmp(k, "esp_name"))      g_esp_name = v ? 1 : 0;
+    else if (!strcmp(k, "esp_dist_lbl"))  g_esp_dist_lbl = v ? 1 : 0;
+    else if (!strcmp(k, "arrow_esp"))     g_arrow_esp = v ? 1 : 0;
+    else if (!strcmp(k, "clean_lbl"))     g_clean_lbl = v ? 1 : 0;
+    else if (!strcmp(k, "vis_col"))       g_vis_col = (v >= 0 && v <= 7) ? v : 0;
+    else if (!strcmp(k, "nvis_col"))      g_nvis_col = (v >= 0 && v <= 7) ? v : 1;
+    else if (!strcmp(k, "snap_thk"))      g_snap_thk = (v >= 1 && v <= 4) ? v : 1;
+    else if (!strcmp(k, "rgb_chams"))     g_rgb_chams = v ? 1 : 0;
+    else if (!strcmp(k, "stencil_id"))    g_stencil_id = (v >= 1 && v <= 7) ? v : 2;
+    else if (!strcmp(k, "skel_dist"))     g_skel_dist = (v >= 0 && v <= 1000) ? v : 160;
+    else if (!strcmp(k, "name_dist"))     g_name_dist = (v >= 0 && v <= 1500) ? v : 300;
+    else if (!strcmp(k, "wpn_dist"))      g_wpn_dist = (v >= 0 && v <= 1000) ? v : 200;
+    else if (!strcmp(k, "arrow_dist"))    g_arrow_dist = (v >= 0 && v <= 1000) ? v : 300;
+    else if (!strcmp(k, "simp_dist"))     g_simp_dist = (v >= 0 && v <= 800) ? v : 0;
+    else if (!strcmp(k, "loot_dist"))     g_loot_dist = (v >= 30 && v <= 500) ? v : 150;
+    else if (!strcmp(k, "loot_heal"))     g_loot_heal = v ? 1 : 0;
+    else if (!strcmp(k, "loot_wpn"))      g_loot_wpn = v ? 1 : 0;
+    else if (!strcmp(k, "loot_min_rar"))  g_loot_min_rar = (v >= 0 && v <= 4) ? v : 0;
+    else if (!strcmp(k, "autopick"))      g_autopick = v ? 1 : 0;
+    else if (!strcmp(k, "autopick_r"))    g_autopick_r = (v >= 150 && v <= 500) ? v : 280;
+    else if (!strcmp(k, "pk_mod"))        g_pk_mod = v ? 1 : 0;
+    else if (!strcmp(k, "pk_mult"))       g_pk_mult = (v >= 10 && v <= 50) ? v : 15;
+    else if (!strcmp(k, "autopk"))        g_autopk = v ? 1 : 0;
+    else if (!strcmp(k, "ch_sz"))         g_ch_sz = (v >= 4 && v <= 24) ? v : 10;
+    else if (!strcmp(k, "ch_gap"))        g_ch_gap = (v >= 0 && v <= 12) ? v : 4;
+    else if (!strcmp(k, "ch_thk"))        g_ch_thk = (v >= 1 && v <= 4) ? v : 2;
+    else if (!strcmp(k, "ch_col"))        g_ch_col = (v >= 0 && v <= 6) ? v : 0;
+    else if (!strcmp(k, "dmg_nums"))      g_dmg_nums = v ? 1 : 0;
+    else if (!strcmp(k, "inst_revive"))   g_inst_revive = v ? 1 : 0;
+    else if (!strcmp(k, "autodoor"))      g_autodoor = v ? 1 : 0;
+    else if (!strcmp(k, "menu_scale"))    g_menu_scale = (v >= 70 && v <= 130) ? v : 100;
+    else if (!strcmp(k, "text_scale"))    g_text_scale = (v >= 80 && v <= 140) ? v : 100;
+    else if (!strcmp(k, "menu_pos"))      g_menu_pos = (v >= 0 && v <= 3) ? v : 0;
+    else if (!strcmp(k, "menu_bg_op"))    g_menu_bg_op = (v >= 55 && v <= 100) ? v : 94;
+    else if (!strcmp(k, "fps_show"))      g_fps_show = v ? 1 : 0;
+    else if (!strcmp(k, "wpn_rate"))      g_wpn_rate = (v >= 100 && v <= 300) ? v : 100;
+    else if (!strcmp(k, "no_overheat"))   g_no_overheat = v ? 1 : 0;
+    else if (!strcmp(k, "veh_fly"))       g_veh_fly = v ? 1 : 0;
+    else if (!strcmp(k, "marker_spd"))    g_marker_spd = (v >= 1500 && v <= 8000) ? v : 4500;
+    else if (!strcmp(k, "move_style"))    g_move_style = (v >= 0 && v <= 2) ? v : 0;
+    else if (!strcmp(k, "hold_move"))     g_hold_move = v ? 1 : 0;
+    else if (!strcmp(k, "esp_filter"))    g_esp_filter = (v >= 0 && v <= 4) ? v : 0;
+    else if (!strcmp(k, "show_opened"))   g_show_opened = v ? 1 : 0;
+    else if (!strcmp(k, "gfx_res"))       g_gfx_res = (v >= 50 && v <= 100) ? v : 100;
+    else if (!strcmp(k, "gfx_view"))      g_gfx_view = (v >= 50 && v <= 150) ? v : 100;
     else if (!strcmp(k, "esp_snap"))      g_esp_snap = (v >= 0 && v <= 3) ? v : 0;
-    else if (!strcmp(k, "esp_plr_dist"))  g_esp_plr_dist = (v >= 50 && v <= 600) ? v : 300;
+    else if (!strcmp(k, "esp_plr_dist"))  g_esp_plr_dist = (v == 0 || (v >= 50 && v <= 2000)) ? v : 300;
     else if (!strcmp(k, "enemy_hud"))     g_enemy_hud = v ? 1 : 0;
     else if (!strcmp(k, "hitmarker"))     g_hitmarker = v ? 1 : 0;
-    else if (!strcmp(k, "fov_circle"))    g_fov_circle = v ? 1 : 0;
-    else if (!strcmp(k, "crosshair"))     g_crosshair = (v >= 0 && v <= 2) ? v : 0;
-    else if (!strcmp(k, "fov_chg"))       g_fov_chg = (v == 0 || (v >= 60 && v <= 130)) ? v : 0;
+    else if (!strcmp(k, "fov_circle"))    g_fov_circle = (v >= 0 && v <= 2) ? v : 1;
+    else if (!strcmp(k, "crosshair"))     g_crosshair = (v >= 0 && v <= 3) ? v : 0;
+    else if (!strcmp(k, "fov_chg"))       g_fov_chg = (v == 0 || (v >= 60 && v <= 140)) ? v : 0;
     else if (!strcmp(k, "esp_chest"))     g_esp_chest = v ? 1 : 0;
     else if (!strcmp(k, "esp_ammo"))      g_esp_ammo = v ? 1 : 0;
     else if (!strcmp(k, "esp_drop"))      g_esp_drop = v ? 1 : 0;
@@ -2388,6 +2352,8 @@ static void settings_apply_kv(const char *k, int v) {
     else if (!strcmp(k, "esp_cannon"))    g_esp = v ? 1 : 0;
     else if (!strcmp(k, "esp_wld_dist"))  g_esp_world_dist = (v >= 50 && v <= 800) ? v : 300;
     else if (!strcmp(k, "size_pct"))      g_size_pct = (v >= 35 && v <= 300) ? v : 100;
+    else if (!strcmp(k, "player_fly"))    g_player_fly = v ? 1 : 0;
+    else if (!strcmp(k, "fly_spd"))       g_fly_spd = (v >= 1000 && v <= 6000) ? v : 2500;
     else if (!strcmp(k, "self_hidden"))   g_self_hidden = v ? 1 : 0;
     else if (!strcmp(k, "fast_build"))    g_fast_build = v ? 1 : 0;
     else if (!strcmp(k, "turn_pct"))      g_turn_pct = (v >= 100 && v <= 300) ? v : 100;
@@ -2395,6 +2361,7 @@ static void settings_apply_kv(const char *k, int v) {
     else if (!strcmp(k, "aura_r"))        g_aura_r = (v >= 100 && v <= 2000) ? (double)v : 320.0;
     else if (!strcmp(k, "instant"))       g_instant = v ? 1 : 0;
     else if (!strcmp(k, "tstep"))         g_tstep = (v >= 100 && v <= 5000) ? (uint64_t)v : 200ULL;
+    else if (!strcmp(k, "need_cannon"))   g_need_cannon = v ? 1 : 0;
     else if (!strcmp(k, "kickguard"))     g_kickguard = v ? 1 : 0;
     else if (!strcmp(k, "trig"))          g_triggerbot = v ? 1 : 0;
     else if (!strcmp(k, "trig_mode"))     g_trig_mode = v ? 1 : 0;
@@ -2402,8 +2369,9 @@ static void settings_apply_kv(const char *k, int v) {
     else if (!strcmp(k, "spin_spd"))      g_spinbot_spd = (v >= 180 && v <= 3600) ? v : 720;
     else if (!strcmp(k, "esp_fill"))      g_esp_fill = v ? 1 : 0;
     else if (!strcmp(k, "rainbow"))       g_rainbow = v ? 1 : 0;
-    else if (!strcmp(k, "esp_thick"))     g_esp_thick = (v >= 1 && v <= 4) ? v : 2;
+    else if (!strcmp(k, "esp_thick"))     g_esp_thick = (v >= 1 && v <= 5) ? v : 2;
     else if (!strcmp(k, "esp_wpn"))       g_esp_wpn = v ? 1 : 0;
+    else if (!strcmp(k, "esp_chams"))     g_esp_chams = (v >= 0 && v <= 3) ? v : 0;
     else if (!strcmp(k, "esp_kills"))     g_esp_kills = v ? 1 : 0;
     else if (!strcmp(k, "streamer"))      g_streamer = v ? 1 : 0;
     else if (!strcmp(k, "wm_on"))         g_wm_on = v ? 1 : 0;
@@ -2420,51 +2388,78 @@ static void settings_apply_kv(const char *k, int v) {
     else if (!strcmp(k, "fps_shad"))      g_fps_shadows = v ? 1 : 0;
     else if (!strcmp(k, "fps_fol"))       g_fps_foliage = v ? 1 : 0;
     else if (!strcmp(k, "fps_unlock"))    { g_fps_unlock = (v >= 0 && v <= 2) ? v : 0; g_fps_unlock_applied = -1; g_fps_unlock_cvars = 0; }
+    else if (!strcmp(k, "bullet_tp"))     g_bullet_tp = v ? 1 : 0;
+    else if (!strcmp(k, "open_bind"))     g_open_bind = (v >= 0 && v < 4) ? v : 0;
+    else if (!strcmp(k, "esp_preview"))   g_esp_preview = v ? 1 : 0;
 }
-static char s_cfg_buf[3072];
-static int settings_save(void) {
+static void settings_slot_path(int slot, char *out, size_t max) {
+    if (slot == 1)      snprintf(out, max, "%s/fn_chests_legit.cfg", g_fs_base);
+    else if (slot == 2) snprintf(out, max, "%s/fn_chests_rage.cfg", g_fs_base);
+    else                snprintf(out, max, "%s", g_settings_path);
+}
+static char s_cfg_buf[4096];
+static int settings_save_slot(int slot) {
     int n = snprintf(s_cfg_buf, sizeof s_cfg_buf,
-        "autoload=%d\ntheme=%d\naim=%d\naim_key=%d\nsilent=%d\nsilent_mode=%d\n"
-        "aim_part=%d\nsilent_part=%d\naim_fov=%d\nsilent_fov=%d\naim_smooth=%d\n"
-        "aim_vis=%d\nteam_check=%d\nskip_bot=%d\nskip_dbno=%d\n"
-        "trig=%d\ntrig_mode=%d\nspin=%d\nspin_spd=%d\n"
+        "autoload=%d\ntheme=%d\naim=%d\naim_mode=%d\naim_key=%d\nsilent=%d\nsilent_mode=%d\nbullet_tp=%d\n"
+        "open_bind=%d\nesp_preview=%d\n"
+        "aim_part=%d\nsilent_part=%d\naim_fov=%d\nsilent_fov=%d\naim_smooth=%d\naim_bone_off=%d\naim_prio=%d\n"
+        "aim_vis=%d\nteam_check=%d\nskip_bot=%d\nskip_dbno=%d\nfov_circle=%d\nfov_thick=%d\nfov_col=%d\n"
+        "trig=%d\ntrig_mode=%d\nspin=%d\nspin_spd=%d\nwpn_rate=%d\nno_overheat=%d\n"
         "no_recoil=%d\nno_spread=%d\nautofire=%d\nads_air=%d\n"
         "esp_plr=%d\nesp_box=%d\nesp_fill=%d\nrainbow=%d\nesp_thick=%d\n"
-        "esp_hp=%d\nesp_skel=%d\nesp_head=%d\nesp_snap=%d\nesp_wpn=%d\nesp_kills=%d\nesp_plr_dist=%d\n"
-        "fps_boost=%d\nfps_shad=%d\nfps_fol=%d\nfps_unlock=%d\n"
-        "wm_on=%d\nwm_x=%d\nwm_y=%d\nfeat_list=%d\nfl_x=%d\nfl_y=%d\n"
-        "enemy_hud=%d\neh_x=%d\neh_y=%d\nmenu_x=%d\nmenu_y=%d\n"
-        "hitmarker=%d\nfov_circle=%d\ncrosshair=%d\nfov_chg=%d\nstreamer=%d\n"
-        "esp_chest=%d\nesp_ammo=%d\nesp_drop=%d\nesp_loot=%d\nesp_veh=%d\nesp_cannon=%d\nesp_wld_dist=%d\n"
-        "size_pct=%d\nself_hidden=%d\nfast_build=%d\nturn_pct=%d\n"
-        "aura=%d\naura_r=%d\ninstant=%d\ntstep=%u\nkickguard=%d\n",
-        g_cfg_autoload, g_theme, g_aim, g_aim_key, g_silent, g_silent_mode,
-        g_aim_part, g_silent_part, g_aim_fov, g_silent_fov, g_aim_smooth,
-        g_aim_vis, g_team_check, g_aim_skip_bot, g_aim_skip_dbno,
-        g_triggerbot, g_trig_mode, g_spinbot, g_spinbot_spd,
+        "esp_hp=%d\nesp_skel=%d\nesp_head=%d\nesp_name=%d\nesp_dist_lbl=%d\narrow_esp=%d\nclean_lbl=%d\n"
+        "vis_col=%d\nnvis_col=%d\nsnap_thk=%d\nrgb_chams=%d\nstencil_id=%d\n"
+        "esp_snap=%d\nesp_wpn=%d\nesp_kills=%d\nesp_chams=%d\nesp_plr_dist=%d\n"
+        "skel_dist=%d\nname_dist=%d\nwpn_dist=%d\narrow_dist=%d\nsimp_dist=%d\n"
+        "loot_dist=%d\nloot_heal=%d\nloot_wpn=%d\nloot_min_rar=%d\nautopick=%d\nautopick_r=%d\n"
+        "pk_mod=%d\npk_mult=%d\nautopk=%d\n"
+        "crosshair=%d\nch_sz=%d\nch_gap=%d\nch_thk=%d\nch_col=%d\nhitmarker=%d\ndmg_nums=%d\n"
+        "fps_boost=%d\nfps_shad=%d\nfps_fol=%d\nfps_unlock=%d\ngfx_res=%d\ngfx_view=%d\n"
+        "wm_on=%d\nwm_x=%d\nwm_y=%d\nfps_show=%d\nfeat_list=%d\nfl_x=%d\nfl_y=%d\n"
+        "enemy_hud=%d\neh_x=%d\neh_y=%d\nmenu_x=%d\nmenu_y=%d\nmenu_scale=%d\ntext_scale=%d\nmenu_pos=%d\nmenu_bg_op=%d\n"
+        "fov_chg=%d\nstreamer=%d\ninst_revive=%d\nautodoor=%d\n"
+        "esp_chest=%d\nesp_ammo=%d\nesp_drop=%d\nesp_loot=%d\nesp_veh=%d\nesp_cannon=%d\nesp_wld_dist=%d\nesp_filter=%d\nshow_opened=%d\n"
+        "size_pct=%d\nplayer_fly=%d\nfly_spd=%d\nveh_fly=%d\nmarker_spd=%d\nmove_style=%d\nhold_move=%d\nself_hidden=%d\nfast_build=%d\nturn_pct=%d\n"
+        "aura=%d\naura_r=%d\ninstant=%d\ntstep=%u\nneed_cannon=%d\nkickguard=%d\n",
+        g_cfg_autoload, g_theme, g_aim, g_aim_mode, g_aim_key, g_silent, g_silent_mode, g_bullet_tp,
+        g_open_bind, g_esp_preview,
+        g_aim_part, g_silent_part, g_aim_fov, g_silent_fov, g_aim_smooth, g_aim_bone_off, g_aim_prio,
+        g_aim_vis, g_team_check, g_aim_skip_bot, g_aim_skip_dbno, g_fov_circle, g_fov_thick, g_fov_col,
+        g_triggerbot, g_trig_mode, g_spinbot, g_spinbot_spd, g_wpn_rate, g_no_overheat,
         g_no_recoil, g_no_spread, g_autofire, g_ads_air,
         g_esp_plr, g_esp_box, g_esp_fill, g_rainbow, g_esp_thick,
-        g_esp_hp, g_esp_skel, g_esp_head, g_esp_snap, g_esp_wpn, g_esp_kills, g_esp_plr_dist,
-        g_fps_boost, g_fps_shadows, g_fps_foliage, g_fps_unlock,
-        g_wm_on, g_wm_x, g_wm_y, g_feat_list, g_fl_x, g_fl_y,
-        g_enemy_hud, g_eh_x, g_eh_y, g_menu_x, g_menu_y,
-        g_hitmarker, g_fov_circle, g_crosshair, g_fov_chg, g_streamer,
-        g_esp_chest, g_esp_ammo, g_esp_drop, g_esp_loot, g_esp_veh, g_esp, g_esp_world_dist,
-        g_size_pct, g_self_hidden, g_fast_build, g_turn_pct,
-        g_aura, (int)g_aura_r, g_instant, (unsigned)g_tstep, g_kickguard);
+        g_esp_hp, g_esp_skel, g_esp_head, g_esp_name, g_esp_dist_lbl, g_arrow_esp, g_clean_lbl,
+        g_vis_col, g_nvis_col, g_snap_thk, g_rgb_chams, g_stencil_id,
+        g_esp_snap, g_esp_wpn, g_esp_kills, g_esp_chams, g_esp_plr_dist,
+        g_skel_dist, g_name_dist, g_wpn_dist, g_arrow_dist, g_simp_dist,
+        g_loot_dist, g_loot_heal, g_loot_wpn, g_loot_min_rar, g_autopick, g_autopick_r,
+        g_pk_mod, g_pk_mult, g_autopk,
+        g_crosshair, g_ch_sz, g_ch_gap, g_ch_thk, g_ch_col, g_hitmarker, g_dmg_nums,
+        g_fps_boost, g_fps_shadows, g_fps_foliage, g_fps_unlock, g_gfx_res, g_gfx_view,
+        g_wm_on, g_wm_x, g_wm_y, g_fps_show, g_feat_list, g_fl_x, g_fl_y,
+        g_enemy_hud, g_eh_x, g_eh_y, g_menu_x, g_menu_y, g_menu_scale, g_text_scale, g_menu_pos, g_menu_bg_op,
+        g_fov_chg, g_streamer, g_inst_revive, g_autodoor,
+        g_esp_chest, g_esp_ammo, g_esp_drop, g_esp_loot, g_esp_veh, g_esp, g_esp_world_dist, g_esp_filter, g_show_opened,
+        g_size_pct, g_player_fly, g_fly_spd, g_veh_fly, g_marker_spd, g_move_style, g_hold_move, g_self_hidden, g_fast_build, g_turn_pct,
+        g_aura, (int)g_aura_r, g_instant, (unsigned)g_tstep, g_need_cannon, g_kickguard);
     if (n <= 0 || n >= (int)sizeof s_cfg_buf) return 0;
-    int fd = sceKernelOpen(g_settings_path, 0x0001 | 0x0200 | 0x0400, 0666);
-    if (fd < 0) fd = sceKernelOpen("/data/GoldHEN/fn_chests_settings.cfg", 0x0001 | 0x0200 | 0x0400, 0666);
+    char spath[128];
+    settings_slot_path(slot, spath, sizeof spath);
+    int fd = sceKernelOpen(spath, 0x0001 | 0x0200 | 0x0400, 0666);
+    if (fd < 0 && slot == 0) fd = sceKernelOpen("/data/GoldHEN/fn_chests_settings.cfg", 0x0001 | 0x0200 | 0x0400, 0666);
     if (fd < 0) { snprintf(g_cfg_status, sizeof g_cfg_status, "ERR SAVE"); return 0; }
     int w = (int)sceKernelWrite(fd, s_cfg_buf, (size_t)n);
     sceKernelClose(fd);
     snprintf(g_cfg_status, sizeof g_cfg_status, w == n ? "SAVED" : "SHORT");
-    logf_("cfg: saved %d bytes to %s", n, g_settings_path);
+    logf_("cfg: saved %d bytes to %s", n, spath);
     return w == n;
 }
-static void settings_load(int startup) {
-    int fd = sceKernelOpen(g_settings_path, 0x0000, 0);
-    if (fd < 0) fd = sceKernelOpen("/data/GoldHEN/fn_chests_settings.cfg", 0x0000, 0);
+static int settings_save(void) { return settings_save_slot(g_cfg_slot); }
+static void settings_load_slot(int startup, int slot) {
+    char spath[128];
+    settings_slot_path(slot, spath, sizeof spath);
+    int fd = sceKernelOpen(spath, 0x0000, 0);
+    if (fd < 0 && slot == 0) fd = sceKernelOpen("/data/GoldHEN/fn_chests_settings.cfg", 0x0000, 0);
     if (fd < 0) { snprintf(g_cfg_status, sizeof g_cfg_status, "NONE"); return; }
     int r = (int)sceKernelRead(fd, s_cfg_buf, sizeof s_cfg_buf - 1);
     sceKernelClose(fd);
@@ -2498,55 +2493,92 @@ static void settings_load(int startup) {
     }
     if (g_fov_chg) { g_fov_orig = 0; g_fov_applied = 0; g_fov_logged = 0; }
     snprintf(g_cfg_status, sizeof g_cfg_status, "LOADED");
-    logf_("cfg: loaded settings from %s (aim=%d silent=%d plr=%d size=%d)", g_settings_path, g_aim, g_silent, g_esp_plr, g_size_pct);
+    logf_("cfg: loaded settings from %s (aim=%d silent=%d plr=%d size=%d)", spath, g_aim, g_silent, g_esp_plr, g_size_pct);
 }
+static void settings_load(int startup) { settings_load_slot(startup, 0); }
 static void settings_reset_defaults(void) {
-    g_theme = 0;
-    g_aim = 0; g_aim_key = 0; g_silent = 0; g_silent_mode = 0;
+    g_theme = 0; g_bullet_tp = 1; g_open_bind = 0; g_esp_preview = 1;
+    g_aim = 0; g_aim_mode = 0; g_aim_key = 0; g_silent = 0; g_silent_mode = 0;
     g_aim_part = 0; g_silent_part = 0; g_aim_fov = 12; g_silent_fov = 45; g_aim_smooth = 1;
+    g_aim_bone_off = 0; g_aim_prio = 0;
     g_aim_vis = 1; g_team_check = 1; g_aim_skip_bot = 0; g_aim_skip_dbno = 1;
-    g_no_recoil = 0; g_no_spread = 0; g_autofire = 0; g_ads_air = 0;
+    g_no_recoil = 0; g_no_spread = 0; g_autofire = 0; g_ads_air = 0; g_wpn_rate = 100; g_no_overheat = 0;
     g_triggerbot = 0; g_trig_mode = 0; g_spinbot = 0; g_spinbot_spd = 720;
     g_esp_plr = 0; g_esp_box = 1; g_esp_fill = 0; g_rainbow = 0; g_esp_thick = 2;
-    g_esp_hp = 1; g_esp_skel = 1; g_esp_head = 1; g_esp_snap = 0; g_esp_wpn = 0; g_esp_kills = 0; g_esp_plr_dist = 300;
+    g_esp_hp = 1; g_esp_skel = 1; g_esp_head = 1; g_esp_name = 1; g_esp_dist_lbl = 1; g_arrow_esp = 0; g_clean_lbl = 1;
+    g_vis_col = 0; g_nvis_col = 1; g_snap_thk = 1; g_rgb_chams = 0; g_stencil_id = 2;
+    g_esp_snap = 0; g_esp_wpn = 1; g_esp_kills = 0; g_esp_chams = 0; g_esp_plr_dist = 300;
+    g_skel_dist = 160; g_name_dist = 300; g_wpn_dist = 200; g_arrow_dist = 300; g_simp_dist = 0;
+    g_loot_dist = 150; g_loot_heal = 1; g_loot_wpn = 1; g_loot_min_rar = 0; g_autopick = 0; g_autopick_r = 280;
+    g_pk_mod = 0; g_pk_mult = 15; g_autopk = 0;
     g_fps_boost = 0; g_fps_shadows = 0; g_fps_foliage = 0; g_fps_applied_lvl = -1;
-    g_fps_unlock = 0; g_fps_unlock_applied = -1; g_fps_unlock_cvars = 0;
-    g_wm_on = 1; g_wm_x = 2; g_wm_y = 2; g_feat_list = 1; g_fl_x = 98; g_fl_y = 2;
-    g_eh_x = 50; g_eh_y = 2; g_menu_x = 10; g_menu_y = 14;
-    g_enemy_hud = 1; g_hitmarker = 1; g_fov_circle = 1; g_crosshair = 0; g_fov_chg = 0; g_streamer = 0;
+    g_fps_unlock = 0; g_fps_unlock_applied = -1; g_fps_unlock_cvars = 0; g_gfx_res = 100; g_gfx_view = 100;
+    g_wm_on = 1; g_wm_x = 2; g_wm_y = 2; g_fps_show = 1; g_feat_list = 1; g_fl_x = 98; g_fl_y = 2;
+    g_eh_x = 50; g_eh_y = 2; g_menu_x = 10; g_menu_y = 14; g_menu_scale = 100; g_text_scale = 100; g_menu_pos = 0; g_menu_bg_op = 94;
+    g_enemy_hud = 1; g_hitmarker = 1; g_dmg_nums = 1; g_fov_circle = 1; g_fov_thick = 2; g_fov_col = 0;
+    g_crosshair = 0; g_ch_sz = 10; g_ch_gap = 4; g_ch_thk = 2; g_ch_col = 0; g_fov_chg = 0; g_streamer = 0;
+    g_inst_revive = 0; g_autodoor = 0;
     g_esp_chest = 0; g_esp_ammo = 0; g_esp_drop = 0; g_esp_loot = 0; g_esp_veh = 0; g_esp = 0; g_esp_world_dist = 300;
-    g_size_pct = 100; g_self_hidden = 0; g_fast_build = 0; g_turn_pct = 100; g_cm_freecam = 0;
-    g_aura = 0; g_aura_r = 320.0; g_instant = 0; g_tstep = 200ULL; g_kickguard = 1;
+    g_esp_filter = 0; g_show_opened = 1;
+    g_size_pct = 100; g_player_fly = 0; g_fly_spd = 2500; g_veh_fly = 0; g_marker_spd = 4500; g_marker_fly = 0;
+    g_move_style = 0; g_hold_move = 0; g_self_hidden = 0; g_fast_build = 0; g_turn_pct = 100; g_cm_freecam = 0;
+    g_aura = 0; g_aura_r = 320.0; g_instant = 0; g_tstep = 200ULL; g_need_cannon = 0; g_kickguard = 1;
     snprintf(g_cfg_status, sizeof g_cfg_status, "RESET");
 }
 
 enum { MI_TOGGLE = 0, MI_VALUE = 1, MI_ACTION = 2 };
 enum {
-    // COMBAT
-    ACT_AIM = 0, ACT_AIM_KEY, ACT_SILENT, ACT_SILENT_MODE, ACT_AIM_PART, ACT_SILENT_PART, ACT_AIM_FOV, ACT_SILENT_FOV,
-    ACT_AIM_SMOOTH, ACT_AIM_VIS, ACT_TEAM_CHK, ACT_SKIP_BOT, ACT_SKIP_DBNO,
-    ACT_TRIG, ACT_TRIG_MODE, ACT_SPINBOT, ACT_SPIN_SPD,
-    // WEAPON
-    ACT_NO_RECOIL, ACT_NO_SPREAD, ACT_AUTOFIRE, ACT_ADS_AIR,
-    // VISUALS
-    ACT_ESP_PLR, ACT_ESP_BOX, ACT_ESP_FILL, ACT_RAINBOW, ACT_ESP_THICK, ACT_ESP_HP, ACT_ESP_SKEL, ACT_ESP_HEAD,
-    ACT_ESP_SNAP, ACT_ESP_WPN, ACT_ESP_KILLS, ACT_ESP_DIST, ACT_CAM_FOV,
-    ACT_FPS_BOOST, ACT_FPS_SHAD, ACT_FPS_FOL, ACT_FPS_UNLOCK,
-    // WORLD
-    ACT_ESP_CHEST, ACT_ESP_AMMO, ACT_ESP_DROP, ACT_ESP_LOOT, ACT_ESP_VEH, ACT_ESP_CANNON, ACT_WORLD_DIST,
-    // PLAYER
-    ACT_SIZE_MULT, ACT_SELF_HIDE, ACT_FAST_BUILD, ACT_TURN_SPD, ACT_FREECAM,
-    ACT_SKIN_SEL, ACT_SKIN_APPLY, ACT_SKIN_RESET,
-    // CHESTS
-    ACT_AURA, ACT_AURA_R, ACT_TOUR, ACT_TOUR_MODE, ACT_CHEST_SPD, ACT_TP_CHEST, ACT_RESET_VIS, ACT_KICK_GUARD,
-    // HUD
-    ACT_WM_ON, ACT_WM_X, ACT_WM_Y, ACT_FL_ON, ACT_FL_X, ACT_FL_Y,
-    ACT_ENEMY_HUD, ACT_EH_X, ACT_EH_Y, ACT_MENU_X, ACT_MENU_Y,
-    ACT_HITMARKER, ACT_FOV_CIRCLE, ACT_CROSSHAIR, ACT_STREAMER,
-    // MISC
-    ACT_MENU_THEME, ACT_STOP_ALL,
-    // CONFIG
-    ACT_CFG_SAVE, ACT_CFG_LOAD, ACT_CFG_AUTOLOAD, ACT_CFG_RESET
+    // 1. AIM
+    ACT_AIM = 0, ACT_AIM_MODE, ACT_AIM_KEY, ACT_AIM_PART, ACT_AIM_SMOOTH, ACT_AIM_BONE_OFF,
+    ACT_AIM_VIS, ACT_AIM_PRIO, ACT_TEAM_CHK, ACT_SKIP_BOT, ACT_SKIP_DBNO, ACT_TRIG, ACT_TRIG_MODE,
+    // 2. AIM FOV
+    ACT_AIM_FOV, ACT_SILENT_FOV, ACT_FOV_CIRCLE, ACT_FOV_THICK, ACT_FOV_COL, ACT_SPINBOT, ACT_SPIN_SPD,
+    // 3. PLAYER ESP
+    ACT_ESP_PLR, ACT_ESP_BOX, ACT_ESP_SKEL, ACT_ESP_HEAD, ACT_ESP_NAME, ACT_ESP_DIST_LBL,
+    ACT_ESP_HP, ACT_ESP_WPN, ACT_ESP_KILLS, ACT_ARROW_ESP, ACT_ESP_SNAP, ACT_CLEAN_LBL,
+    // 4. ESP STYLE
+    ACT_VIS_COL, ACT_NVIS_COL, ACT_RAINBOW, ACT_ESP_THICK, ACT_SNAP_THK, ACT_ESP_CHAMS, ACT_RGB_CHAMS, ACT_ESP_FILL,
+    // 5. ESP RANGE
+    ACT_ESP_DIST, ACT_SKEL_DIST, ACT_NAME_DIST, ACT_WPN_DIST, ACT_ARROW_DIST, ACT_SIMP_DIST,
+    // 6. LOOT
+    ACT_ESP_LOOT, ACT_LOOT_DIST, ACT_ESP_AMMO, ACT_LOOT_HEAL, ACT_LOOT_WPN, ACT_LOOT_RAR,
+    ACT_AUTOPICK, ACT_AUTOPICK_R, ACT_ESP_CHEST, ACT_ESP_DROP, ACT_AURA,
+    // 7. PICKAXE
+    ACT_PK_MOD, ACT_PK_MULT, ACT_AUTOPK,
+    // 8. CROSSHAIR
+    ACT_CROSSHAIR, ACT_CH_SZ, ACT_CH_GAP, ACT_CH_THK, ACT_CH_COL, ACT_HITMARKER, ACT_DMG_NUMS,
+    // 9. PLAYER
+    ACT_INST_REVIVE, ACT_CAM_FOV, ACT_AUTODOOR, ACT_PLAYER_FLY, ACT_FLY_SPD, ACT_SIZE_MULT,
+    ACT_SELF_HIDE, ACT_FAST_BUILD, ACT_TURN_SPD,
+    // 10. INTERFACE
+    ACT_MENU_SCALE, ACT_TEXT_SCALE, ACT_MENU_POS, ACT_MENU_BG_OP, ACT_FPS_SHOW, ACT_MENU_THEME,
+    ACT_WM_ON, ACT_FL_ON, ACT_ENEMY_HUD, ACT_STREAMER,
+    ACT_WM_X, ACT_WM_Y, ACT_FL_X, ACT_FL_Y, ACT_EH_X, ACT_EH_Y, ACT_MENU_X, ACT_MENU_Y,
+    // 11. ADVANCED entry + Tools 1..10
+    ACT_OPEN_ADV,
+    // ADV 1: WEAPONS
+    ACT_WPN_RATE, ACT_NO_RECOIL, ACT_NO_OVERHEAT, ACT_NO_SPREAD, ACT_AUTOFIRE, ACT_ADS_AIR,
+    // ADV 2: VEHICLE
+    ACT_VEH_FLY, ACT_FLY_VEH_MARKER, ACT_MARKER_SPD, ACT_WARP_VEH_MARKER, ACT_TP_FOOT_MARKER,
+    ACT_GOTO_CANNON, ACT_CANNON_REQ, ACT_KICK_GUARD, ACT_WATER_GUARD, ACT_SEAT_LOCK,
+    // ADV 3: WORLD
+    ACT_MOVE_STYLE, ACT_HOLD_MOVE, ACT_DESTROY_TGT, ACT_HIDE_TGT,
+    ACT_TOUR, ACT_TOUR_MODE, ACT_CHEST_SPD, ACT_TP_CHEST, ACT_AURA_R,
+    // ADV 4: GRAPHICS
+    ACT_FPS_BOOST, ACT_GFX_RES, ACT_GFX_VIEW, ACT_GFX_APPLY, ACT_FPS_UNLOCK, ACT_FPS_SHAD, ACT_FPS_FOL,
+    // ADV 5: CONTAINER ESP
+    ACT_ESP_FILTER, ACT_STENCIL_ID, ACT_SHOW_OPENED, ACT_WORLD_DIST, ACT_ESP_VEH, ACT_ESP_CANNON,
+    // ADV 6: CONSOLE
+    ACT_CON_SEL, ACT_CON_RUN,
+    // ADV 7: SERVER REQUEST
+    ACT_TROPHIES, ACT_THANK_BUS, ACT_GIVE_MATS, ACT_FULL_KIT, ACT_GOOD_WPNS, ACT_TP_ZONE,
+    ACT_FORCE_REVIVE, ACT_GOD_MODE, ACT_INF_AMMO, ACT_INF_MATS,
+    // ADV 8: LOBBY / MAPS
+    ACT_FREECAM, ACT_RESPAWN, ACT_CLEAR_FOG, ACT_CFG_SAVE, ACT_CFG_LOAD, ACT_CFG_AUTOLOAD, ACT_CFG_RESET, ACT_STOP_ALL,
+    // ADV 9: COSMETICS
+    ACT_SKIN_SEL, ACT_SKIN_APPLY, ACT_SKIN_RESET, ACT_BIG_HEAD,
+    // ADV 10: LEVEL SEQUENCE
+    ACT_TOWER, ACT_TOWER_H, ACT_RESET_VIS, ACT_SCAN_NOW, ACT_TOUR5
 };
 typedef struct {
     const char *label;
@@ -2555,222 +2587,451 @@ typedef struct {
     uint8_t act;
 } MenuItem;
 
-#define MENU_TABS      9
-#define MENU_VIEW_ROWS 10
+#define MENU_TABS      11
+#define ADV_TABS       10
+#define MENU_VIEW_ROWS 11
 #define MENU_THEMES    5
 static const char *const MENU_THEME_NAMES[MENU_THEMES] = { "SMACKD", "CYBER", "CRIMSON", "EMERALD", "GOLD" };
-static const char *const MENU_TAB_NAMES[MENU_TABS] = { "COMBAT", "WEAPON", "VISUALS", "WORLD", "PLAYER", "CHESTS", "HUD", "MISC", "CONFIG" };
-static const MenuItem MENU_COMBAT[] = {
-    { "Aimbot",             "Hold chosen Aimbot Key to lock onto enemies",  MI_TOGGLE, ACT_AIM },
-    { "Aimbot Key",         "Controller button held to activate Aimbot",    MI_VALUE,  ACT_AIM_KEY },
-    { "Silent Aim",         "Bullets hit target in FOV without camera lock",MI_TOGGLE, ACT_SILENT },
-    { "Silent Trigger",     "Fire-only (R2) or always active",              MI_VALUE,  ACT_SILENT_MODE },
-    { "Aimbot Bone",        "Preferred aimbot target bone",                 MI_VALUE,  ACT_AIM_PART },
-    { "Silent Bone",        "Preferred silent aim target bone",             MI_VALUE,  ACT_SILENT_PART },
-    { "Aimbot FOV",         "Aimbot acquisition radius in degrees",         MI_VALUE,  ACT_AIM_FOV },
-    { "Silent FOV",         "Silent cone (180 deg = 360 around you)",       MI_VALUE,  ACT_SILENT_FOV },
-    { "Aim Smoothing",      "Lower = snappier lock (INST = instant snap)",  MI_VALUE,  ACT_AIM_SMOOTH },
-    { "Visible Only",       "Only target rendered/visible un-occluded foes",MI_TOGGLE, ACT_AIM_VIS },
-    { "Team Check",         "Ignore teammates in Aimbot & Player ESP",      MI_TOGGLE, ACT_TEAM_CHK },
-    { "Skip Bots",          "Ignore AI bots when acquiring targets",        MI_TOGGLE, ACT_SKIP_BOT },
-    { "Skip Knocked",       "Ignore DBNO / downed enemies",                 MI_TOGGLE, ACT_SKIP_DBNO },
-    { "Triggerbot",         "Auto-press R2 when visible enemy at reticle",  MI_TOGGLE, ACT_TRIG },
-    { "Triggerbot Mode",    "Fire only while Aim Key held or Always",       MI_VALUE,  ACT_TRIG_MODE },
-    { "Spinbot",            "Spin character yaw continuously (anti-aim)",   MI_TOGGLE, ACT_SPINBOT },
-    { "Spinbot Speed",      "Rotation speed in degrees per second",         MI_VALUE,  ACT_SPIN_SPD },
+static const char *const MENU_TAB_NAMES[MENU_TABS] = {
+    "AIM", "AIM FOV", "PLAYER ESP", "ESP STYLE", "ESP RANGE", "LOOT", "PICKAXE", "CROSSHAIR", "PLAYER", "INTERFACE", "ADVANCED"
 };
-static const MenuItem MENU_WEAPON[] = {
-    { "No Recoil",          "Disable Athena camera/offset weapon recoil",   MI_TOGGLE, ACT_NO_RECOIL },
-    { "No Spread Override", "Reset per-bullet spread & override spread",    MI_TOGGLE, ACT_NO_SPREAD },
-    { "Auto-Fire Trigger",  "Auto-fire when crosshair hits an enemy",       MI_TOGGLE, ACT_AUTOFIRE },
-    { "ADS Always / Air",   "Aim down sights while jumping or mid-air",     MI_TOGGLE, ACT_ADS_AIR },
+static const char *const ADV_TAB_NAMES[ADV_TABS] = {
+    "WEAPONS", "VEHICLE", "WORLD", "GRAPHICS", "CONTAINER ESP", "CONSOLE", "SERVER REQUEST", "LOBBY / MAPS", "COSMETICS", "LEVEL SEQUENCE"
 };
-static const MenuItem MENU_VISUALS[] = {
-    { "Player ESP",         "Show player names, tags, and distance",        MI_TOGGLE, ACT_ESP_PLR },
-    { "Player Box",         "Bounding box style (Off / Corner / Full)",     MI_VALUE,  ACT_ESP_BOX },
-    { "Filled Box",         "Draw subtle translucent fill inside player box",MI_TOGGLE, ACT_ESP_FILL },
-    { "Rainbow ESP",        "Smooth RGB rainbow cycle on ESP & reticles",   MI_TOGGLE, ACT_RAINBOW },
-    { "Line Thickness",     "Scale box & skeleton stroke width (1-4px)",    MI_VALUE,  ACT_ESP_THICK },
-    { "Health & Shield",    "Show live HP and shield bars on players",      MI_TOGGLE, ACT_ESP_HP },
-    { "Player Skeleton",    "Draw 16-bone anatomical skeleton on players",  MI_TOGGLE, ACT_ESP_SKEL },
-    { "Head Dot",           "Draw head marker dot on visible skeletons",    MI_TOGGLE, ACT_ESP_HEAD },
-    { "Snaplines",          "Tracer origin (Off / Bottom / Center / Top)",  MI_VALUE,  ACT_ESP_SNAP },
-    { "Held Weapon ESP",    "Show active weapon type on player labels",     MI_TOGGLE, ACT_ESP_WPN },
-    { "Kill Count ESP",     "Show player's current match kill count",       MI_TOGGLE, ACT_ESP_KILLS },
-    { "Player Max Dist",    "Max render distance for players & labels",     MI_VALUE,  ACT_ESP_DIST },
-    { "Camera FOV",         "Lock camera FOV cleanly (no sprint drift)",    MI_VALUE,  ACT_CAM_FOV },
-    { "Unlock FPS",         "Remove 60 FPS cap & VSync (120 / Unlimited)",  MI_VALUE,  ACT_FPS_UNLOCK },
-    { "PS4 FPS Boost",      "Safe render scaler & blur/cloud optimization", MI_VALUE,  ACT_FPS_BOOST },
-    { "Disable Shadows",    "Turn off dynamic/contact shadows for more FPS",MI_TOGGLE, ACT_FPS_SHAD },
-    { "Disable Grass",      "Hide grass & dense foliage for higher FPS",    MI_TOGGLE, ACT_FPS_FOL },
+static const char *const COLOR_NAMES[8] = { "THEME", "WHITE", "GREEN", "CYAN", "YELLOW", "PINK", "ORANGE", "RED" };
+static const char *const RET_COL_NAMES[7] = { "THEME", "WHITE", "CYAN", "RED", "GREEN", "YELLOW", "RGB" };
+static const char *const RARITY_NAMES[5] = { "ALL", "UNCOMMON+", "RARE+", "EPIC+", "LEGEND+" };
+static const char *const MENU_POS_NAMES[4] = { "CUSTOM", "CENTER", "LEFT", "RIGHT" };
+static const char *const CONSOLE_CMDS[] = {
+    "stat fps", "t.MaxFPS 120", "t.MaxFPS 0", "r.ViewDistanceScale 1",
+    "r.Fog 0", "r.BloomQuality 0", "r.ShadowQuality 0", "foliage.DensityScale 0",
+    "EnableCheats", "TeleportToSafeZone", "ClearMapFog"
 };
-static const MenuItem MENU_WORLD[] = {
-    { "Chest ESP",          "Highlight unopened and opened chests",         MI_TOGGLE, ACT_ESP_CHEST },
-    { "Ammo Box ESP",       "Highlight nearby ammo crates with distance",   MI_TOGGLE, ACT_ESP_AMMO },
-    { "Supply Drop & Llama","Mark Supply Drops and Loot Llamas",            MI_TOGGLE, ACT_ESP_DROP },
-    { "Loot Pickup ESP",    "Show dropped weapons & item pickups",          MI_TOGGLE, ACT_ESP_LOOT },
-    { "Vehicle ESP",        "Mark cars, boats, and choppers with beacons",  MI_TOGGLE, ACT_ESP_VEH },
-    { "Cannon ESP",         "Show nearby cannons and mounted status",       MI_TOGGLE, ACT_ESP_CANNON },
-    { "World Max Dist",     "Max distance for chests, ammo & loot labels",  MI_VALUE,  ACT_WORLD_DIST },
+#define N_CONSOLE_CMDS ((int)(sizeof CONSOLE_CMDS / sizeof CONSOLE_CMDS[0]))
+
+// ---- 11 Main Tabs ----
+static const MenuItem MENU_AIM[] = {
+    { "Aimbot (Players + Bots)", "Master aim lock toggle (Normal camera or Silent aim)", MI_TOGGLE, ACT_AIM },
+    { "Aim Mode",                "Normal drives camera rotation; Silent redirects shots", MI_VALUE,  ACT_AIM_MODE },
+    { "Aim Activation",          "Controller trigger key or ALWAYS active",               MI_VALUE,  ACT_AIM_KEY },
+    { "Aim Bone",                "Target bone: Head, Chest, Pelvis, or Nearest",          MI_VALUE,  ACT_AIM_PART },
+    { "Aim Smooth",              "Lower = snappier lock (INST = instant snap)",           MI_VALUE,  ACT_AIM_SMOOTH },
+    { "Bone Offset (cm)",        "Vertical Z offset applied cleanly to chosen bone",      MI_VALUE,  ACT_AIM_BONE_OFF },
+    { "Visibility Check",        "Ignore occluded enemies behind builds or walls",        MI_TOGGLE, ACT_AIM_VIS },
+    { "Target Priority",         "Pick enemy closest to Crosshair or closest Distance",   MI_VALUE,  ACT_AIM_PRIO },
+    { "Team Check",              "Exclude squadmates from Aimbot & ESP",                  MI_TOGGLE, ACT_TEAM_CHK },
+    { "Skip Bots",               "Ignore AI bots when acquiring targets",                 MI_TOGGLE, ACT_SKIP_BOT },
+    { "Skip Knocked",            "Ignore DBNO / downed enemies",                          MI_TOGGLE, ACT_SKIP_DBNO },
+    { "Triggerbot",              "Auto-fire R2 when crosshair rests on visible enemy",    MI_TOGGLE, ACT_TRIG },
+    { "Triggerbot Mode",         "Fire only while Aim Key held or ALWAYS",                MI_VALUE,  ACT_TRIG_MODE },
+};
+static const MenuItem MENU_AIMFOV[] = {
+    { "Aimbot FOV",              "Acquisition cone in degrees for camera Aimbot",         MI_VALUE,  ACT_AIM_FOV },
+    { "Silent FOV",              "Silent redirect cone (180 = 360 around player)",       MI_VALUE,  ACT_SILENT_FOV },
+    { "FOV Circle",              "Show screen FOV ring: Off, Always, or ADS only",        MI_VALUE,  ACT_FOV_CIRCLE },
+    { "Circle Thickness (px)",   "Stroke width of screen FOV ring",                       MI_VALUE,  ACT_FOV_THICK },
+    { "Circle Color",            "Ring accent color preset or live RGB cycle",            MI_VALUE,  ACT_FOV_COL },
+    { "Spinbot",                 "Continuous idle anti-aim yaw rotation",                 MI_TOGGLE, ACT_SPINBOT },
+    { "Spinbot Speed",           "Rotation speed in degrees per second",                  MI_VALUE,  ACT_SPIN_SPD },
+};
+static const MenuItem MENU_PLRESP[] = {
+    { "Player ESP",              "Master switch for enemy & bot ESP overlays",            MI_TOGGLE, ACT_ESP_PLR },
+    { "Box ESP",                 "Bounding box style (Off / Corner / Full)",              MI_VALUE,  ACT_ESP_BOX },
+    { "Skeleton ESP",            "16-bone anatomical skeleton overlay",                   MI_TOGGLE, ACT_ESP_SKEL },
+    { "Head Dot",                "Draw head marker dot on visible skeletons",             MI_TOGGLE, ACT_ESP_HEAD },
+    { "Name ESP",                "Show player/bot display names above box",               MI_TOGGLE, ACT_ESP_NAME },
+    { "Distance ESP",            "Show distance in meters next to targets",               MI_TOGGLE, ACT_ESP_DIST_LBL },
+    { "Health & Shield Bars",    "Fixed Green HP & Blue Shield bars on players",          MI_TOGGLE, ACT_ESP_HP },
+    { "Equipped Weapon ESP",     "Show active weapon tag beneath player box",             MI_TOGGLE, ACT_ESP_WPN },
+    { "Kill Count ESP",          "Append match elimination count to player tag",          MI_TOGGLE, ACT_ESP_KILLS },
+    { "Off-Screen Arrows",       "Directional threat chevrons around center crosshair",   MI_TOGGLE, ACT_ARROW_ESP },
+    { "Enemy Snaplines",         "Tracer origin (Off / Bottom / Center / Top)",           MI_VALUE,  ACT_ESP_SNAP },
+    { "Clean Label Spacing",     "Vertically separate labels cleanly to prevent overlap", MI_TOGGLE, ACT_CLEAN_LBL },
+};
+static const MenuItem MENU_STYLE[] = {
+    { "Visible ESP Color",       "Color used when enemy passes line-of-sight check",      MI_VALUE,  ACT_VIS_COL },
+    { "Non-Visible ESP Color",   "Color used when enemy is behind cover",                 MI_VALUE,  ACT_NVIS_COL },
+    { "RGB ESP Cycle",           "Smooth rainbow color cycle across boxes & skeletons",   MI_TOGGLE, ACT_RAINBOW },
+    { "Skeleton / Box Width",    "Stroke thickness in pixels (1 - 5 px)",                 MI_VALUE,  ACT_ESP_THICK },
+    { "Snapline Thickness",      "Tracer line thickness in pixels (1 - 4 px)",            MI_VALUE,  ACT_SNAP_THK },
+    { "Player Chams",            "Highlight player meshes through walls",                 MI_VALUE,  ACT_ESP_CHAMS },
+    { "RGB Chams Stencil",       "Cycle chams stencil depth index smoothly",              MI_TOGGLE, ACT_RGB_CHAMS },
+    { "Filled Box",              "Draw subtle translucent fill inside player boxes",      MI_TOGGLE, ACT_ESP_FILL },
+};
+static const MenuItem MENU_RANGE[] = {
+    { "ESP Max Range (m)",       "Global max render distance (UNLIM or 50 - 2000m)",     MI_VALUE,  ACT_ESP_DIST },
+    { "Skeleton Range (m)",      "Max distance to trace 16-bone skeletons",               MI_VALUE,  ACT_SKEL_DIST },
+    { "Name / Bar Range (m)",    "Max distance to draw names & health/shield bars",       MI_VALUE,  ACT_NAME_DIST },
+    { "Weapon Tag Range (m)",    "Max distance for held weapon tags",                     MI_VALUE,  ACT_WPN_DIST },
+    { "Arrow Range (m)",         "Max distance for off-screen threat arrows",             MI_VALUE,  ACT_ARROW_DIST },
+    { "Simplify Beyond (m)",     "Simplify distant players to compact box + dist",        MI_VALUE,  ACT_SIMP_DIST },
+};
+static const MenuItem MENU_LOOT[] = {
+    { "Loot Pickup ESP",         "Highlight dropped weapons, consumables & items",        MI_TOGGLE, ACT_ESP_LOOT },
+    { "Loot Range (m)",          "Max distance for dropped item ESP",                     MI_VALUE,  ACT_LOOT_DIST },
+    { "Loot Ammo ESP",           "Highlight ammo crates & dropped ammo stacks",           MI_TOGGLE, ACT_ESP_AMMO },
+    { "Show Healing / Items",    "Include shield/med consumables in Loot ESP",            MI_TOGGLE, ACT_LOOT_HEAL },
+    { "Show Weapons",            "Include ranged & melee pickups in Loot ESP",            MI_TOGGLE, ACT_LOOT_WPN },
+    { "Minimum Loot Rarity",     "Filter pickups by tier (All .. Legendary+)",            MI_VALUE,  ACT_LOOT_RAR },
+    { "Auto Pickup",             "Automatically collect nearby filtered ground loot",     MI_TOGGLE, ACT_AUTOPICK },
+    { "Pickup Range (cm)",       "Auto-pickup reach around your character",               MI_VALUE,  ACT_AUTOPICK_R },
+    { "Chest ESP",               "Show unopened and searched map chests",                 MI_TOGGLE, ACT_ESP_CHEST },
+    { "Drop & Llama ESP",        "Mark Supply Drops and Loot Llamas across map",          MI_TOGGLE, ACT_ESP_DROP },
+    { "Chest Aura",              "Auto-open nearby chests automatically as you move",     MI_TOGGLE, ACT_AURA },
+};
+static const MenuItem MENU_PICKAXE[] = {
+    { "Pickaxe Speed Mod",       "Scale swing rate when holding your pickaxe",            MI_TOGGLE, ACT_PK_MOD },
+    { "Pickaxe Multiplier",      "Time dilation multiplier (1.0x - 5.0x)",                MI_VALUE,  ACT_PK_MULT },
+    { "Auto Pickaxe (Silent)",   "Auto-swing pickaxe on close chests & targets",          MI_TOGGLE, ACT_AUTOPK },
+};
+static const MenuItem MENU_CROSSHAIR[] = {
+    { "Custom Crosshair",        "Static screen reticle (Off / Cross / Dot / Cross+Dot)", MI_VALUE,  ACT_CROSSHAIR },
+    { "Crosshair Size (px)",     "Arm length or dot size in pixels",                      MI_VALUE,  ACT_CH_SZ },
+    { "Crosshair Gap (px)",      "Center cutout spacing in pixels",                       MI_VALUE,  ACT_CH_GAP },
+    { "Crosshair Width (px)",    "Line thickness in pixels",                              MI_VALUE,  ACT_CH_THK },
+    { "Crosshair Color",         "Crosshair color preset or live RGB",                    MI_VALUE,  ACT_CH_COL },
+    { "Confirmed Hit Markers",   "Show crosshair hit X confirmation flash",               MI_TOGGLE, ACT_HITMARKER },
+    { "Confirmed Damage Popups", "Display dealt damage number & CRIT indicator",          MI_TOGGLE, ACT_DMG_NUMS },
 };
 static const MenuItem MENU_PLAYER[] = {
-    { "Player Scale",       "Scale pawn size via SetActorScale3D",          MI_VALUE,  ACT_SIZE_MULT },
-    { "Hide Local Pawn",    "Hide local character mesh & actor locally",    MI_TOGGLE, ACT_SELF_HIDE },
-    { "Fast Turbo Build",   "Set TurboBuild & Place intervals to 1ms",      MI_TOGGLE, ACT_FAST_BUILD },
-    { "Turn Speed Boost",   "Scale controller look sensitivity percentage",   MI_VALUE,  ACT_TURN_SPD },
-    { "Free Camera",        "Toggle detached spectator camera",             MI_TOGGLE, ACT_FREECAM },
-    { "Skin Selector",      "Cycle loaded player skins from current match", MI_VALUE,  ACT_SKIN_SEL },
-    { "Scan & Apply Skin",  "Collect match skins & equip chosen skin now",  MI_ACTION, ACT_SKIN_APPLY },
-    { "Reset Default Skin", "Restore your original character outfit",       MI_ACTION, ACT_SKIN_RESET },
+    { "Instant / Auto Revive",   "Auto-interact & force revive downed DBNO state",        MI_TOGGLE, ACT_INST_REVIVE },
+    { "Camera FOV Changer",      "Override camera FOV cleanly (Off or 60 - 140 deg)",      MI_VALUE,  ACT_CAM_FOV },
+    { "Auto Open Doors",         "Automatically swing open closed doors ahead of you",    MI_TOGGLE, ACT_AUTODOOR },
+    { "Player Fly",              "Free 3D flight (L-Stick move, X up, L3 down)",          MI_TOGGLE, ACT_PLAYER_FLY },
+    { "Fly Speed",               "Player flight velocity (1000 - 6000 uu/s)",              MI_VALUE,  ACT_FLY_SPD },
+    { "Player Scale",            "Scale pawn mesh & hitbox via SetActorScale3D",          MI_VALUE,  ACT_SIZE_MULT },
+    { "Hide Local Pawn",         "Hide local character mesh & actor locally",             MI_TOGGLE, ACT_SELF_HIDE },
+    { "Fast Turbo Build",        "Set TurboBuild & Place intervals to 1ms",               MI_TOGGLE, ACT_FAST_BUILD },
+    { "Turn Speed Boost",        "Scale controller look sensitivity percentage",          MI_VALUE,  ACT_TURN_SPD },
 };
-static const MenuItem MENU_CHESTS[] = {
-    { "Chest Aura",         "Auto-open nearby chests as you move",          MI_TOGGLE, ACT_AURA },
-    { "Aura Radius",        "Auto-open detection range (Left/Right)",       MI_VALUE,  ACT_AURA_R },
-    { "Tour All Chests",    "Fly or teleport across all map chests",        MI_TOGGLE, ACT_TOUR },
-    { "Tour Travel Mode",   "Smooth constant-speed fly or instant jump",    MI_VALUE,  ACT_TOUR_MODE },
-    { "Chest Dwell Time",   "Wait time at each chest before moving on",     MI_VALUE,  ACT_CHEST_SPD },
-    { "TP Nearest Chest",   "Fly once to the closest unopened chest",       MI_ACTION, ACT_TP_CHEST },
-    { "Reset Visited List", "Clear visited chests so they can be revisited",MI_ACTION, ACT_RESET_VIS },
-    { "Anti Cannon Kick",   "Auto re-seat via Square if ejected",           MI_TOGGLE, ACT_KICK_GUARD },
+static const MenuItem MENU_INTERFACE[] = {
+    { "Menu Scale (%)",          "Scale menu card dimensions cleanly (70% - 130%)",        MI_VALUE,  ACT_MENU_SCALE },
+    { "Text Size (%)",           "Scale menu font readability (80% - 140%)",               MI_VALUE,  ACT_TEXT_SCALE },
+    { "Menu Position Preset",    "Anchor preset (Custom / Center / Left / Right)",        MI_VALUE,  ACT_MENU_POS },
+    { "Background Opacity (%)",  "Menu card obsidian backdrop opacity (55% - 100%)",      MI_VALUE,  ACT_MENU_BG_OP },
+    { "FPS Counter",             "Show live rendered frame rate in watermark",            MI_TOGGLE, ACT_FPS_SHOW },
+    { "Menu Theme",              "Switch #Get Smackd accent color palette",               MI_VALUE,  ACT_MENU_THEME },
+    { "Watermark",               "Show #Get Smackd HUD banner on top of screen",          MI_TOGGLE, ACT_WM_ON },
+    { "Feature Pills",           "Show cascading active modules ArrayList HUD",           MI_TOGGLE, ACT_FL_ON },
+    { "Enemy Counter HUD",       "Show nearby / visible / closest threat banner",         MI_TOGGLE, ACT_ENEMY_HUD },
+    { "Streamer Mode",           "Hide player names, kills, and #Get Smackd watermark",   MI_TOGGLE, ACT_STREAMER },
+    { "Watermark Pos X",         "Fine horizontal watermark offset (%)",                  MI_VALUE,  ACT_WM_X },
+    { "Watermark Pos Y",         "Fine vertical watermark offset (%)",                    MI_VALUE,  ACT_WM_Y },
+    { "Feature Pills Pos X",     "Fine horizontal feature list offset (%)",               MI_VALUE,  ACT_FL_X },
+    { "Feature Pills Pos Y",     "Fine vertical feature list offset (%)",                 MI_VALUE,  ACT_FL_Y },
+    { "Counter Pos X",           "Fine horizontal enemy counter offset (%)",              MI_VALUE,  ACT_EH_X },
+    { "Counter Pos Y",           "Fine vertical enemy counter offset (%)",                MI_VALUE,  ACT_EH_Y },
+    { "Custom Menu Pos X",       "Horizontal menu offset when Position = CUSTOM",         MI_VALUE,  ACT_MENU_X },
+    { "Custom Menu Pos Y",       "Vertical menu offset when Position = CUSTOM",           MI_VALUE,  ACT_MENU_Y },
 };
-static const MenuItem MENU_HUD[] = {
-    { "Watermark + FPS",    "Top cheat watermark showing version & live FPS",MI_TOGGLE, ACT_WM_ON },
-    { "Watermark Pos X",    "Move watermark horizontally across screen",    MI_VALUE,  ACT_WM_X },
-    { "Watermark Pos Y",    "Move watermark vertically across screen",      MI_VALUE,  ACT_WM_Y },
-    { "Feature List HUD",   "Active cheat modules list (ArrayList)",        MI_TOGGLE, ACT_FL_ON },
-    { "Feature List Pos X", "Move feature list horizontally (auto aligns)", MI_VALUE,  ACT_FL_X },
-    { "Feature List Pos Y", "Move feature list vertically across screen",   MI_VALUE,  ACT_FL_Y },
-    { "Enemy Counter HUD",  "Banner showing nearby, visible & closest",     MI_TOGGLE, ACT_ENEMY_HUD },
-    { "Counter Pos X",      "Move enemy counter horizontally",              MI_VALUE,  ACT_EH_X },
-    { "Counter Pos Y",      "Move enemy counter vertically",                MI_VALUE,  ACT_EH_Y },
-    { "Menu Pos X",         "Move this menu horizontally on screen",        MI_VALUE,  ACT_MENU_X },
-    { "Menu Pos Y",         "Move this menu vertically on screen",          MI_VALUE,  ACT_MENU_Y },
-    { "Hitmarker & Damage", "Show crosshair hit X & last damage dealt",     MI_TOGGLE, ACT_HITMARKER },
-    { "FOV Circle",         "Show live Aimbot / Silent FOV ring",           MI_TOGGLE, ACT_FOV_CIRCLE },
-    { "Crosshair",          "Static screen center reticle (Cross / Dot)",   MI_VALUE,  ACT_CROSSHAIR },
-    { "Streamer Mode",      "Hide player names, kills & plugin watermark",  MI_TOGGLE, ACT_STREAMER },
+static const MenuItem MENU_ADVANCED[] = {
+    { "Open Advanced Tools ->",  "Press X or Right to open the 10 Advanced Tool tabs",    MI_ACTION, ACT_OPEN_ADV },
 };
-static const MenuItem MENU_MISC[] = {
-    { "Menu Theme",         "Switch menu accent palette",                   MI_VALUE,  ACT_MENU_THEME },
-    { "Stop Everything",    "Abort tour/aura and restore local mods",       MI_ACTION, ACT_STOP_ALL },
+
+// ---- 10 Advanced Tool Tabs ----
+static const MenuItem ADV_WEAPONS[] = {
+    { "Fire / Reload Rate (%)",  "Scale weapon rate via CustomTimeDilation (100-300%)",   MI_VALUE,  ACT_WPN_RATE },
+    { "No Recoil",               "Disable Athena camera & weapon offset recoil",          MI_TOGGLE, ACT_NO_RECOIL },
+    { "No Overheat",             "Clear overheating state on mounted turrets/weapons",    MI_TOGGLE, ACT_NO_OVERHEAT },
+    { "No Bullet Spread",        "Lock accuracy & clear per-shot spread multiplier",      MI_TOGGLE, ACT_NO_SPREAD },
+    { "Auto-Fire Trigger",       "Hardware auto-fire flag when aimed on enemy",           MI_TOGGLE, ACT_AUTOFIRE },
+    { "ADS Mid-Air",             "Allow targeting Down-Sights while jumping or flying",     MI_TOGGLE, ACT_ADS_AIR },
 };
-static const MenuItem MENU_CONFIG[] = {
-    { "Save Config",        "Save all current settings to disk cleanly",    MI_ACTION, ACT_CFG_SAVE },
-    { "Load Config",        "Reload saved settings immediately from disk",  MI_ACTION, ACT_CFG_LOAD },
-    { "Auto-Load on Boot",  "Automatically load saved config at game start",MI_TOGGLE, ACT_CFG_AUTOLOAD },
-    { "Reset Defaults",     "Reset all settings in menu back to defaults",  MI_ACTION, ACT_CFG_RESET },
+static const MenuItem ADV_VEHICLE[] = {
+    { "Vehicle Fly",             "3D vehicle flight (L-Stick move, X up, L3 down)",       MI_TOGGLE, ACT_VEH_FLY },
+    { "Vehicle Fly Speed",       "Flight velocity (1000 - 6000 uu/s)",                    MI_VALUE,  ACT_FLY_SPD },
+    { "Fly Vehicle to Marker",   "Auto-fly current vehicle straight to map ping marker",  MI_TOGGLE, ACT_FLY_VEH_MARKER },
+    { "Marker Flight Speed",     "Speed used when auto-flying to map marker",             MI_VALUE,  ACT_MARKER_SPD },
+    { "Warp Vehicle to Marker",  "Instant-teleport vehicle directly onto active marker",  MI_ACTION, ACT_WARP_VEH_MARKER },
+    { "Teleport to Marker (Foot)","Teleport pawn directly to placed map marker",          MI_ACTION, ACT_TP_FOOT_MARKER },
+    { "Fly to Cannon",           "Auto-fly smoothly to nearest cannon on island",         MI_ACTION, ACT_GOTO_CANNON },
+    { "Require Cannon for Tour", "Pause chest tour if ejected from cannon seat",          MI_TOGGLE, ACT_CANNON_REQ },
+    { "Anti Cannon Kick",        "Auto re-seat via Square if ejected mid-tour",           MI_TOGGLE, ACT_KICK_GUARD },
+    { "Water Guard",             "Keep cannon hull lifted safely above waterlines",       MI_TOGGLE, ACT_WATER_GUARD },
+    { "Seat Lock",               "Block ejection calls while mounted in vehicle",         MI_TOGGLE, ACT_SEAT_LOCK },
 };
+static const MenuItem ADV_WORLD[] = {
+    { "Movement Style",          "Apply CheatManager Walk / Fly / Ghost physics mode",    MI_VALUE,  ACT_MOVE_STYLE },
+    { "Hold Movement Style",     "Re-assert selected movement mode every tick",           MI_TOGGLE, ACT_HOLD_MOVE },
+    { "Destroy Target Under Aim","Call K2_DestroyActor on world actor at crosshair",      MI_ACTION, ACT_DESTROY_TGT },
+    { "Hide Target Under Aim",   "Locally hide world actor under crosshair",              MI_ACTION, ACT_HIDE_TGT },
+    { "Tour All Chests",         "Auto-visit & open every chest across the island",       MI_TOGGLE, ACT_TOUR },
+    { "Tour Travel Mode",        "Smooth constant-speed flight or instant teleport",      MI_VALUE,  ACT_TOUR_MODE },
+    { "Chest Dwell Time",        "Pause duration at each chest during tour",              MI_VALUE,  ACT_CHEST_SPD },
+    { "TP Nearest Chest",        "Fly once to the closest unopened chest",                MI_ACTION, ACT_TP_CHEST },
+    { "Aura Radius (uu)",        "Chest Aura auto-open reach radius",                     MI_VALUE,  ACT_AURA_R },
+};
+static const MenuItem ADV_GRAPHICS[] = {
+    { "PS4 FPS Boost Preset",    "Safe render scaler & blur/cloud optimization",          MI_VALUE,  ACT_FPS_BOOST },
+    { "Resolution Scale (%)",    "Dynamic ScreenPercentage target (50% - 100%)",          MI_VALUE,  ACT_GFX_RES },
+    { "View Distance Scale (%)", "Landscape & prop draw distance (50% - 150%)",           MI_VALUE,  ACT_GFX_VIEW },
+    { "Apply Resolution & View", "Push Resolution & View Distance console vars now",      MI_ACTION, ACT_GFX_APPLY },
+    { "Unlock FPS",              "Disable VSync & unlock 120 / Unlimited FPS",            MI_VALUE,  ACT_FPS_UNLOCK },
+    { "Disable Shadows",         "Disable dynamic & contact shadows for higher FPS",      MI_TOGGLE, ACT_FPS_SHAD },
+    { "Disable Grass",           "Hide dense foliage & grass terrain layers",             MI_TOGGLE, ACT_FPS_FOL },
+};
+static const MenuItem ADV_CONTAINER[] = {
+    { "ESP Target Filter",       "Filter world overlays (All/Chests/Ammo/Drops/Veh)",    MI_VALUE,  ACT_ESP_FILTER },
+    { "Chams Stencil Style",     "CustomDepth stencil outline ID (1 - 7)",                MI_VALUE,  ACT_STENCIL_ID },
+    { "Show Searched Containers","Keep showing already-opened chests in dimmer tint",     MI_TOGGLE, ACT_SHOW_OPENED },
+    { "World Max Distance (m)",  "Max render distance for world containers & vehicles",   MI_VALUE,  ACT_WORLD_DIST },
+    { "Vehicle ESP",             "Highlight nearby cars, boats & vehicles with beacons",  MI_TOGGLE, ACT_ESP_VEH },
+    { "Cannon ESP",              "Highlight cannons and mounted state",                   MI_TOGGLE, ACT_ESP_CANNON },
+};
+static const MenuItem ADV_CONSOLE[] = {
+    { "Console Command Preset",  "Cycle verified Unreal console commands",               MI_VALUE,  ACT_CON_SEL },
+    { "Run Selected Command",    "Execute chosen command via ExecuteConsoleCommand",      MI_ACTION, ACT_CON_RUN },
+};
+static const MenuItem ADV_SERVER[] = {
+    { "Unlock / Show Trophies",  "Open platform achievements overlay screen",             MI_ACTION, ACT_TROPHIES },
+    { "Thank Bus Driver",        "Send ServerThankBusDriver RPC immediately",             MI_ACTION, ACT_THANK_BUS },
+    { "Give Resources (999)",    "Request 999 wood, brick, and metal",                    MI_ACTION, ACT_GIVE_MATS },
+    { "Give Full Athena Kit",    "Call FortCheatManager::GiveAthenaFullKit",              MI_ACTION, ACT_FULL_KIT },
+    { "Give Good Weapons",       "Call FortCheatManager::GiveGoodWeapons",                MI_ACTION, ACT_GOOD_WPNS },
+    { "TP Safe Zone",            "Call FortCheatManager::TeleportToSafeZone",             MI_ACTION, ACT_TP_ZONE },
+    { "Force Revive DBNO",       "Call FortCheatManager::ForceReviveFromDBNO",            MI_ACTION, ACT_FORCE_REVIVE },
+    { "Toggle God Mode",         "Call ToggleUnlimitedHealth",                            MI_ACTION, ACT_GOD_MODE },
+    { "Infinite Ammo",           "Call ToggleInfiniteAmmo",                               MI_ACTION, ACT_INF_AMMO },
+    { "Infinite Build Mats",     "Call ToggleUnlimitedBuildMaterials",                    MI_ACTION, ACT_INF_MATS },
+};
+static const MenuItem ADV_LOBBY[] = {
+    { "Free Camera",             "Toggle detached spectator free-camera",                 MI_TOGGLE, ACT_FREECAM },
+    { "Respawn Player",          "Call FortCheatManager::RespawnPlayer",                  MI_ACTION, ACT_RESPAWN },
+    { "Clear Map Fog",           "Reveal entire minimap & map fog of war",                MI_ACTION, ACT_CLEAR_FOG },
+    { "Save Config",             "Save all #Get Smackd settings to disk cleanly",         MI_ACTION, ACT_CFG_SAVE },
+    { "Load Config",             "Reload saved settings immediately from disk",           MI_ACTION, ACT_CFG_LOAD },
+    { "Auto-Load on Boot",       "Apply saved config automatically at match start",       MI_TOGGLE, ACT_CFG_AUTOLOAD },
+    { "Reset Defaults",          "Restore all menu values back to safe defaults",         MI_ACTION, ACT_CFG_RESET },
+    { "Stop All Mods",           "Abort tours/aura and reset local physics overrides",    MI_ACTION, ACT_STOP_ALL },
+};
+static const MenuItem ADV_COSMETICS[] = {
+    { "Match Skin Selector",     "Cycle outfits loaded by players in current match",      MI_VALUE,  ACT_SKIN_SEL },
+    { "Scan & Apply Skin",       "Collect loaded skins & equip chosen outfit",            MI_ACTION, ACT_SKIN_APPLY },
+    { "Reset Default Skin",      "Restore your original character outfit",                MI_ACTION, ACT_SKIN_RESET },
+    { "Big Head Mode",           "Toggle FortCheatManager::ToggleBigHead",                MI_ACTION, ACT_BIG_HEAD },
+};
+static const MenuItem ADV_LEVELSEQ[] = {
+    { "Player Tower Loop",       "Continuously hover/teleport above players",             MI_TOGGLE, ACT_TOWER },
+    { "Tower Height (+uu)",      "Height offset above target players",                    MI_VALUE,  ACT_TOWER_H },
+    { "Clear Visited Chests",    "Reset visited container cache so all chests re-open",   MI_ACTION, ACT_RESET_VIS },
+    { "Rescan World Actors Now", "Force immediate level walk across all streaming levels",MI_ACTION, ACT_SCAN_NOW },
+    { "Quick 5-Chest Tour",      "Auto-visit next 5 unopened chests & return home",       MI_ACTION, ACT_TOUR5 },
+};
+
 static const MenuItem *const MENU_TAB_LISTS[MENU_TABS] = {
-    MENU_COMBAT, MENU_WEAPON, MENU_VISUALS, MENU_WORLD, MENU_PLAYER, MENU_CHESTS, MENU_HUD, MENU_MISC, MENU_CONFIG
+    MENU_AIM, MENU_AIMFOV, MENU_PLRESP, MENU_STYLE, MENU_RANGE, MENU_LOOT,
+    MENU_PICKAXE, MENU_CROSSHAIR, MENU_PLAYER, MENU_INTERFACE, MENU_ADVANCED
 };
 static const int MENU_TAB_COUNTS[MENU_TABS] = {
-    (int)(sizeof MENU_COMBAT  / sizeof MENU_COMBAT[0]),
-    (int)(sizeof MENU_WEAPON  / sizeof MENU_WEAPON[0]),
-    (int)(sizeof MENU_VISUALS / sizeof MENU_VISUALS[0]),
-    (int)(sizeof MENU_WORLD   / sizeof MENU_WORLD[0]),
-    (int)(sizeof MENU_PLAYER  / sizeof MENU_PLAYER[0]),
-    (int)(sizeof MENU_CHESTS  / sizeof MENU_CHESTS[0]),
-    (int)(sizeof MENU_HUD     / sizeof MENU_HUD[0]),
-    (int)(sizeof MENU_MISC    / sizeof MENU_MISC[0]),
-    (int)(sizeof MENU_CONFIG  / sizeof MENU_CONFIG[0]),
+    (int)(sizeof MENU_AIM       / sizeof MENU_AIM[0]),
+    (int)(sizeof MENU_AIMFOV    / sizeof MENU_AIMFOV[0]),
+    (int)(sizeof MENU_PLRESP    / sizeof MENU_PLRESP[0]),
+    (int)(sizeof MENU_STYLE     / sizeof MENU_STYLE[0]),
+    (int)(sizeof MENU_RANGE     / sizeof MENU_RANGE[0]),
+    (int)(sizeof MENU_LOOT      / sizeof MENU_LOOT[0]),
+    (int)(sizeof MENU_PICKAXE   / sizeof MENU_PICKAXE[0]),
+    (int)(sizeof MENU_CROSSHAIR / sizeof MENU_CROSSHAIR[0]),
+    (int)(sizeof MENU_PLAYER    / sizeof MENU_PLAYER[0]),
+    (int)(sizeof MENU_INTERFACE / sizeof MENU_INTERFACE[0]),
+    (int)(sizeof MENU_ADVANCED  / sizeof MENU_ADVANCED[0]),
+};
+static const MenuItem *const ADV_TAB_LISTS[ADV_TABS] = {
+    ADV_WEAPONS, ADV_VEHICLE, ADV_WORLD, ADV_GRAPHICS, ADV_CONTAINER,
+    ADV_CONSOLE, ADV_SERVER, ADV_LOBBY, ADV_COSMETICS, ADV_LEVELSEQ
+};
+static const int ADV_TAB_COUNTS[ADV_TABS] = {
+    (int)(sizeof ADV_WEAPONS   / sizeof ADV_WEAPONS[0]),
+    (int)(sizeof ADV_VEHICLE   / sizeof ADV_VEHICLE[0]),
+    (int)(sizeof ADV_WORLD     / sizeof ADV_WORLD[0]),
+    (int)(sizeof ADV_GRAPHICS  / sizeof ADV_GRAPHICS[0]),
+    (int)(sizeof ADV_CONTAINER / sizeof ADV_CONTAINER[0]),
+    (int)(sizeof ADV_CONSOLE   / sizeof ADV_CONSOLE[0]),
+    (int)(sizeof ADV_SERVER    / sizeof ADV_SERVER[0]),
+    (int)(sizeof ADV_LOBBY     / sizeof ADV_LOBBY[0]),
+    (int)(sizeof ADV_COSMETICS / sizeof ADV_COSMETICS[0]),
+    (int)(sizeof ADV_LEVELSEQ  / sizeof ADV_LEVELSEQ[0]),
 };
 
 static void menu_format_badge(const MenuItem *it, char *badge, int bn, int *state) {
     *state = 0; // 0 = action, 1 = ON (green), 2 = OFF (dim), 3 = value (accent)
     badge[0] = 0;
     switch (it->act) {
-    case ACT_AIM:         snprintf(badge, bn, "%s", g_aim ? "ON" : "OFF"); *state = g_aim ? 1 : 2; break;
-    case ACT_AIM_KEY:     snprintf(badge, bn, "< %s >", AIM_KEY_NAMES[g_aim_key % AIM_KEYS]); *state = 3; break;
-    case ACT_SILENT:      snprintf(badge, bn, "%s", g_silent ? "ON" : "OFF"); *state = g_silent ? 1 : 2; break;
-    case ACT_SILENT_MODE: snprintf(badge, bn, "< %s >", g_silent_mode ? "ALWAYS" : "ON FIRE"); *state = 3; break;
-    case ACT_AIM_PART:    snprintf(badge, bn, "< %s >", AIM_PART_NAME[g_aim_part]); *state = 3; break;
-    case ACT_SILENT_PART: snprintf(badge, bn, "< %s >", AIM_PART_NAME[g_silent_part]); *state = 3; break;
-    case ACT_AIM_FOV:     snprintf(badge, bn, "< %d deg >", g_aim_fov); *state = 3; break;
-    case ACT_SILENT_FOV:  if (g_silent_fov >= 180) snprintf(badge, bn, "< 360 ALL >"); else snprintf(badge, bn, "< %d deg >", g_silent_fov); *state = 3; break;
-    case ACT_AIM_SMOOTH:  if (g_aim_smooth) snprintf(badge, bn, "< %d >", g_aim_smooth); else snprintf(badge, bn, "< INST >"); *state = 3; break;
-    case ACT_AIM_VIS:     snprintf(badge, bn, "%s", g_aim_vis ? "ON" : "OFF"); *state = g_aim_vis ? 1 : 2; break;
-    case ACT_TEAM_CHK:    snprintf(badge, bn, "%s", g_team_check ? "ON" : "OFF"); *state = g_team_check ? 1 : 2; break;
-    case ACT_SKIP_BOT:    snprintf(badge, bn, "%s", g_aim_skip_bot ? "ON" : "OFF"); *state = g_aim_skip_bot ? 1 : 2; break;
-    case ACT_SKIP_DBNO:   snprintf(badge, bn, "%s", g_aim_skip_dbno ? "ON" : "OFF"); *state = g_aim_skip_dbno ? 1 : 2; break;
-    case ACT_TRIG:        snprintf(badge, bn, "%s", g_triggerbot ? "ON" : "OFF"); *state = g_triggerbot ? 1 : 2; break;
-    case ACT_TRIG_MODE:   snprintf(badge, bn, "< %s >", g_trig_mode ? "ALWAYS" : "ON AIM"); *state = 3; break;
-    case ACT_SPINBOT:     snprintf(badge, bn, "%s", g_spinbot ? "ON" : "OFF"); *state = g_spinbot ? 1 : 2; break;
-    case ACT_SPIN_SPD:    snprintf(badge, bn, "< %d >", g_spinbot_spd); *state = 3; break;
-
-    case ACT_NO_RECOIL:   snprintf(badge, bn, "%s", g_no_recoil ? "ON" : "OFF"); *state = g_no_recoil ? 1 : 2; break;
-    case ACT_NO_SPREAD:   snprintf(badge, bn, "%s", g_no_spread ? "ON" : "OFF"); *state = g_no_spread ? 1 : 2; break;
-    case ACT_AUTOFIRE:    snprintf(badge, bn, "%s", g_autofire ? "ON" : "OFF"); *state = g_autofire ? 1 : 2; break;
-    case ACT_ADS_AIR:     snprintf(badge, bn, "%s", g_ads_air ? "ON" : "OFF"); *state = g_ads_air ? 1 : 2; break;
-
-    case ACT_ESP_PLR:     snprintf(badge, bn, "%s", g_esp_plr ? "ON" : "OFF"); *state = g_esp_plr ? 1 : 2; break;
-    case ACT_ESP_BOX:     snprintf(badge, bn, "< %s >", g_esp_box == 0 ? "OFF" : (g_esp_box == 1 ? "CORNER" : "FULL")); *state = g_esp_box ? 3 : 2; break;
-    case ACT_ESP_FILL:    snprintf(badge, bn, "%s", g_esp_fill ? "ON" : "OFF"); *state = g_esp_fill ? 1 : 2; break;
-    case ACT_RAINBOW:     snprintf(badge, bn, "%s", g_rainbow ? "ON" : "OFF"); *state = g_rainbow ? 1 : 2; break;
-    case ACT_ESP_THICK:   snprintf(badge, bn, "< %d px >", g_esp_thick); *state = 3; break;
-    case ACT_ESP_HP:      snprintf(badge, bn, "%s", g_esp_hp ? "ON" : "OFF"); *state = g_esp_hp ? 1 : 2; break;
-    case ACT_ESP_SKEL:    snprintf(badge, bn, "%s", g_esp_skel ? "ON" : "OFF"); *state = g_esp_skel ? 1 : 2; break;
-    case ACT_ESP_HEAD:    snprintf(badge, bn, "%s", g_esp_head ? "ON" : "OFF"); *state = g_esp_head ? 1 : 2; break;
-    case ACT_ESP_SNAP:    snprintf(badge, bn, "< %s >", g_esp_snap == 0 ? "OFF" : (g_esp_snap == 1 ? "BOTTOM" : (g_esp_snap == 2 ? "CENTER" : "TOP"))); *state = g_esp_snap ? 3 : 2; break;
-    case ACT_ESP_WPN:     snprintf(badge, bn, "%s", g_esp_wpn ? "ON" : "OFF"); *state = g_esp_wpn ? 1 : 2; break;
-    case ACT_ESP_KILLS:   snprintf(badge, bn, "%s", g_esp_kills ? "ON" : "OFF"); *state = g_esp_kills ? 1 : 2; break;
-    case ACT_ESP_DIST:    snprintf(badge, bn, "< %dm >", g_esp_plr_dist); *state = 3; break;
-    case ACT_ENEMY_HUD:   snprintf(badge, bn, "%s", g_enemy_hud ? "ON" : "OFF"); *state = g_enemy_hud ? 1 : 2; break;
-    case ACT_HITMARKER:   snprintf(badge, bn, "%s", g_hitmarker ? "ON" : "OFF"); *state = g_hitmarker ? 1 : 2; break;
-    case ACT_FOV_CIRCLE:  snprintf(badge, bn, "%s", g_fov_circle ? "ON" : "OFF"); *state = g_fov_circle ? 1 : 2; break;
-    case ACT_CROSSHAIR:   snprintf(badge, bn, "< %s >", g_crosshair == 0 ? "OFF" : (g_crosshair == 1 ? "CROSS" : "DOT")); *state = g_crosshair ? 3 : 2; break;
-    case ACT_CAM_FOV:     if (g_fov_chg) { snprintf(badge, bn, "%d deg", g_fov_chg); *state = 1; } else { snprintf(badge, bn, "OFF"); *state = 2; } break;
-    case ACT_FPS_UNLOCK:  snprintf(badge, bn, "< %s >", g_fps_unlock == 0 ? "OFF" : (g_fps_unlock == 1 ? "120 FPS" : "UNLIMITED")); *state = g_fps_unlock ? 1 : 2; break;
-    case ACT_FPS_BOOST:   snprintf(badge, bn, "%s", g_fps_boost == 0 ? "OFF" : (g_fps_boost == 1 ? "BOOST" : "ULTRA")); *state = g_fps_boost ? 1 : 2; break;
-    case ACT_FPS_SHAD:    snprintf(badge, bn, "%s", g_fps_shadows ? "ON" : "OFF"); *state = g_fps_shadows ? 1 : 2; break;
-    case ACT_FPS_FOL:     snprintf(badge, bn, "%s", g_fps_foliage ? "ON" : "OFF"); *state = g_fps_foliage ? 1 : 2; break;
-    case ACT_WM_ON:       snprintf(badge, bn, "%s", g_wm_on ? "ON" : "OFF"); *state = g_wm_on ? 1 : 2; break;
-    case ACT_WM_X:        snprintf(badge, bn, "%d%%", g_wm_x); *state = 3; break;
-    case ACT_WM_Y:        snprintf(badge, bn, "%d%%", g_wm_y); *state = 3; break;
-    case ACT_FL_ON:       snprintf(badge, bn, "%s", g_feat_list ? "ON" : "OFF"); *state = g_feat_list ? 1 : 2; break;
-    case ACT_FL_X:        snprintf(badge, bn, "%d%%", g_fl_x); *state = 3; break;
-    case ACT_FL_Y:        snprintf(badge, bn, "%d%%", g_fl_y); *state = 3; break;
-    case ACT_EH_X:        snprintf(badge, bn, "%d%%", g_eh_x); *state = 3; break;
-    case ACT_EH_Y:        snprintf(badge, bn, "%d%%", g_eh_y); *state = 3; break;
-    case ACT_MENU_X:      snprintf(badge, bn, "%d%%", g_menu_x); *state = 3; break;
-    case ACT_MENU_Y:      snprintf(badge, bn, "%d%%", g_menu_y); *state = 3; break;
-    case ACT_STREAMER:    snprintf(badge, bn, "%s", g_streamer ? "ON" : "OFF"); *state = g_streamer ? 1 : 2; break;
-
-    case ACT_ESP_CHEST:   snprintf(badge, bn, "%s", g_esp_chest ? "ON" : "OFF"); *state = g_esp_chest ? 1 : 2; break;
-    case ACT_ESP_AMMO:    snprintf(badge, bn, "%s", g_esp_ammo ? "ON" : "OFF"); *state = g_esp_ammo ? 1 : 2; break;
-    case ACT_ESP_DROP:    snprintf(badge, bn, "%s", g_esp_drop ? "ON" : "OFF"); *state = g_esp_drop ? 1 : 2; break;
-    case ACT_ESP_LOOT:    snprintf(badge, bn, "%s", g_esp_loot ? "ON" : "OFF"); *state = g_esp_loot ? 1 : 2; break;
-    case ACT_ESP_VEH:     snprintf(badge, bn, "%s", g_esp_veh ? "ON" : "OFF"); *state = g_esp_veh ? 1 : 2; break;
-    case ACT_ESP_CANNON:  snprintf(badge, bn, "%s", g_esp ? "ON" : "OFF"); *state = g_esp ? 1 : 2; break;
-    case ACT_WORLD_DIST:  snprintf(badge, bn, "< %dm >", g_esp_world_dist); *state = 3; break;
-
-    case ACT_SIZE_MULT:   snprintf(badge, bn, "< %d%% >", g_size_pct); *state = (g_size_pct != 100) ? 1 : 3; break;
-    case ACT_SELF_HIDE:   snprintf(badge, bn, "%s", g_self_hidden ? "ON" : "OFF"); *state = g_self_hidden ? 1 : 2; break;
-    case ACT_FAST_BUILD:  snprintf(badge, bn, "%s", g_fast_build ? "ON" : "OFF"); *state = g_fast_build ? 1 : 2; break;
-    case ACT_TURN_SPD:    snprintf(badge, bn, "< %d%% >", g_turn_pct); *state = (g_turn_pct != 100) ? 1 : 3; break;
-    case ACT_FREECAM:     snprintf(badge, bn, "%s", g_cm_freecam ? "ON" : "OFF"); *state = g_cm_freecam ? 1 : 2; break;
+    // AIM
+    case ACT_AIM:          { int on = (g_aim || g_silent); snprintf(badge, bn, "%s", on ? "ON" : "OFF"); *state = on ? 1 : 2; } break;
+    case ACT_AIM_MODE:     snprintf(badge, bn, "< %s >", g_aim_mode ? "SILENT" : "NORMAL"); *state = 3; break;
+    case ACT_AIM_KEY:      snprintf(badge, bn, "< %s >", AIM_KEY_NAMES[g_aim_key % AIM_KEYS]); *state = 3; break;
+    case ACT_AIM_PART:     snprintf(badge, bn, "< %s >", AIM_PART_NAME[g_aim_part % AIM_PARTS]); *state = 3; break;
+    case ACT_AIM_SMOOTH:   if (g_aim_smooth) snprintf(badge, bn, "< %.1f >", (double)g_aim_smooth); else snprintf(badge, bn, "< INST >"); *state = 3; break;
+    case ACT_AIM_BONE_OFF: snprintf(badge, bn, "< %+d cm >", g_aim_bone_off); *state = g_aim_bone_off ? 1 : 3; break;
+    case ACT_AIM_VIS:      snprintf(badge, bn, "%s", g_aim_vis ? "ON" : "OFF"); *state = g_aim_vis ? 1 : 2; break;
+    case ACT_AIM_PRIO:     snprintf(badge, bn, "< %s >", g_aim_prio ? "DISTANCE" : "CROSSHAIR"); *state = 3; break;
+    case ACT_TEAM_CHK:     snprintf(badge, bn, "%s", g_team_check ? "ON" : "OFF"); *state = g_team_check ? 1 : 2; break;
+    case ACT_SKIP_BOT:     snprintf(badge, bn, "%s", g_aim_skip_bot ? "ON" : "OFF"); *state = g_aim_skip_bot ? 1 : 2; break;
+    case ACT_SKIP_DBNO:    snprintf(badge, bn, "%s", g_aim_skip_dbno ? "ON" : "OFF"); *state = g_aim_skip_dbno ? 1 : 2; break;
+    case ACT_TRIG:         snprintf(badge, bn, "%s", g_triggerbot ? "ON" : "OFF"); *state = g_triggerbot ? 1 : 2; break;
+    case ACT_TRIG_MODE:    snprintf(badge, bn, "< %s >", g_trig_mode ? "ALWAYS" : "ON AIM"); *state = 3; break;
+    // AIM FOV
+    case ACT_AIM_FOV:      snprintf(badge, bn, "< %d deg >", g_aim_fov); *state = 3; break;
+    case ACT_SILENT_FOV:   if (g_silent_fov >= 180) snprintf(badge, bn, "< 360 ALL >"); else snprintf(badge, bn, "< %d deg >", g_silent_fov); *state = 3; break;
+    case ACT_FOV_CIRCLE:   snprintf(badge, bn, "< %s >", g_fov_circle == 0 ? "OFF" : (g_fov_circle == 1 ? "ALWAYS" : "ADS ONLY")); *state = g_fov_circle ? 3 : 2; break;
+    case ACT_FOV_THICK:    snprintf(badge, bn, "< %d px >", g_fov_thick); *state = 3; break;
+    case ACT_FOV_COL:      snprintf(badge, bn, "< %s >", RET_COL_NAMES[g_fov_col % 7]); *state = 3; break;
+    case ACT_SPINBOT:      snprintf(badge, bn, "%s", g_spinbot ? "ON" : "OFF"); *state = g_spinbot ? 1 : 2; break;
+    case ACT_SPIN_SPD:     snprintf(badge, bn, "< %d >", g_spinbot_spd); *state = 3; break;
+    // PLAYER ESP
+    case ACT_ESP_PLR:      snprintf(badge, bn, "%s", g_esp_plr ? "ON" : "OFF"); *state = g_esp_plr ? 1 : 2; break;
+    case ACT_ESP_BOX:      snprintf(badge, bn, "< %s >", g_esp_box == 0 ? "OFF" : (g_esp_box == 1 ? "CORNER" : "FULL")); *state = g_esp_box ? 3 : 2; break;
+    case ACT_ESP_SKEL:     snprintf(badge, bn, "%s", g_esp_skel ? "ON" : "OFF"); *state = g_esp_skel ? 1 : 2; break;
+    case ACT_ESP_HEAD:     snprintf(badge, bn, "%s", g_esp_head ? "ON" : "OFF"); *state = g_esp_head ? 1 : 2; break;
+    case ACT_ESP_NAME:     snprintf(badge, bn, "%s", g_esp_name ? "ON" : "OFF"); *state = g_esp_name ? 1 : 2; break;
+    case ACT_ESP_DIST_LBL: snprintf(badge, bn, "%s", g_esp_dist_lbl ? "ON" : "OFF"); *state = g_esp_dist_lbl ? 1 : 2; break;
+    case ACT_ESP_HP:       snprintf(badge, bn, "%s", g_esp_hp ? "ON" : "OFF"); *state = g_esp_hp ? 1 : 2; break;
+    case ACT_ESP_WPN:      snprintf(badge, bn, "%s", g_esp_wpn ? "ON" : "OFF"); *state = g_esp_wpn ? 1 : 2; break;
+    case ACT_ESP_KILLS:    snprintf(badge, bn, "%s", g_esp_kills ? "ON" : "OFF"); *state = g_esp_kills ? 1 : 2; break;
+    case ACT_ARROW_ESP:    snprintf(badge, bn, "%s", g_arrow_esp ? "ON" : "OFF"); *state = g_arrow_esp ? 1 : 2; break;
+    case ACT_ESP_SNAP:     snprintf(badge, bn, "< %s >", g_esp_snap == 0 ? "OFF" : (g_esp_snap == 1 ? "BOTTOM" : (g_esp_snap == 2 ? "CENTER" : "TOP"))); *state = g_esp_snap ? 3 : 2; break;
+    case ACT_CLEAN_LBL:    snprintf(badge, bn, "%s", g_clean_lbl ? "ON" : "OFF"); *state = g_clean_lbl ? 1 : 2; break;
+    // ESP STYLE
+    case ACT_VIS_COL:      snprintf(badge, bn, "< %s >", COLOR_NAMES[g_vis_col % 8]); *state = 3; break;
+    case ACT_NVIS_COL:     snprintf(badge, bn, "< %s >", COLOR_NAMES[g_nvis_col % 8]); *state = 3; break;
+    case ACT_RAINBOW:      snprintf(badge, bn, "%s", g_rainbow ? "ON" : "OFF"); *state = g_rainbow ? 1 : 2; break;
+    case ACT_ESP_THICK:    snprintf(badge, bn, "< %d px >", g_esp_thick); *state = 3; break;
+    case ACT_SNAP_THK:     snprintf(badge, bn, "< %d px >", g_snap_thk); *state = 3; break;
+    case ACT_ESP_CHAMS:    snprintf(badge, bn, "< %s >", g_esp_chams == 0 ? "OFF" : (g_esp_chams == 1 ? "OUTLINE" : (g_esp_chams == 2 ? "GLOW" : "WIRE"))); *state = g_esp_chams ? 1 : 2; break;
+    case ACT_RGB_CHAMS:    snprintf(badge, bn, "%s", g_rgb_chams ? "ON" : "OFF"); *state = g_rgb_chams ? 1 : 2; break;
+    case ACT_ESP_FILL:     snprintf(badge, bn, "%s", g_esp_fill ? "ON" : "OFF"); *state = g_esp_fill ? 1 : 2; break;
+    // ESP RANGE
+    case ACT_ESP_DIST:     if (!g_esp_plr_dist) snprintf(badge, bn, "< UNLIM >"); else snprintf(badge, bn, "< %dm >", g_esp_plr_dist); *state = 3; break;
+    case ACT_SKEL_DIST:    if (!g_skel_dist) snprintf(badge, bn, "< UNLIM >"); else snprintf(badge, bn, "< %dm >", g_skel_dist); *state = 3; break;
+    case ACT_NAME_DIST:    if (!g_name_dist) snprintf(badge, bn, "< UNLIM >"); else snprintf(badge, bn, "< %dm >", g_name_dist); *state = 3; break;
+    case ACT_WPN_DIST:     if (!g_wpn_dist) snprintf(badge, bn, "< UNLIM >"); else snprintf(badge, bn, "< %dm >", g_wpn_dist); *state = 3; break;
+    case ACT_ARROW_DIST:   if (!g_arrow_dist) snprintf(badge, bn, "< UNLIM >"); else snprintf(badge, bn, "< %dm >", g_arrow_dist); *state = 3; break;
+    case ACT_SIMP_DIST:    if (!g_simp_dist) snprintf(badge, bn, "< OFF >"); else snprintf(badge, bn, "< %dm >", g_simp_dist); *state = g_simp_dist ? 3 : 2; break;
+    // LOOT
+    case ACT_ESP_LOOT:     snprintf(badge, bn, "%s", g_esp_loot ? "ON" : "OFF"); *state = g_esp_loot ? 1 : 2; break;
+    case ACT_LOOT_DIST:    snprintf(badge, bn, "< %dm >", g_loot_dist); *state = 3; break;
+    case ACT_ESP_AMMO:     snprintf(badge, bn, "%s", g_esp_ammo ? "ON" : "OFF"); *state = g_esp_ammo ? 1 : 2; break;
+    case ACT_LOOT_HEAL:    snprintf(badge, bn, "%s", g_loot_heal ? "ON" : "OFF"); *state = g_loot_heal ? 1 : 2; break;
+    case ACT_LOOT_WPN:     snprintf(badge, bn, "%s", g_loot_wpn ? "ON" : "OFF"); *state = g_loot_wpn ? 1 : 2; break;
+    case ACT_LOOT_RAR:     snprintf(badge, bn, "< %s >", RARITY_NAMES[g_loot_min_rar % 5]); *state = 3; break;
+    case ACT_AUTOPICK:     snprintf(badge, bn, "%s", g_autopick ? "ON" : "OFF"); *state = g_autopick ? 1 : 2; break;
+    case ACT_AUTOPICK_R:   snprintf(badge, bn, "< %d cm >", g_autopick_r); *state = 3; break;
+    case ACT_ESP_CHEST:    snprintf(badge, bn, "%s", g_esp_chest ? "ON" : "OFF"); *state = g_esp_chest ? 1 : 2; break;
+    case ACT_ESP_DROP:     snprintf(badge, bn, "%s", g_esp_drop ? "ON" : "OFF"); *state = g_esp_drop ? 1 : 2; break;
+    case ACT_AURA:         snprintf(badge, bn, "%s", g_aura ? "ON" : "OFF"); *state = g_aura ? 1 : 2; break;
+    // PICKAXE
+    case ACT_PK_MOD:       snprintf(badge, bn, "%s", g_pk_mod ? "ON" : "OFF"); *state = g_pk_mod ? 1 : 2; break;
+    case ACT_PK_MULT:      snprintf(badge, bn, "< %.1fx >", g_pk_mult / 10.0); *state = 3; break;
+    case ACT_AUTOPK:       snprintf(badge, bn, "%s", g_autopk ? "ON" : "OFF"); *state = g_autopk ? 1 : 2; break;
+    // CROSSHAIR
+    case ACT_CROSSHAIR:    snprintf(badge, bn, "< %s >", g_crosshair == 0 ? "OFF" : (g_crosshair == 1 ? "CROSS" : (g_crosshair == 2 ? "DOT" : "BOTH"))); *state = g_crosshair ? 3 : 2; break;
+    case ACT_CH_SZ:        snprintf(badge, bn, "< %d px >", g_ch_sz); *state = 3; break;
+    case ACT_CH_GAP:       snprintf(badge, bn, "< %d px >", g_ch_gap); *state = 3; break;
+    case ACT_CH_THK:       snprintf(badge, bn, "< %d px >", g_ch_thk); *state = 3; break;
+    case ACT_CH_COL:       snprintf(badge, bn, "< %s >", RET_COL_NAMES[g_ch_col % 7]); *state = 3; break;
+    case ACT_HITMARKER:    snprintf(badge, bn, "%s", g_hitmarker ? "ON" : "OFF"); *state = g_hitmarker ? 1 : 2; break;
+    case ACT_DMG_NUMS:     snprintf(badge, bn, "%s", g_dmg_nums ? "ON" : "OFF"); *state = g_dmg_nums ? 1 : 2; break;
+    // PLAYER
+    case ACT_INST_REVIVE:  snprintf(badge, bn, "%s", g_inst_revive ? "ON" : "OFF"); *state = g_inst_revive ? 1 : 2; break;
+    case ACT_CAM_FOV:      if (g_fov_chg) { snprintf(badge, bn, "< %d deg >", g_fov_chg); *state = 1; } else { snprintf(badge, bn, "OFF"); *state = 2; } break;
+    case ACT_AUTODOOR:     snprintf(badge, bn, "%s", g_autodoor ? "ON" : "OFF"); *state = g_autodoor ? 1 : 2; break;
+    case ACT_PLAYER_FLY:   snprintf(badge, bn, "%s", g_player_fly ? "ON" : "OFF"); *state = g_player_fly ? 1 : 2; break;
+    case ACT_FLY_SPD:      snprintf(badge, bn, "< %d >", g_fly_spd); *state = 3; break;
+    case ACT_SIZE_MULT:    snprintf(badge, bn, "< %d%% >", g_size_pct); *state = (g_size_pct != 100) ? 1 : 3; break;
+    case ACT_SELF_HIDE:    snprintf(badge, bn, "%s", g_self_hidden ? "ON" : "OFF"); *state = g_self_hidden ? 1 : 2; break;
+    case ACT_FAST_BUILD:   snprintf(badge, bn, "%s", g_fast_build ? "ON" : "OFF"); *state = g_fast_build ? 1 : 2; break;
+    case ACT_TURN_SPD:     snprintf(badge, bn, "< %d%% >", g_turn_pct); *state = (g_turn_pct != 100) ? 1 : 3; break;
+    // INTERFACE
+    case ACT_MENU_SCALE:   snprintf(badge, bn, "< %d%% >", g_menu_scale); *state = 3; break;
+    case ACT_TEXT_SCALE:   snprintf(badge, bn, "< %d%% >", g_text_scale); *state = 3; break;
+    case ACT_MENU_POS:     snprintf(badge, bn, "< %s >", MENU_POS_NAMES[g_menu_pos % 4]); *state = 3; break;
+    case ACT_MENU_BG_OP:   snprintf(badge, bn, "< %d%% >", g_menu_bg_op); *state = 3; break;
+    case ACT_FPS_SHOW:     snprintf(badge, bn, "%s", g_fps_show ? "ON" : "OFF"); *state = g_fps_show ? 1 : 2; break;
+    case ACT_MENU_THEME:   snprintf(badge, bn, "< %s >", MENU_THEME_NAMES[g_theme % MENU_THEMES]); *state = 3; break;
+    case ACT_WM_ON:        snprintf(badge, bn, "%s", g_wm_on ? "ON" : "OFF"); *state = g_wm_on ? 1 : 2; break;
+    case ACT_FL_ON:        snprintf(badge, bn, "%s", g_feat_list ? "ON" : "OFF"); *state = g_feat_list ? 1 : 2; break;
+    case ACT_ENEMY_HUD:    snprintf(badge, bn, "%s", g_enemy_hud ? "ON" : "OFF"); *state = g_enemy_hud ? 1 : 2; break;
+    case ACT_STREAMER:     snprintf(badge, bn, "%s", g_streamer ? "ON" : "OFF"); *state = g_streamer ? 1 : 2; break;
+    case ACT_WM_X:         snprintf(badge, bn, "< %d%% >", g_wm_x); *state = 3; break;
+    case ACT_WM_Y:         snprintf(badge, bn, "< %d%% >", g_wm_y); *state = 3; break;
+    case ACT_FL_X:         snprintf(badge, bn, "< %d%% >", g_fl_x); *state = 3; break;
+    case ACT_FL_Y:         snprintf(badge, bn, "< %d%% >", g_fl_y); *state = 3; break;
+    case ACT_EH_X:         snprintf(badge, bn, "< %d%% >", g_eh_x); *state = 3; break;
+    case ACT_EH_Y:         snprintf(badge, bn, "< %d%% >", g_eh_y); *state = 3; break;
+    case ACT_MENU_X:       snprintf(badge, bn, "< %d%% >", g_menu_x); *state = 3; break;
+    case ACT_MENU_Y:       snprintf(badge, bn, "< %d%% >", g_menu_y); *state = 3; break;
+    // ADVANCED ENTRY & TOOLS
+    case ACT_OPEN_ADV:     snprintf(badge, bn, "10 TOOLS >"); *state = 0; break;
+    case ACT_WPN_RATE:     snprintf(badge, bn, "< %d%% >", g_wpn_rate); *state = (g_wpn_rate != 100) ? 1 : 3; break;
+    case ACT_NO_RECOIL:    snprintf(badge, bn, "%s", g_no_recoil ? "ON" : "OFF"); *state = g_no_recoil ? 1 : 2; break;
+    case ACT_NO_OVERHEAT:  snprintf(badge, bn, "%s", g_no_overheat ? "ON" : "OFF"); *state = g_no_overheat ? 1 : 2; break;
+    case ACT_NO_SPREAD:    snprintf(badge, bn, "%s", g_no_spread ? "ON" : "OFF"); *state = g_no_spread ? 1 : 2; break;
+    case ACT_AUTOFIRE:     snprintf(badge, bn, "%s", g_autofire ? "ON" : "OFF"); *state = g_autofire ? 1 : 2; break;
+    case ACT_ADS_AIR:      snprintf(badge, bn, "%s", g_ads_air ? "ON" : "OFF"); *state = g_ads_air ? 1 : 2; break;
+    case ACT_VEH_FLY:      snprintf(badge, bn, "%s", g_veh_fly ? "ON" : "OFF"); *state = g_veh_fly ? 1 : 2; break;
+    case ACT_FLY_VEH_MARKER:snprintf(badge, bn, "%s", g_marker_fly ? "FLYING" : "OFF"); *state = g_marker_fly ? 1 : 2; break;
+    case ACT_MARKER_SPD:   snprintf(badge, bn, "< %d >", g_marker_spd); *state = 3; break;
+    case ACT_WARP_VEH_MARKER:snprintf(badge, bn, "WARP"); *state = 0; break;
+    case ACT_TP_FOOT_MARKER: snprintf(badge, bn, "TP"); *state = 0; break;
+    case ACT_GOTO_CANNON:  snprintf(badge, bn, "GO"); *state = 0; break;
+    case ACT_CANNON_REQ:   snprintf(badge, bn, "%s", g_need_cannon ? "ON" : "OFF"); *state = g_need_cannon ? 1 : 2; break;
+    case ACT_KICK_GUARD:   snprintf(badge, bn, "%s", g_kickguard ? "ON" : "OFF"); *state = g_kickguard ? 1 : 2; break;
+    case ACT_WATER_GUARD:  snprintf(badge, bn, "%s", g_waterguard ? "ON" : "OFF"); *state = g_waterguard ? 1 : 2; break;
+    case ACT_SEAT_LOCK:    snprintf(badge, bn, "%s", g_seatlock ? "ON" : "OFF"); *state = g_seatlock ? 1 : 2; break;
+    case ACT_MOVE_STYLE:   snprintf(badge, bn, "< %s >", g_move_style == 0 ? "WALK" : (g_move_style == 1 ? "FLY" : "GHOST")); *state = 3; break;
+    case ACT_HOLD_MOVE:    snprintf(badge, bn, "%s", g_hold_move ? "ON" : "OFF"); *state = g_hold_move ? 1 : 2; break;
+    case ACT_DESTROY_TGT:  snprintf(badge, bn, "DESTROY"); *state = 0; break;
+    case ACT_HIDE_TGT:     snprintf(badge, bn, "HIDE"); *state = 0; break;
+    case ACT_TOUR:         if (g_tauto && g_tmode == 0) { snprintf(badge, bn, "ON %d/%d", g_ti, g_tn); *state = 1; } else { snprintf(badge, bn, "OFF"); *state = 2; } break;
+    case ACT_TOUR_MODE:    snprintf(badge, bn, "< %s >", g_instant ? "INSTANT" : "FLY"); *state = 3; break;
+    case ACT_CHEST_SPD:    snprintf(badge, bn, "< %.1fs >", g_tstep / 1000.0); *state = 3; break;
+    case ACT_TP_CHEST:     snprintf(badge, bn, "RUN"); *state = 0; break;
+    case ACT_AURA_R:       snprintf(badge, bn, "< %d uu >", (int)g_aura_r); *state = 3; break;
+    case ACT_FPS_BOOST:    snprintf(badge, bn, "< %s >", g_fps_boost == 0 ? "OFF" : (g_fps_boost == 1 ? "BOOST" : "ULTRA")); *state = g_fps_boost ? 1 : 2; break;
+    case ACT_GFX_RES:      snprintf(badge, bn, "< %d%% >", g_gfx_res); *state = 3; break;
+    case ACT_GFX_VIEW:     snprintf(badge, bn, "< %d%% >", g_gfx_view); *state = 3; break;
+    case ACT_GFX_APPLY:    snprintf(badge, bn, "APPLY"); *state = 0; break;
+    case ACT_FPS_UNLOCK:   snprintf(badge, bn, "< %s >", g_fps_unlock == 0 ? "OFF" : (g_fps_unlock == 1 ? "120 FPS" : "UNLIMITED")); *state = g_fps_unlock ? 1 : 2; break;
+    case ACT_FPS_SHAD:     snprintf(badge, bn, "%s", g_fps_shadows ? "ON" : "OFF"); *state = g_fps_shadows ? 1 : 2; break;
+    case ACT_FPS_FOL:      snprintf(badge, bn, "%s", g_fps_foliage ? "ON" : "OFF"); *state = g_fps_foliage ? 1 : 2; break;
+    case ACT_ESP_FILTER:   snprintf(badge, bn, "< %s >", g_esp_filter == 0 ? "ALL" : (g_esp_filter == 1 ? "CHESTS" : (g_esp_filter == 2 ? "AMMO" : (g_esp_filter == 3 ? "DROPS" : "VEHICLES")))); *state = 3; break;
+    case ACT_STENCIL_ID:   snprintf(badge, bn, "< ID %d >", g_stencil_id); *state = 3; break;
+    case ACT_SHOW_OPENED:  snprintf(badge, bn, "%s", g_show_opened ? "ON" : "OFF"); *state = g_show_opened ? 1 : 2; break;
+    case ACT_WORLD_DIST:   snprintf(badge, bn, "< %dm >", g_esp_world_dist); *state = 3; break;
+    case ACT_ESP_VEH:      snprintf(badge, bn, "%s", g_esp_veh ? "ON" : "OFF"); *state = g_esp_veh ? 1 : 2; break;
+    case ACT_ESP_CANNON:   snprintf(badge, bn, "%s", g_esp ? "ON" : "OFF"); *state = g_esp ? 1 : 2; break;
+    case ACT_CON_SEL:      snprintf(badge, bn, "< %s >", CONSOLE_CMDS[g_console_sel % N_CONSOLE_CMDS]); *state = 3; break;
+    case ACT_CON_RUN:      snprintf(badge, bn, "RUN"); *state = 0; break;
+    case ACT_TROPHIES:     snprintf(badge, bn, "UNLOCK"); *state = 0; break;
+    case ACT_THANK_BUS:    snprintf(badge, bn, "SEND"); *state = 0; break;
+    case ACT_GIVE_MATS:    snprintf(badge, bn, "999"); *state = 0; break;
+    case ACT_FULL_KIT:     snprintf(badge, bn, "GIVE"); *state = 0; break;
+    case ACT_GOOD_WPNS:    snprintf(badge, bn, "GIVE"); *state = 0; break;
+    case ACT_TP_ZONE:      snprintf(badge, bn, "TP"); *state = 0; break;
+    case ACT_FORCE_REVIVE: snprintf(badge, bn, "REVIVE"); *state = 0; break;
+    case ACT_GOD_MODE:     snprintf(badge, bn, "TOGGLE"); *state = 0; break;
+    case ACT_INF_AMMO:     snprintf(badge, bn, "TOGGLE"); *state = 0; break;
+    case ACT_INF_MATS:     snprintf(badge, bn, "TOGGLE"); *state = 0; break;
+    case ACT_FREECAM:      snprintf(badge, bn, "%s", g_cm_freecam ? "ON" : "OFF"); *state = g_cm_freecam ? 1 : 2; break;
+    case ACT_RESPAWN:      snprintf(badge, bn, "RUN"); *state = 0; break;
+    case ACT_CLEAR_FOG:    snprintf(badge, bn, "CLEAR"); *state = 0; break;
+    case ACT_CFG_SAVE:     snprintf(badge, bn, "%s", g_cfg_status); *state = 0; break;
+    case ACT_CFG_LOAD:     snprintf(badge, bn, "LOAD"); *state = 0; break;
+    case ACT_CFG_AUTOLOAD: snprintf(badge, bn, "%s", g_cfg_autoload ? "ON" : "OFF"); *state = g_cfg_autoload ? 1 : 2; break;
+    case ACT_CFG_RESET:    snprintf(badge, bn, "RESET"); *state = 0; break;
+    case ACT_STOP_ALL:     snprintf(badge, bn, "STOP"); *state = 0; break;
     case ACT_SKIN_SEL:
         if (!g_skin_count) { snprintf(badge, bn, "NONE"); *state = 2; }
         else { int si = (g_skin_sel % g_skin_count + g_skin_count) % g_skin_count; snprintf(badge, bn, "%s", g_skins[si].name); *state = g_skin_swapped ? 1 : 3; }
         break;
-    case ACT_SKIN_APPLY:  snprintf(badge, bn, "APPLY (%d)", g_skin_count); *state = 0; break;
-    case ACT_SKIN_RESET:  snprintf(badge, bn, "RESET"); *state = 0; break;
-
-    case ACT_AURA:        snprintf(badge, bn, "%s", g_aura ? "ON" : "OFF"); *state = g_aura ? 1 : 2; break;
-    case ACT_AURA_R:      snprintf(badge, bn, "< %d uu >", (int)g_aura_r); *state = 3; break;
-    case ACT_TOUR:        if (g_tauto && g_tmode == 0) { snprintf(badge, bn, "ON %d/%d", g_ti, g_tn); *state = 1; } else { snprintf(badge, bn, "OFF"); *state = 2; } break;
-    case ACT_TOUR_MODE:   snprintf(badge, bn, "< %s >", g_instant ? "INSTANT" : "FLY"); *state = 3; break;
-    case ACT_CHEST_SPD:   snprintf(badge, bn, "< %.1fs >", g_tstep / 1000.0); *state = 3; break;
-    case ACT_TP_CHEST:    snprintf(badge, bn, "RUN"); *state = 0; break;
-    case ACT_RESET_VIS:   snprintf(badge, bn, "CLR (%d)", g_nvis); *state = 0; break;
-    case ACT_KICK_GUARD:  snprintf(badge, bn, "%s", g_kickguard ? "ON" : "OFF"); *state = g_kickguard ? 1 : 2; break;
-
-    case ACT_MENU_THEME:  snprintf(badge, bn, "< %s >", MENU_THEME_NAMES[g_theme % MENU_THEMES]); *state = 3; break;
-    case ACT_STOP_ALL:    snprintf(badge, bn, "STOP"); *state = 0; break;
-
-    case ACT_CFG_SAVE:    snprintf(badge, bn, "%s", g_cfg_status); *state = 0; break;
-    case ACT_CFG_LOAD:    snprintf(badge, bn, "LOAD"); *state = 0; break;
-    case ACT_CFG_AUTOLOAD:snprintf(badge, bn, "%s", g_cfg_autoload ? "ON" : "OFF"); *state = g_cfg_autoload ? 1 : 2; break;
-    case ACT_CFG_RESET:   snprintf(badge, bn, "RESET"); *state = 0; break;
+    case ACT_SKIN_APPLY:   snprintf(badge, bn, "APPLY (%d)", g_skin_count); *state = 0; break;
+    case ACT_SKIN_RESET:   snprintf(badge, bn, "RESET"); *state = 0; break;
+    case ACT_BIG_HEAD:     snprintf(badge, bn, "TOGGLE"); *state = 0; break;
+    case ACT_TOWER:        if (g_tauto && g_tmode == 2) { snprintf(badge, bn, "ON %d/%d", g_ti, g_tn); *state = 1; } else { snprintf(badge, bn, "OFF"); *state = 2; } break;
+    case ACT_TOWER_H:      snprintf(badge, bn, "< %d uu >", g_tower_h); *state = 3; break;
+    case ACT_RESET_VIS:    snprintf(badge, bn, "CLR (%d)", g_nvis); *state = 0; break;
+    case ACT_SCAN_NOW:     snprintf(badge, bn, "SCAN"); *state = 0; break;
+    case ACT_TOUR5:        snprintf(badge, bn, "RUN 5"); *state = 0; break;
     }
 }
 
@@ -2809,14 +3070,135 @@ static void menu_theme_pal(ThemePal *out) {
     out->p1 = P1[t]; out->p2 = P2[t]; out->border = BD[t]; out->sel = SL[t];
 }
 
+static LC rainbow_lc(void);
+static LC palette_color(int idx, const ThemePal *pal, LC rb) {
+    switch (idx) {
+    default:
+    case 0: return pal->p1;
+    case 1: return (LC){ 0.98f, 0.99f, 1.00f, 1.0f };
+    case 2: return (LC){ 0.20f, 0.96f, 0.42f, 1.0f };
+    case 3: return (LC){ 0.16f, 0.88f, 1.00f, 1.0f };
+    case 4: return (LC){ 1.00f, 0.86f, 0.18f, 1.0f };
+    case 5: return (LC){ 1.00f, 0.28f, 0.68f, 1.0f };
+    case 6: return (LC){ 1.00f, 0.56f, 0.14f, 1.0f };
+    case 7: return (LC){ 1.00f, 0.22f, 0.26f, 1.0f };
+    }
+    (void)rb;
+}
+static LC reticle_color(int idx, const ThemePal *pal, LC rb) {
+    switch (idx) {
+    default:
+    case 0: return pal->p1;
+    case 1: return (LC){ 0.98f, 0.99f, 1.00f, 1.0f };
+    case 2: return (LC){ 0.16f, 0.88f, 1.00f, 1.0f };
+    case 3: return (LC){ 1.00f, 0.22f, 0.26f, 1.0f };
+    case 4: return (LC){ 0.20f, 0.96f, 0.42f, 1.0f };
+    case 5: return (LC){ 1.00f, 0.86f, 0.18f, 1.0f };
+    case 6: return rb;
+    }
+}
+
+static void menu_render_preview(double px, double py, double pw, double ph, double S, double tS, const ThemePal *pal, LC rb) {
+    double r = 9.0 * S, bw = pw - 20.0 * S;
+    float alpha = (float)g_menu_bg_op / 100.0f; if (alpha < 0.55f) alpha = 0.55f; if (alpha > 1.0f) alpha = 1.0f;
+    LC bg     = { 0.028f, 0.035f, 0.062f, alpha };
+    LC hdr_bg = { 0.044f, 0.056f, 0.096f, 0.98f };
+    LC grid_c = { 0.120f, 0.155f, 0.245f, 0.55f };
+    LC wtx    = { 1.00f, 1.00f, 1.00f, 1.0f };
+    LC shd    = { 0.00f, 0.00f, 0.00f, 0.95f };
+    c_fill_round(px, py, pw, ph, r, bg);
+    c_fill_round(px, py, pw, 36.0 * S, r, hdr_bg);
+    c_fill(px, py + 24.0 * S, pw, 12.0 * S, hdr_bg);
+    c_fill(px + r, py, (pw - 2.0 * r), 3.0 * S, pal->p2);
+    c_line(px + 2.0 * S, py + 36.0 * S, px + pw - 2.0 * S, py + 36.0 * S, 1.0 * S, pal->border);
+    c_text_ex("LIVE PREVIEW", px + 14.0 * S, py + 18.0 * S, 0.86 * tS, pal->p2, shd, 0, 1);
+    c_text_ex("#Get Smackd", px + pw - 14.0 * S, py + 18.0 * S, 0.78 * tS, pal->p1, shd, 2, 1);
+
+    // Subtle preview grid
+    double gx0 = px + 14.0 * S, gy0 = py + 48.0 * S, gw = pw - 28.0 * S, gh = ph - 96.0 * S;
+    c_fill_round(gx0, gy0, gw, gh, 6.0 * S, (LC){ 0.018f, 0.024f, 0.044f, 0.92f });
+    for (int k = 1; k < 4; k++) {
+        c_line(gx0, gy0 + gh * k / 4.0, gx0 + gw, gy0 + gh * k / 4.0, 0.8 * S, grid_c);
+        c_line(gx0 + gw * k / 4.0, gy0, gx0 + gw * k / 4.0, gy0 + gh, 0.8 * S, grid_c);
+    }
+
+    // Simulated enemy silhouette in center of preview pane
+    double pcx = gx0 + gw * 0.5, btop = gy0 + 42.0 * S, bh = gh - 84.0 * S, bwid = bh * 0.48;
+    double bx = pcx - bwid * 0.5, by = btop;
+    LC esp_c = g_rainbow ? rb : palette_color(g_vis_col, pal, rb);
+    double thk = (double)(g_esp_thick >= 1 && g_esp_thick <= 5 ? g_esp_thick : 2) * S;
+
+    if (g_esp_box && g_esp_fill)
+        c_fill(bx, by, bwid, bh, (LC){ esp_c.r * 0.16f, esp_c.g * 0.16f, esp_c.b * 0.16f, 0.34f });
+    if (g_esp_box == 1) { c_corner_box(bx, by, bwid, bh, thk, esp_c); }
+    else if (g_esp_box == 2) { c_box(bx, by, bwid, bh, thk, esp_c); }
+
+    if (g_esp_skel) {
+        double hx = pcx, hy = by + bh * 0.12, nk_y = by + bh * 0.22, pl_y = by + bh * 0.55;
+        double sl_x = pcx - bwid * 0.32, sr_x = pcx + bwid * 0.32, sy = by + bh * 0.26;
+        double el_x = pcx - bwid * 0.40, er_x = pcx + bwid * 0.40, ey = by + bh * 0.42;
+        double hl_x = pcx - bwid * 0.22, hr_x = pcx + bwid * 0.22, ky = by + bh * 0.76, fy = by + bh * 0.96;
+        c_line(hx, hy, pcx, nk_y, thk * 0.85, esp_c);
+        c_line(pcx, nk_y, pcx, pl_y, thk * 0.85, esp_c);
+        c_line(sl_x, sy, sr_x, sy, thk * 0.85, esp_c);
+        c_line(sl_x, sy, el_x, ey, thk * 0.85, esp_c);
+        c_line(sr_x, sy, er_x, ey, thk * 0.85, esp_c);
+        c_line(pcx, pl_y, hl_x, ky, thk * 0.85, esp_c);
+        c_line(pcx, pl_y, hr_x, ky, thk * 0.85, esp_c);
+        c_line(hl_x, ky, hl_x - 3.0 * S, fy, thk * 0.85, esp_c);
+        c_line(hr_x, ky, hr_x + 3.0 * S, fy, thk * 0.85, esp_c);
+        if (g_esp_head) c_box_round(hx - 6.0 * S, hy - 6.0 * S, 12.0 * S, 12.0 * S, 6.0 * S, 1.5 * S, esp_c);
+    }
+    if (g_esp_hp) {
+        double hbx = bx - 8.0 * S, shx = hbx - 6.5 * S;
+        c_fill(hbx, by, 4.5 * S, bh, (LC){ 0.05f, 0.05f, 0.05f, 0.9f });
+        c_fill(hbx + 1.0 * S, by + bh * 0.15, 2.5 * S, bh * 0.85, (LC){ 0.14f, 0.94f, 0.32f, 1.0f });
+        c_fill(shx, by, 4.5 * S, bh, (LC){ 0.05f, 0.05f, 0.05f, 0.9f });
+        c_fill(shx + 1.0 * S, by + bh * 0.35, 2.5 * S, bh * 0.65, (LC){ 0.16f, 0.58f, 1.00f, 1.0f });
+    }
+    if (g_esp_name) {
+        char nbuf[32];
+        snprintf(nbuf, sizeof nbuf, "%s%s", g_streamer ? "Player" : "EnemyTag", g_esp_kills ? " 4K" : "");
+        c_text_ex(nbuf, pcx, by - 14.0 * S, 0.82 * tS, esp_c, shd, 1, 1);
+    }
+    if (g_esp_wpn)
+        c_text_ex("Pump Shotgun", pcx, by + bh + 14.0 * S, 0.78 * tS, pal->p2, shd, 1, 1);
+    if (g_esp_dist_lbl)
+        c_text_ex("42m", bx + bwid + 8.0 * S, by + bh - 6.0 * S, 0.78 * tS, wtx, shd, 0, 1);
+    if (g_crosshair) {
+        LC cc = reticle_color(g_ch_col, pal, rb);
+        double cs = (double)g_ch_sz * S, cg = (double)g_ch_gap * S, ct = (double)g_ch_thk * S;
+        double cy_m = gy0 + gh * 0.5;
+        if (g_crosshair != 2) {
+            c_line(pcx - cg - cs, cy_m, pcx - cg, cy_m, ct, cc);
+            c_line(pcx + cg, cy_m, pcx + cg + cs, cy_m, ct, cc);
+            c_line(pcx, cy_m - cg - cs, pcx, cy_m - cg, ct, cc);
+            c_line(pcx, cy_m + cg, pcx, cy_m + cg + cs, ct, cc);
+        }
+        if (g_crosshair >= 2)
+            c_fill_round(pcx - (ct + 1.0 * S), cy_m - (ct + 1.0 * S), (ct + 1.0 * S) * 2.0, (ct + 1.0 * S) * 2.0, ct + 1.0 * S, cc);
+    }
+    char meta[48];
+    snprintf(meta, sizeof meta, "Range: %s | Theme: %s",
+             g_esp_plr_dist ? (g_simp_dist ? "Custom+Simp" : "Custom") : "Unlimited",
+             MENU_THEME_NAMES[g_theme % MENU_THEMES]);
+    c_text_ex(meta, px + pw * 0.5, py + ph - 22.0 * S, 0.76 * tS, (LC){ 0.74f, 0.80f, 0.90f, 1.0f }, shd, 1, 1);
+    c_box_round(px, py, pw, ph, r, 1.4 * S, pal->border);
+    (void)bw;
+}
+
 static void menu_render(uint64_t canvas) {
     g_canvas = canvas;
     int sw, sh; get_cv_size(canvas, &sw, &sh);
-    double S = sw / 1920.0; if (S < 0.5) S = 0.5; if (S > 2.0) S = 2.0;
+    double S0 = sw / 1920.0; if (S0 < 0.5) S0 = 0.5; if (S0 > 2.0) S0 = 2.0;
+    double S = S0 * ((double)g_menu_scale / 100.0);
+    double tS = S * ((double)g_text_scale / 100.0);
 
-    if (g_mtab < 0 || g_mtab >= MENU_TABS) g_mtab = 0;
-    int count = MENU_TAB_COUNTS[g_mtab];
-    const MenuItem *items = MENU_TAB_LISTS[g_mtab];
+    int tab_cnt = g_adv_mode ? ADV_TABS : MENU_TABS;
+    int cur_tab = g_adv_mode ? g_adv_tab : g_mtab;
+    if (cur_tab < 0 || cur_tab >= tab_cnt) cur_tab = 0;
+    const MenuItem *items = g_adv_mode ? ADV_TAB_LISTS[cur_tab] : MENU_TAB_LISTS[cur_tab];
+    int count = g_adv_mode ? ADV_TAB_COUNTS[cur_tab] : MENU_TAB_COUNTS[cur_tab];
     if (g_msel < 0 || g_msel >= count) g_msel = 0;
     int vis_rows = count < MENU_VIEW_ROWS ? count : MENU_VIEW_ROWS;
     if (g_msel < g_mscroll) g_mscroll = g_msel;
@@ -2824,15 +3206,23 @@ static void menu_render(uint64_t canvas) {
     if (g_mscroll < 0) g_mscroll = 0;
     if (count > vis_rows && g_mscroll > count - vis_rows) g_mscroll = count - vis_rows;
 
-    const double w = 820.0 * S, side_w = 158.0 * S;
-    const double hdr_h = 46.0 * S, sub_h = 30.0 * S, row_h = 34.0 * S, pad_y = 8.0 * S, ftr_h = 32.0 * S;
-    const double min_list_h = MENU_VIEW_ROWS * row_h;
-    const double body_h = (vis_rows * row_h > min_list_h ? vis_rows * row_h : min_list_h);
+    int show_preview = (!g_adv_mode && (cur_tab == 2 || cur_tab == 3 || cur_tab == 4 || cur_tab == 7 || cur_tab == 9));
+    const double w = 880.0 * S, side_w = 192.0 * S;
+    const double prev_w = show_preview ? (310.0 * S) : 0.0;
+    const double prev_gap = show_preview ? (12.0 * S) : 0.0;
+    const double tot_w = w + prev_gap + prev_w;
+    const double hdr_h = 48.0 * S, sub_h = 32.0 * S, row_h = 35.0 * S, pad_y = 8.0 * S, ftr_h = 34.0 * S;
+    const double body_h = MENU_VIEW_ROWS * row_h;
     const double h = hdr_h + sub_h + pad_y + body_h + pad_y + ftr_h;
-    double x = ((double)sw - w) * ((double)g_menu_x / 100.0);
-    double y = ((double)sh - h) * ((double)g_menu_y / 100.0);
-    if (x < 8.0 * S) x = 8.0 * S; if (x + w > sw - 8.0 * S) x = sw - w - 8.0 * S;
-    if (y < 8.0 * S) y = 8.0 * S; if (y + h > sh - 8.0 * S) y = sh - h - 8.0 * S;
+
+    double px_pct = (double)g_menu_x / 100.0, py_pct = (double)g_menu_y / 100.0;
+    if (g_menu_pos == 1) { px_pct = 0.50; py_pct = 0.50; }
+    else if (g_menu_pos == 2) { px_pct = 0.03; py_pct = 0.25; }
+    else if (g_menu_pos == 3) { px_pct = 0.97; py_pct = 0.25; }
+    double x = ((double)sw - tot_w) * px_pct;
+    double y = ((double)sh - h) * py_pct;
+    if (x < 8.0 * S0) x = 8.0 * S0; if (x + tot_w > sw - 8.0 * S0) x = sw - tot_w - 8.0 * S0;
+    if (y < 8.0 * S0) y = 8.0 * S0; if (y + h > sh - 8.0 * S0) y = sh - h - 8.0 * S0;
 
     const double body_y = y + hdr_h;
     const double cx_main = x + side_w;
@@ -2841,13 +3231,15 @@ static void menu_render(uint64_t canvas) {
     const double ftr_y = y + h - ftr_h;
 
     ThemePal pal; menu_theme_pal(&pal);
-    LC bg       = { 0.036f, 0.044f, 0.074f, 0.96f };
-    LC side_bg  = { 0.026f, 0.032f, 0.056f, 0.98f };
-    LC hdr_bg   = { 0.050f, 0.062f, 0.104f, 0.98f };
-    LC card_bg  = { 0.044f, 0.054f, 0.090f, 0.94f };
-    LC row_alt  = { 0.052f, 0.065f, 0.108f, 0.85f };
+    LC rb = rainbow_lc();
+    float alpha = (float)g_menu_bg_op / 100.0f; if (alpha < 0.55f) alpha = 0.55f; if (alpha > 1.0f) alpha = 1.0f;
+    LC bg       = { 0.030f, 0.038f, 0.066f, alpha };
+    LC side_bg  = { 0.022f, 0.028f, 0.050f, alpha < 0.98f ? alpha + 0.02f : 0.98f };
+    LC hdr_bg   = { 0.046f, 0.058f, 0.098f, 0.98f };
+    LC card_bg  = { 0.040f, 0.050f, 0.084f, 0.95f };
+    LC row_alt  = { 0.048f, 0.060f, 0.100f, 0.85f };
     LC row_sel  = pal.sel;
-    LC pink     = pal.p1;
+    LC pink     = g_rainbow ? rb : pal.p1;
     LC blue     = pal.p2;
     LC border   = pal.border;
     LC div_c    = { 0.145f, 0.185f, 0.300f, 0.85f };
@@ -2855,51 +3247,65 @@ static void menu_render(uint64_t canvas) {
     LC sw_off   = { 0.130f, 0.150f, 0.215f, 1.00f };
     LC pill_val = { 0.095f, 0.210f, 0.380f, 0.96f };
     LC pill_act = { 0.340f, 0.105f, 0.240f, 0.96f };
-    LC wtx      = { 0.96f, 0.97f, 1.00f, 1.0f };
-    LC dim      = { 0.62f, 0.68f, 0.80f, 1.0f };
-    LC on_tx    = { 0.44f, 0.98f, 0.76f, 1.0f };
-    LC val_tx   = { 0.50f, 0.86f, 1.00f, 1.0f };
-    LC act_tx   = { 1.00f, 0.60f, 0.84f, 1.0f };
+    LC wtx      = { 1.00f, 1.00f, 1.00f, 1.0f };
+    LC dim      = { 0.82f, 0.87f, 0.94f, 1.0f };
+    LC dim_f    = { 0.68f, 0.75f, 0.86f, 1.0f };
+    LC on_tx    = { 0.48f, 1.00f, 0.80f, 1.0f };
+    LC val_tx   = { 0.60f, 0.90f, 1.00f, 1.0f };
+    LC act_tx   = { 1.00f, 0.68f, 0.88f, 1.0f };
     LC shd      = { 0.00f, 0.00f, 0.00f, 0.95f };
 
-    // Outer frame + sidebar + header + footer
-    c_fill(x, y, w, h, bg);
-    c_fill(x, body_y, side_w, (ftr_y - body_y), side_bg);
-    c_fill(x, y, w, hdr_h, hdr_bg);
-    c_fill(x, ftr_y, w, ftr_h, hdr_bg);
-    c_fill(x, y, w * 0.5, 3.0 * S, pink);
-    c_fill(x + w * 0.5, y, w * 0.5, 3.0 * S, blue);
+    // Rounded outer frame + sidebar + header + footer
+    double rad = 11.0 * S, r_sm = 6.0 * S, r_pill = 5.0 * S;
+    c_fill_round(x, y, w, h, rad, bg);
+    c_fill_round(x + 2.0 * S, body_y, side_w - 4.0 * S, (ftr_y - body_y) - 2.0 * S, r_sm, side_bg);
+    c_fill_round(x, y, w, hdr_h, rad, hdr_bg);
+    c_fill(x, y + hdr_h - rad, w, rad, hdr_bg);
+    c_fill_round(x, ftr_y, w, ftr_h, rad, hdr_bg);
+    c_fill(x, ftr_y, w, rad, hdr_bg);
+    c_fill(x + rad, y, (w - rad * 2.0) * 0.5, 3.0 * S, pink);
+    c_fill(x + w * 0.5, y, (w - rad * 2.0) * 0.5, 3.0 * S, blue);
     c_line(cx_main, body_y, cx_main, ftr_y, 1.2 * S, div_c);
-    c_line(x, body_y, x + w, body_y, 1.0 * S, div_c);
-    c_line(x, ftr_y, x + w, ftr_y, 1.0 * S, div_c);
+    c_line(x + 2.0 * S, body_y, x + w - 2.0 * S, body_y, 1.0 * S, div_c);
+    c_line(x + 2.0 * S, ftr_y, x + w - 2.0 * S, ftr_y, 1.0 * S, div_c);
 
     // Header brand + live status/FPS badge
-    c_text_ex("#Get Smackd", x + 16.0 * S, y + hdr_h * 0.5, 1.12 * S, pink, shd, 0, 1);
-    c_text_ex("FORTNITE v05.31  //  PC EDITION", x + side_w + 16.0 * S, y + hdr_h * 0.5, 0.88 * S, wtx, shd, 0, 1);
+    c_text_ex("#Get Smackd", x + 16.0 * S, y + hdr_h * 0.5, 0.95 * tS, pink, shd, 0, 1);
+    c_text_ex("FORTNITE v05.31 // PS4 14.05", x + side_w + 16.0 * S, y + hdr_h * 0.5, 0.88 * tS, wtx, shd, 0, 1);
     char status[48];
-    snprintf(status, sizeof status, "%s  |  %d FPS  |  %s", g_ingame ? "IN-GAME" : "LOBBY", g_live_fps, BUILD_VER);
-    c_text_ex(status, x + w - 16.0 * S - 210.0 * S, y + hdr_h * 0.5, 0.84 * S, g_ingame ? on_tx : dim, shd, 0, 1);
+    snprintf(status, sizeof status, "%s | %d FPS | %s", g_ingame ? "IN-GAME" : "LOBBY", g_live_fps, BUILD_VER);
+    c_text_ex(status, x + w - 16.0 * S, y + hdr_h * 0.5, 0.84 * tS, g_ingame ? on_tx : val_tx, shd, 2, 1);
 
-    // Left vertical sidebar tabs
-    double ty0 = body_y + 12.0 * S, th = 38.0 * S;
-    for (int t = 0; t < MENU_TABS; t++) {
+    // Left vertical sidebar tabs (2-level: Tabs 1/11 or Tools 1/10)
+    char rail_hdr[32];
+    snprintf(rail_hdr, sizeof rail_hdr, g_adv_mode ? "Tools %d/%d" : "Tabs %d/%d", cur_tab + 1, tab_cnt);
+    c_text_ex(rail_hdr, x + 16.0 * S, body_y + 16.0 * S, 0.80 * tS, g_menu_lvl == 0 ? pink : dim_f, shd, 0, 1);
+
+    double ty0 = body_y + 30.0 * S, th = ((ftr_y - ty0) - 8.0 * S) / (double)tab_cnt;
+    for (int t = 0; t < tab_cnt; t++) {
         double ty = ty0 + t * th;
-        int act_t = (t == g_mtab);
+        int act_t = (t == cur_tab);
+        const char *tnm = g_adv_mode ? ADV_TAB_NAMES[t] : MENU_TAB_NAMES[t];
         if (act_t) {
-            c_fill(x + 8.0 * S, ty + 2.0 * S, side_w - 16.0 * S, th - 4.0 * S, row_sel);
-            c_fill(x + 8.0 * S, ty + 2.0 * S, 4.0 * S, th - 4.0 * S, pink);
+            c_fill_round(x + 8.0 * S, ty + 2.0 * S, side_w - 16.0 * S, th - 4.0 * S, r_sm, row_sel);
+            c_fill_round(x + 8.0 * S, ty + 5.0 * S, 4.0 * S, th - 10.0 * S, 2.0 * S, (g_menu_lvl == 0) ? pink : blue);
         }
-        c_text_ex(MENU_TAB_NAMES[t], x + 22.0 * S, ty + th * 0.5, 0.88 * S, act_t ? wtx : dim, shd, 0, 1);
+        c_text_ex(tnm, x + 20.0 * S, ty + th * 0.5, 0.86 * tS, act_t ? wtx : dim, shd, 0, 1);
     }
 
     // Content subheader
-    c_fill(cx_main, body_y, main_w, sub_h, card_bg);
-    c_line(cx_main, body_y + sub_h, x + w, body_y + sub_h, 1.0 * S, div_c);
-    char sect[64];
-    snprintf(sect, sizeof sect, "%s SETTINGS  (%d/%d)", MENU_TAB_NAMES[g_mtab], g_msel + 1, count);
-    c_text_ex(sect, cx_main + 18.0 * S, body_y + sub_h * 0.5, 0.84 * S, val_tx, shd, 0, 1);
+    c_fill(cx_main + 2.0 * S, body_y, main_w - 4.0 * S, sub_h, card_bg);
+    c_line(cx_main, body_y + sub_h, x + w - 2.0 * S, body_y + sub_h, 1.0 * S, div_c);
+    char sect[80];
+    if (g_adv_mode)
+        snprintf(sect, sizeof sect, "ADVANCED > %s  (%d/%d)", ADV_TAB_NAMES[cur_tab], g_msel + 1, count);
+    else
+        snprintf(sect, sizeof sect, "%s SETTINGS  (%d/%d)", MENU_TAB_NAMES[cur_tab], g_msel + 1, count);
+    c_text_ex(sect, cx_main + 16.0 * S, body_y + sub_h * 0.5, 0.86 * tS, val_tx, shd, 0, 1);
+    c_text_ex(g_menu_lvl ? "SETTINGS FOCUS" : "TAB RAIL FOCUS", x + w - 16.0 * S, body_y + sub_h * 0.5, 0.76 * tS,
+              g_menu_lvl ? on_tx : pink, shd, 2, 1);
 
-    // Option rows (PC cheat toggle switches & value pills)
+    // Option rows (rounded toggle switches & value pills)
     int has_sb = (count > vis_rows);
     double row_w = main_w - (has_sb ? 34.0 : 24.0) * S;
     for (int r = 0; r < vis_rows; r++) {
@@ -2907,59 +3313,66 @@ static void menu_render(uint64_t canvas) {
         const MenuItem *it = &items[i];
         double ry = list_y + r * row_h;
         double rx = cx_main + 12.0 * S;
-        int is_sel = (i == g_msel);
+        int is_sel = (g_menu_lvl && i == g_msel);
         if (is_sel) {
-            c_fill(rx, ry + 2.0 * S, row_w, row_h - 4.0 * S, row_sel);
-            c_fill(rx, ry + 2.0 * S, 3.5 * S, row_h - 4.0 * S, blue);
+            c_fill_round(rx, ry + 2.0 * S, row_w, row_h - 4.0 * S, r_sm, row_sel);
+            c_fill_round(rx + 2.0 * S, ry + 6.0 * S, 3.5 * S, row_h - 12.0 * S, 1.5 * S, blue);
         } else if (i & 1) {
-            c_fill(rx, ry + 2.0 * S, row_w, row_h - 4.0 * S, row_alt);
+            c_fill_round(rx, ry + 2.0 * S, row_w, row_h - 4.0 * S, r_sm, row_alt);
         }
 
-        c_text_ex(it->label, rx + 14.0 * S, ry + row_h * 0.5, 0.90 * S, is_sel ? wtx : dim, shd, 0, 1);
+        c_text_ex(it->label, rx + 14.0 * S, ry + row_h * 0.5, 0.88 * tS, is_sel ? wtx : dim, shd, 0, 1);
 
         char bdg[28]; int st = 0;
         menu_format_badge(it, bdg, sizeof bdg, &st);
         if (it->kind == MI_TOGGLE) {
             int on = (st == 1);
-            double tw_ = 46.0 * S, th_ = 18.0 * S;
+            double tw_ = 46.0 * S, th_ = 19.0 * S;
             double sx_ = rx + row_w - 10.0 * S - tw_, sy_ = ry + (row_h - th_) * 0.5;
-            c_fill(sx_, sy_, tw_, th_, on ? sw_on : sw_off);
-            c_box(sx_, sy_, tw_, th_, 1.0 * S, is_sel ? wtx : border);
-            double kx = on ? (sx_ + tw_ - 15.0 * S) : (sx_ + 3.0 * S);
-            c_fill(kx, sy_ + 3.0 * S, 12.0 * S, th_ - 6.0 * S, wtx);
-            c_text_ex(on ? "ON" : "OFF", sx_ - 34.0 * S, ry + row_h * 0.5, 0.78 * S, on ? on_tx : dim, shd, 0, 1);
+            c_fill_round(sx_, sy_, tw_, th_, th_ * 0.5, on ? sw_on : sw_off);
+            c_box_round(sx_, sy_, tw_, th_, th_ * 0.5, 1.0 * S, is_sel ? wtx : border);
+            double kx = on ? (sx_ + tw_ - 15.5 * S) : (sx_ + 3.0 * S);
+            c_fill_round(kx, sy_ + 3.0 * S, 12.5 * S, th_ - 6.0 * S, (th_ - 6.0 * S) * 0.5, wtx);
+            c_text_ex(on ? "ON" : "OFF", sx_ - 10.0 * S, ry + row_h * 0.5, 0.84 * tS, on ? on_tx : dim_f, shd, 2, 1);
         } else if (bdg[0]) {
-            double bw = 136.0 * S, bh = row_h - 10.0 * S;
-            double bx = rx + row_w - 10.0 * S - bw, by = ry + 5.0 * S;
+            double bw = 154.0 * S, bh = row_h - 9.0 * S;
+            double bx = rx + row_w - 10.0 * S - bw, by = ry + 4.5 * S;
             LC pbg = (st == 1) ? sw_on : ((st == 2) ? sw_off : ((st == 3) ? pill_val : pill_act));
             LC ptx = (st == 1) ? wtx   : ((st == 2) ? dim    : ((st == 3) ? val_tx   : act_tx));
-            c_fill(bx, by, bw, bh, pbg);
-            c_box(bx, by, bw, bh, 1.0 * S, is_sel ? blue : border);
-            c_text_ex(bdg, bx + bw * 0.5, by + bh * 0.5, 0.80 * S, ptx, shd, 1, 1);
+            c_fill_round(bx, by, bw, bh, r_pill, pbg);
+            c_box_round(bx, by, bw, bh, r_pill, 1.0 * S, is_sel ? blue : border);
+            c_text_ex(bdg, bx + bw * 0.5, by + bh * 0.5, 0.82 * tS, ptx, shd, 1, 1);
         }
     }
     if (has_sb) {
         double sx = x + w - 13.0 * S, sy = list_y + 4.0 * S, sh_t = body_h - 8.0 * S;
-        c_fill(sx, sy, 4.0 * S, sh_t, sw_off);
+        c_fill_round(sx, sy, 4.0 * S, sh_t, 2.0 * S, sw_off);
         double thumb_h = sh_t * ((double)vis_rows / (double)count);
         if (thumb_h < 20.0 * S) thumb_h = 20.0 * S;
         double thumb_y = sy + (sh_t - thumb_h) * ((double)g_mscroll / (double)(count - vis_rows));
-        c_fill(sx, thumb_y, 4.0 * S, thumb_h, pink);
+        c_fill_round(sx, thumb_y, 4.0 * S, thumb_h, 2.0 * S, pink);
     }
 
     char hint_buf[140];
     if (g_tauto && g_tmode == 0) {
         snprintf(hint_buf, sizeof hint_buf, "Tour running: %d/%d (%d opened, %d skipped)", g_ti, g_tn, g_topen, g_tskip);
-        c_text_ex(hint_buf, x + 14.0 * S, ftr_y + ftr_h * 0.5, 0.80 * S, on_tx, shd, 0, 1);
+        c_text_ex(hint_buf, x + 16.0 * S, ftr_y + ftr_h * 0.5, 0.80 * tS, on_tx, shd, 0, 1);
     } else if (g_tauto && g_tmode == 2) {
         snprintf(hint_buf, sizeof hint_buf, "Tower active: target %d/%d (+%d uu)", g_ti + 1, g_tn, g_tower_h);
-        c_text_ex(hint_buf, x + 14.0 * S, ftr_y + ftr_h * 0.5, 0.80 * S, on_tx, shd, 0, 1);
+        c_text_ex(hint_buf, x + 16.0 * S, ftr_y + ftr_h * 0.5, 0.80 * tS, on_tx, shd, 0, 1);
+    } else if (!g_menu_lvl) {
+        c_text_ex(g_adv_mode ? "Select Advanced Tool | X Enter Tool | O Back to Main Tabs"
+                             : "Select Category | X Enter Settings | L1/R1 Quick Tab | O Close",
+                  x + 16.0 * S, ftr_y + ftr_h * 0.5, 0.80 * tS, val_tx, shd, 0, 1);
     } else {
-        c_text_ex(items[g_msel].hint, x + 14.0 * S, ftr_y + ftr_h * 0.5, 0.80 * S, val_tx, shd, 0, 1);
+        c_text_ex(items[g_msel].hint, x + 16.0 * S, ftr_y + ftr_h * 0.5, 0.80 * tS, val_tx, shd, 0, 1);
     }
-    c_text_ex("L1/R1 Tab  |  UP/DN Nav  |  L/R Adj  |  X Toggle  |  O Close",
-              x + w - 350.0 * S, ftr_y + ftr_h * 0.5, 0.76 * S, dim, shd, 0, 1);
-    c_box(x, y, w, h, 1.5 * S, border);
+    c_text_ex(g_menu_lvl ? "L/R Adj | X Toggle | O Tabs" : "Up/Dn Tab | X Open | O Back",
+              x + w - 16.0 * S, ftr_y + ftr_h * 0.5, 0.76 * tS, dim_f, shd, 2, 1);
+    c_box_round(x, y, w, h, rad, 1.5 * S, border);
+
+    if (show_preview)
+        menu_render_preview(x + w + prev_gap, y, prev_w, h, S, tS, &pal, rb);
 }
 static void banner_render(uint64_t canvas) {
     g_canvas = canvas;
@@ -2967,8 +3380,8 @@ static void banner_render(uint64_t canvas) {
     double S = sw / 1920.0; if (S < 0.5) S = 0.5; if (S > 2.0) S = 2.0;
     LC bg = { 0.45f, 0.05f, 0.05f, 0.92f }, br = { 0.95f, 0.25f, 0.25f, 1.0f }, wtx = { 1, 1, 1, 1 }, shd = { 0, 0, 0, 1 };
     double x = 44 * S, y = 40 * S, w = 360 * S, h = 32 * S;
-    c_fill(x, y, w, h, bg);
-    c_box(x, y, w, h, 2 * S, br);
+    c_fill_round(x, y, w, h, 7.0 * S, bg);
+    c_box_round(x, y, w, h, 7.0 * S, 1.8 * S, br);
     c_text_ex("PAUSED - get in a cannon", x + w * 0.5, y + h * 0.5, 0.98 * S, wtx, shd, 1, 1);
 }
 static void draw_ui_on_canvas(uint64_t canvas) {
@@ -3268,17 +3681,22 @@ static void resolve_extras(void) {
 #define MAX_AMMO 192
 #define MAX_DROP 48
 #define MAX_LOOT 128
+#define MAX_DOORS 48
 #define A_CLS_PICKUP 0x13124168ULL   // FortPickup (verified CUSA07022 v05.31)
-typedef struct { uint64_t obj; double x, y, z; char nm[20]; } Ent;
+#define A_CLS_WALL   0x12bd5978ULL   // BuildingWall (verified CUSA07022 v05.31)
+typedef struct { uint64_t obj; double x, y, z; uint8_t kind, rar; char nm[20]; } Ent;
 static Ent g_cann[MAX_ENT]; static int g_ncann = 0;
 static Ent g_veh[MAX_ENT];  static int g_nveh = 0;
 static Ent g_ammo[MAX_AMMO]; static int g_nammo = 0;
 static Ent g_drops[MAX_DROP]; static int g_ndrop = 0;
 static Ent g_loot[MAX_LOOT]; static int g_nloot = 0;
-static uint64_t g_pickup_cls = 0;
+static Ent g_doors[MAX_DOORS]; static int g_ndoors = 0;
+static uint64_t g_pickup_cls = 0, g_wall_cls = 0;
 typedef struct {
     uint64_t ps, pawn, seen;
     double x, y, z;
+    double vx, vy, vz;                              // smoothed velocity (uu/s) for projectile lead
+    uint64_t vel_t;
     char name[26];
     int named, bot, bot_known, local, have, logged;
     int alive, hpk, hp_live;                         // alive: pawn alive and health > 0; hpk: hp/hpmax valid; hp_live: seen with hp > 0
@@ -3300,6 +3718,8 @@ typedef struct {
     int kills;
     uint64_t wpn_next;
     char wpn_nm[20];
+    uint64_t cham_pawn;
+    int cham_mode;
 } Plr;
 static Plr g_plr[MAX_PLR]; static int g_nplr = 0;
 static Plr *g_silent_lp = 0;
@@ -3377,7 +3797,7 @@ static int cls_kind(uint64_t cls) {
 // One SuperStruct walk + one name read per distinct class - never per object. The walk visits ~700k object
 // headers; before this cache every one of them re-walked the class chain and re-copied the class name, and
 // that was the one-second freeze on every scan.
-typedef struct { uint64_t cls; unsigned char kind, cannon, veh, junk, vlike, ammo, drop, loot, ok; } ClsC;
+typedef struct { uint64_t cls; unsigned char kind, cannon, veh, junk, vlike, ammo, drop, loot, door, ok; } ClsC;
 static ClsC g_clsc[2048];
 static ClsC *classify(uint64_t cls) {
     unsigned h = (unsigned)(((cls >> 4) ^ (cls >> 13)) & 511u) * 4u;   // 4-way set, no thrash between hot classes
@@ -3389,9 +3809,10 @@ static ClsC *classify(uint64_t cls) {
     }
     ClsC *e = &g_clsc[slot];
     char nm[96];
-    e->cls = 0; e->ok = 0; e->kind = e->cannon = e->veh = e->junk = e->vlike = e->ammo = e->drop = e->loot = 0;
+    e->cls = 0; e->ok = 0; e->kind = e->cannon = e->veh = e->junk = e->vlike = e->ammo = e->drop = e->loot = e->door = 0;
     if (!class_name(cls, nm, sizeof nm)) return e;                 // retry on the next object of this class
     if (!g_pickup_cls && readable(A_CLS_PICKUP, 8)) g_pickup_cls = A_CLS_PICKUP;
+    if (!g_wall_cls && readable(A_CLS_WALL, 8)) g_wall_cls = A_CLS_WALL;
     e->kind = (unsigned char)cls_kind(cls);
     e->cannon = (unsigned char)(strstri(nm, "Cannon") && !strstri(nm, "Ball") && !strstri(nm, "Weapon"));
     e->junk = (unsigned char)(strstri(nm, "Projectile") || strstri(nm, "Preview") || strstri(nm, "Anim") ||
@@ -3402,6 +3823,7 @@ static ClsC *classify(uint64_t cls) {
     e->ammo = (unsigned char)(!e->junk && is_sub_of(cls, A_CLS_CONTAINER) && strstri(nm, "Ammo"));
     e->drop = (unsigned char)(!e->junk && (strstri(nm, "SupplyDrop") || strstri(nm, "LootLlama") || strstri(nm, "AthenaLlama")));
     e->loot = (unsigned char)(!e->junk && g_pickup_cls && is_sub_of(cls, g_pickup_cls));
+    e->door = (unsigned char)(!e->junk && g_wall_cls && is_sub_of(cls, g_wall_cls));
     e->cls = cls; e->ok = 1;
     return e;
 }
@@ -3439,9 +3861,9 @@ static void refresh_esp(void) {
 static int g_scan_active = 0, g_scan_ci = 0, g_scan_i = 0;
 static uint64_t g_scan_chunks = 0;
 static int g_sc_nc = 0, g_sc_nv = 0, g_sc_nps = 0, g_sc_learned = 0;
-static int g_sc_nam = 0, g_sc_ndp = 0, g_sc_nl = 0;
+static int g_sc_nam = 0, g_sc_ndp = 0, g_sc_nl = 0, g_sc_ndr = 0;
 static Ent g_sc_cann[MAX_ENT], g_sc_veh[MAX_ENT];
-static Ent g_sc_ammo[MAX_AMMO], g_sc_drops[MAX_DROP], g_sc_loot[MAX_LOOT];
+static Ent g_sc_ammo[MAX_AMMO], g_sc_drops[MAX_DROP], g_sc_loot[MAX_LOOT], g_sc_doors[MAX_DOORS];
 static uint64_t g_sc_ps[128];
 
 // v131: every actor the ESP needs is already in the level actor arrays, so the GObjects table (4.2 million
@@ -3481,41 +3903,72 @@ static void scan_obj(uint64_t obj, uint64_t cls, ClsC *ce) {
     int veh = ce->veh && !cannon;
     int ammo = ce->ammo && g_esp_ammo;
     int drop = ce->drop && g_esp_drop;
-    int loot = ce->loot && g_esp_loot;
-    if (!cannon && !veh && !ammo && !drop && !loot) return;
+    int loot = ce->loot && (g_esp_loot || g_autopick);
+    int door = ce->door && g_autodoor;
+    if (!cannon && !veh && !ammo && !drop && !loot && !door) return;
     double v[3]; actor_pos(obj, v);
     if (!in_world(v[0], v[1], v[2])) return;
     if (cannon) {
         if (g_sc_nc >= MAX_ENT || dup_in(g_sc_cann, g_sc_nc, v)) return;
         Ent *e = &g_sc_cann[g_sc_nc++];
-        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2];
+        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2]; e->kind = 0; e->rar = 0;
         snprintf(e->nm, sizeof e->nm, "Cannon");
     } else if (veh) {
         if (g_sc_nv >= MAX_ENT || dup_in(g_sc_veh, g_sc_nv, v)) return;
         Ent *e = &g_sc_veh[g_sc_nv++];
-        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2];
+        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2]; e->kind = 0; e->rar = 0;
         char cn[96] = "Vehicle", sn[28];
         if (class_name(cls, cn, sizeof cn)) short_name(cn, sn, sizeof sn); else sn[0] = 0;
         snprintf(e->nm, sizeof e->nm, "%s", sn[0] ? sn : "Vehicle");
     } else if (ammo) {
         if (g_sc_nam >= MAX_AMMO) return;
         Ent *e = &g_sc_ammo[g_sc_nam++];
-        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2];
+        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2]; e->kind = 3; e->rar = 0;
         snprintf(e->nm, sizeof e->nm, "Ammo");
     } else if (drop) {
         if (g_sc_ndp >= MAX_DROP || dup_in(g_sc_drops, g_sc_ndp, v)) return;
         Ent *e = &g_sc_drops[g_sc_ndp++];
-        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2];
+        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2]; e->kind = 0; e->rar = 4;
         char cn[96] = "Drop";
         class_name(cls, cn, sizeof cn);
         snprintf(e->nm, sizeof e->nm, "%s", strstri(cn, "Llama") ? "Llama" : "Supply Drop");
     } else if (loot) {
         if (g_sc_nl >= MAX_LOOT) return;
+        if (fast_ok(obj + 0x284, 1) && ((*(volatile uint8_t *)(obj + 0x284) >> 2) & 1)) return; // bPickedUp
+        uint8_t rar = 0, lkind = 0;
+        char dnm[28] = "";
+        uint64_t idef = fast_ok(obj + 0x370, 8) ? frd64(obj + 0x370) : 0; // PrimaryPickupItemEntry (+0x360) + ItemDefinition (+0x10)
+        if (plausible(idef) && fast_ok(idef + OBJ_CLASS, 8)) {
+            uint64_t dcls = frd64(idef + OBJ_CLASS);
+            char dcn[96] = "";
+            if (class_name(dcls, dcn, sizeof dcn)) {
+                if (strstri(dcn, "Weapon")) lkind = 1;
+                else if (strstri(dcn, "Consumable") || strstri(dcn, "Med") || strstri(dcn, "Shield")) lkind = 2;
+                else if (strstri(dcn, "Ammo")) lkind = 3;
+            }
+            if (readable(0x13108dd8ULL, 8) && fn_matches(0x13108dd8ULL, idef)) {
+                uint8_t rp[4] __attribute__((aligned(4))); memset(rp, 0, sizeof rp);
+                call_pe2(idef, 0x13108dd8ULL, rp); // FortItemDefinition::GetRarity
+                rar = rp[0];
+                if (rar > 6) rar = 0;
+            }
+            if (obj_name(idef, dnm, sizeof dnm)) short_name(dnm, dnm, sizeof dnm);
+        }
         Ent *e = &g_sc_loot[g_sc_nl++];
         e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2];
-        char cn[96] = "Loot", sn[28];
-        if (class_name(cls, cn, sizeof cn)) short_name(cn, sn, sizeof sn); else sn[0] = 0;
-        snprintf(e->nm, sizeof e->nm, "%s", sn[0] ? sn : "Loot");
+        e->kind = lkind; e->rar = rar;
+        if (dnm[0]) snprintf(e->nm, sizeof e->nm, "%s", dnm);
+        else {
+            char cn[96] = "Loot", sn[28];
+            if (class_name(cls, cn, sizeof cn)) short_name(cn, sn, sizeof sn); else sn[0] = 0;
+            snprintf(e->nm, sizeof e->nm, "%s", sn[0] ? sn : "Loot");
+        }
+    } else if (door) {
+        if (g_sc_ndr >= MAX_DOORS) return;
+        if (!fast_ok(obj + 0xc58, 8) || !plausible(frd64(obj + 0xc58))) return; // only walls with DoorBoxComponent
+        Ent *e = &g_sc_doors[g_sc_ndr++];
+        e->obj = obj; e->x = v[0]; e->y = v[1]; e->z = v[2]; e->kind = 0; e->rar = 0;
+        snprintf(e->nm, sizeof e->nm, "Door");
     }
 }
 // Process up to SCAN_BUDGET_MS of entries. Returns 1 when the walk is complete.
@@ -3556,6 +4009,7 @@ static void scan_publish(int force) {
     memcpy(g_ammo, g_sc_ammo, sizeof(Ent) * (size_t)g_sc_nam); g_nammo = g_sc_nam;
     memcpy(g_drops,g_sc_drops,sizeof(Ent) * (size_t)g_sc_ndp); g_ndrop = g_sc_ndp;
     memcpy(g_loot, g_sc_loot, sizeof(Ent) * (size_t)g_sc_nl);  g_nloot = g_sc_nl;
+    memcpy(g_doors,g_sc_doors,sizeof(Ent) * (size_t)g_sc_ndr); g_ndoors = g_sc_ndr;
     memcpy(g_ps_cache, g_sc_ps, sizeof(uint64_t) * (size_t)g_sc_nps); g_nps_cache = g_sc_nps;
     g_scan_active = 0;
     g_cann_scan = now_ms();
@@ -3642,7 +4096,7 @@ static int level_walk_start(int containers) {
         }
     }
     if (!nl) { g_lw_lv[0] = plvl; nl = 1; }
-    g_sc_nc = g_sc_nv = g_sc_nps = g_sc_nam = g_sc_ndp = g_sc_nl = 0; g_sc_learned = 0;
+    g_sc_nc = g_sc_nv = g_sc_nps = g_sc_nam = g_sc_ndp = g_sc_nl = g_sc_ndr = 0; g_sc_learned = 0;
     if (containers) g_lw_ncont = 0;
     g_lw_containers = containers;
     g_lw_nl = nl; g_lw_li = 0; g_lw_i = 0;
@@ -4245,7 +4699,14 @@ static int near_point(const double *b, const double *pos, double r) {
     return dx*dx + dy*dy + dz*dz <= r * r;
 }
 // try every layout once, keep the first one whose head and foot both land on this pawn and are apart
-static void probe_bone_layout(uint64_t mesh, const double *pos) {
+static void probe_bone_layout(uint64_t pawn, uint64_t mesh, const double *fallback_pos) {
+    double pos[3] = { fallback_pos[0], fallback_pos[1], fallback_pos[2] };
+    if (plausible(pawn)) {
+        double rp[3];
+        if (actor_pos_mem(pawn, rp) && in_world(rp[0], rp[1], rp[2])) {
+            pos[0] = rp[0]; pos[1] = rp[1]; pos[2] = rp[2];
+        }
+    }
     double a[3] = { 0, 0, 0 }, b[3] = { 0, 0, 0 };
     g_bone_lay = -1;
     uint32_t b_low = g_bone_idx[15] ? (uint32_t)g_bone_idx[15] : (uint32_t)g_bone_idx[3];
@@ -4253,8 +4714,11 @@ static void probe_bone_layout(uint64_t mesh, const double *pos) {
         int oka = pe_bone_lay(mesh, (uint32_t)g_bone_idx[0], lay, a);
         int okb = pe_bone_lay(mesh, b_low, lay, b);
         double dx = a[0]-b[0], dy = a[1]-b[1], dz = a[2]-b[2];
-        int good = oka && okb && near_point(a, pos, 350.0) && near_point(b, pos, 350.0) &&
-                   (dx*dx + dy*dy + dz*dz) > 400.0;
+        double sep2 = dx*dx + dy*dy + dz*dz;
+        int span_ok = sep2 > 400.0 && sep2 < 350.0 * 350.0;
+        int near_ok = near_point(a, pos, 500.0) && near_point(b, pos, 500.0);
+        int good = oka && okb && in_world(a[0], a[1], a[2]) && in_world(b[0], b[1], b[2]) && span_ok &&
+                   (near_ok || (!BONE_LAYS[lay].bone && BONE_LAYS[lay].fname_off == 0 && BONE_LAYS[lay].ret_off == 8));
         if (g_dbg_bone < 8) {
             g_dbg_bone++;
             logf_("esp: bone layout %d (%s fname@%x ret@%x): head %.0f %.0f %.0f foot %.0f %.0f %.0f call %d/%d -> %s",
@@ -4477,7 +4941,53 @@ static void esp_on_damage(uint8_t *params) {
         return;
     }
 }
-// 30 Hz anatomical 16-bone fetch with pawn anchor recorded so esp_draw translates bones smoothly every frame
+static uint64_t g_probe_next_ms = 0;
+static uint64_t chams_overlay_mat(int mode) {
+    if (mode < 2 || !resolve_engine() || !plausible(g_eng)) return 0;
+    uint64_t mat = 0;
+    if (mode == 3) {
+        if (readable(g_eng + 0x3d8, 8)) mat = frd64(g_eng + 0x3d8); // Engine.WireframeMaterial
+        if (!plausible(mat) && readable(g_eng + 0x3f0, 8)) mat = frd64(g_eng + 0x3f0); // DebugMeshMaterial
+    } else {
+        if (readable(g_eng + 0x428, 8)) mat = frd64(g_eng + 0x428); // Engine.EmissiveMeshMaterial
+        if (!plausible(mat) && readable(g_eng + 0x460, 8)) mat = frd64(g_eng + 0x460); // LevelColorationUnlitMaterial
+        if (!plausible(mat) && readable(g_eng + 0x3f0, 8)) mat = frd64(g_eng + 0x3f0); // DebugMeshMaterial
+    }
+    if (!plausible(mat) || !readable(mat + OBJ_CLASS, 8)) return 0;
+    if (!is_sub_of(frd64(mat + OBJ_CLASS), 0x11a662a0ULL)) return 0; // MaterialInterface
+    return mat;
+}
+static void chams_apply_comp(uint64_t comp, int mode, uint64_t mat) {
+    if (!plausible(comp) || !actor_alive(comp)) return;
+    int st_id = g_rgb_chams ? (1 + (int)((now_ms() / 160ULL) % 7ULL)) : (g_stencil_id >= 1 && g_stencil_id <= 7 ? g_stencil_id : 2);
+    if (readable(0x11889d78ULL, 8) && fn_matches(0x11889d78ULL, comp))
+        call_pe_u8(comp, 0x11889d78ULL, mode > 0 ? 1 : 0);          // PrimitiveComponent::SetRenderCustomDepth
+    if (readable(0x11885938ULL, 8) && fn_matches(0x11885938ULL, comp))
+        call_pe_i32(comp, 0x11885938ULL, mode > 0 ? st_id : 0);     // PrimitiveComponent::SetCustomDepthStencilValue
+    if (readable(0x11870dd0ULL, 8) && fn_matches(0x11870dd0ULL, comp)) {
+        uint8_t op[0x18] __attribute__((aligned(16))); memset(op, 0, sizeof op);
+        *(uint64_t *)(op + 0x00) = (mode >= 2) ? mat : 0ULL;        // NewOverlayMaterial
+        call_pe2(comp, 0x11870dd0ULL, op);                          // MeshComponent::SetOverlayMaterial
+    }
+}
+static void chams_apply_pawn(uint64_t pawn, int mode, uint64_t mat) {
+    if (!plausible(pawn) || !actor_alive(pawn)) return;
+    uint64_t bcomp = fast_ok(pawn + ACTOR_MESH, 8) ? frd64(pawn + ACTOR_MESH) : 0;
+    chams_apply_comp(bcomp, mode, mat);
+    for (int pt = 0; pt < SKIN_PARTS; pt++) {
+        uint64_t pc = skin_part_comp(pawn, pt);
+        if (pc && pc != bcomp) chams_apply_comp(pc, mode, mat);
+    }
+}
+static void chams_clear_all(void) {
+    for (int i = 0; i < g_nplr; i++) {
+        Plr *p = &g_plr[i];
+        if (p->cham_mode && plausible(p->cham_pawn) && actor_alive(p->cham_pawn))
+            chams_apply_pawn(p->cham_pawn, 0, 0);
+        p->cham_mode = 0; p->cham_pawn = 0;
+    }
+}
+// 25 Hz anatomical 16-bone fetch with pawn anchor recorded so esp_draw translates bones smoothly every frame
 static void bones_update(Plr *p, uint64_t t) {
     sub("esp:bones");
     p->bone_next = t + 16;
@@ -4488,10 +4998,11 @@ static void bones_update(Plr *p, uint64_t t) {
     actor_pos_mem(p->pawn, cur);
     if (!in_world(cur[0], cur[1], cur[2])) { cur[0] = p->x; cur[1] = p->y; cur[2] = p->z; }
     if (plausible(mesh) && fast_ok(mesh + OBJ_CLASS, 8)) {
-        if (g_bone_lay < 0 && g_probe_tries < 4) {
+        if (g_bone_lay < 0 && t >= g_probe_next_ms) {
             g_probe_tries++;
+            if (g_probe_tries >= 4) g_probe_next_ms = t + 1500;
             sub("esp:bone_probe");
-            probe_bone_layout(mesh, cur);
+            probe_bone_layout(p->pawn, mesh, cur);
         }
         if (g_bone_lay >= 0) {
             sub("esp:bone_pe");
@@ -4505,7 +5016,11 @@ static void bones_update(Plr *p, uint64_t t) {
             }
         }
     }
-    p->bone_anchor[0] = cur[0]; p->bone_anchor[1] = cur[1]; p->bone_anchor[2] = cur[2];
+    if (ok & (1u << 3)) {
+        p->bone_anchor[0] = p->bone[3][0]; p->bone_anchor[1] = p->bone[3][1]; p->bone_anchor[2] = p->bone[3][2];
+    } else {
+        p->bone_anchor[0] = cur[0]; p->bone_anchor[1] = cur[1]; p->bone_anchor[2] = cur[2];
+    }
     p->bones_ok = ok;
 }
 static int player_visible(Plr *p);
@@ -4530,13 +5045,37 @@ static void players_positions(void) {
         }
         if (!actor_alive(pw)) {                             // pawn gone (death / respawn): drop the box NOW
             p->have = 0; p->alive = 0; p->bones_ok = 0; p->vis_ok = 0; p->d2 = 0.0f;
+            p->vx = p->vy = p->vz = 0.0; p->vel_t = 0; p->cham_pawn = 0; p->cham_mode = 0;
             continue;
         }
         if (p->pawn && p->pawn != pw) {                    // new pawn (respawn): drop the old estimate
             p->hp_init = 0; p->hp_est = 100.0f; p->sh_est = 100.0f; p->vis_ok = 0; p->wpn_nm[0] = 0; p->kills_ok = 0;
+            p->vx = p->vy = p->vz = 0.0; p->vel_t = 0; p->cham_pawn = 0; p->cham_mode = 0;
         }
         double v[3]; actor_pos(pw, v);
         if (!in_world(v[0], v[1], v[2])) continue;
+        if (p->have && p->pawn == pw && p->vel_t && t > p->vel_t) {
+            uint64_t dt_ms = t - p->vel_t;
+            if (dt_ms >= 8 && dt_ms <= 250) {
+                double inv_dt = 1000.0 / (double)dt_ms;
+                double nvx = (v[0] - p->x) * inv_dt;
+                double nvy = (v[1] - p->y) * inv_dt;
+                double nvz = (v[2] - p->z) * inv_dt;
+                double spd2 = nvx * nvx + nvy * nvy + nvz * nvz;
+                if (spd2 < 3000.0 * 3000.0) {
+                    p->vx = p->vx * 0.45 + nvx * 0.55;
+                    p->vy = p->vy * 0.45 + nvy * 0.55;
+                    p->vz = p->vz * 0.45 + nvz * 0.55;
+                } else {
+                    p->vx = p->vy = p->vz = 0.0;
+                }
+            } else if (dt_ms > 250) {
+                p->vx = p->vy = p->vz = 0.0;
+            }
+        } else {
+            p->vx = p->vy = p->vz = 0.0;
+        }
+        p->vel_t = t;
         p->pawn = pw; p->x = v[0]; p->y = v[1]; p->z = v[2]; p->have = 1; p->seen = t;
         p->team = fast_ok(p->ps + 0xfd1, 1) ? *(volatile uint8_t *)(p->ps + 0xfd1) : 255;
         p->dbno = fast_ok(pw + 0x880, 1) ? (uint8_t)((*(volatile uint8_t *)(pw + 0x880) >> 7) & 1) : 0;
@@ -4659,9 +5198,9 @@ static void players_positions(void) {
             }
         }
     }
-    // Skeletons for up to 12 players (30 Hz) within Player Max Dist (capped 250m), prioritizing players in front of camera
+    // Staggered 16-bone updates (max 2 players per 10ms tick) for smooth 60 FPS with tight skeletons
     if (g_esp_skel && (g_fn_bone || g_fn_socket)) {
-        double smax = pmax < 25000.0 ? pmax : 25000.0;
+        double smax = pmax < 16000.0 ? pmax : 16000.0;
         double smax2 = smax * smax;
         int pick[12], np = 0;
         double pscore[12];
@@ -4673,21 +5212,43 @@ static void players_positions(void) {
             double sc = (double)p->d2;
             if (g_cam_ok && g_cb_ok) {
                 double dot = (p->x - g_cam_loc[0]) * g_cb_f[0] + (p->y - g_cam_loc[1]) * g_cb_f[1] + (p->z - g_cam_loc[2]) * g_cb_f[2];
-                sc *= (dot > 0.0) ? 0.25 : 4.0;
+                sc *= (dot > 0.30) ? 0.15 : 8.0;
             }
             int j = np;
             while (j > 0 && pscore[j-1] > sc) { if (j < 12) { pick[j] = pick[j-1]; pscore[j] = pscore[j-1]; } j--; }
             if (j < 12) { pick[j] = i; pscore[j] = sc; if (np < 12) np++; }
         }
         int bdone = 0;
-        for (int k = 0; k < np && bdone < 12; k++) {
+        for (int k = 0; k < np && bdone < 4; k++) {
             Plr *p = &g_plr[pick[k]];
             if (t >= p->bone_next) { bones_update(p, t); bdone++; }
         }
-        if (g_aim_lock_ps) {                                   // the locked target always keeps its skeleton
+        if (g_aim_lock_ps && bdone < 3) {                      // the locked target always keeps fresh bones
             for (int i = 0; i < g_nplr; i++) {
                 Plr *p = &g_plr[i];
                 if (p->ps == g_aim_lock_ps && p->have && p->alive && t >= p->bone_next) bones_update(p, t);
+            }
+        }
+    }
+    // Chams sync (updates when mode, stencil, or RGB cycle changes)
+    {
+        static uint64_t last_rgb = 0;
+        static int last_st = -1;
+        int st_force = (g_rgb_chams && g_esp_chams && t - last_rgb >= 160) || (g_esp_chams && g_stencil_id != last_st);
+        if (st_force) { last_rgb = t; last_st = g_stencil_id; }
+        uint64_t mat = g_esp_chams ? chams_overlay_mat(g_esp_chams) : 0;
+        int ch_done = 0;
+        for (int i = 0; i < g_nplr && ch_done < 4; i++) {
+            Plr *p = &g_plr[i];
+            if (!p->have || !p->alive || p->local) continue;
+            int want = (g_team_check && same_team(p)) ? 0 : g_esp_chams;
+            if (p->cham_pawn != p->pawn || p->cham_mode != want || (want && st_force)) {
+                if (want || p->cham_mode) {
+                    chams_apply_pawn(p->pawn, want, want >= 2 ? mat : 0);
+                    ch_done++;
+                }
+                p->cham_pawn = p->pawn;
+                p->cham_mode = want;
             }
         }
     }
@@ -4791,8 +5352,25 @@ static void cam_basis(int w, int h) {
     g_cb_k = (w * 0.5) / t;
     g_cb_w = w; g_cb_h = h; g_cb_ok = 1;
 }
-static int esp_project(double px, double py, double pz, int w, int h, double *sx, double *sy) {
+static int g_fast_proj_ok = 0, g_sv_ok = 0;
+static double g_proj_cx = 0.0, g_proj_cy = 0.0, g_proj_kx = 0.0, g_proj_ky = 0.0;
+static double g_sv_mat[16];
+static double g_sv_clipx = 1920.0, g_sv_clipy = 1080.0;
+static int sv_project(double px, double py, double pz, double *sx, double *sy) {
+    if (!g_sv_ok) return 0;
+    double x = px * g_sv_mat[0] + py * g_sv_mat[4] + pz * g_sv_mat[8]  + g_sv_mat[12];
+    double y = px * g_sv_mat[1] + py * g_sv_mat[5] + pz * g_sv_mat[9]  + g_sv_mat[13];
+    double w = px * g_sv_mat[3] + py * g_sv_mat[7] + pz * g_sv_mat[11] + g_sv_mat[15];
+    if (!(w > 0.001) || !(x == x && y == y && w == w)) return 0;
+    double inv_w = 1.0 / w;
+    double hx = g_sv_clipx * 0.5, hy = g_sv_clipy * 0.5;
+    *sx = hx + (x * inv_w) * hx;
+    *sy = hy - (y * inv_w) * hy;
+    return 1;
+}
+static int esp_project_exact(double px, double py, double pz, int w, int h, double *sx, double *sy) {
     if (w < 64 || h < 64) return 0;
+    if (g_sv_ok) return sv_project(px, py, pz, sx, sy);
     if (g_cam_ok && (!g_cb_ok || g_cb_w != w || g_cb_h != h)) cam_basis(w, h);
     double dx = px - g_cam_loc[0], dy = py - g_cam_loc[1], dz = pz - g_cam_loc[2];
     double depth = g_cam_ok ? (dx*g_cb_f[0] + dy*g_cb_f[1] + dz*g_cb_f[2]) : 100.0;
@@ -4808,10 +5386,24 @@ static int esp_project(double px, double py, double pz, int w, int h, double *sx
         *sx = ox; *sy = oy;
         return 1;
     }
-    if (!g_cam_ok || depth < 50.0) return 0;                      // behind the camera
+    if (!g_cam_ok || depth < 50.0) return 0;
     *sx = w * 0.5 + (dx*g_cb_r[0] + dy*g_cb_r[1] + dz*g_cb_r[2]) / depth * g_cb_k;
     *sy = h * 0.5 - (dx*g_cb_u[0] + dy*g_cb_u[1] + dz*g_cb_u[2]) / depth * g_cb_k;
     return 1;
+}
+static int esp_project(double px, double py, double pz, int w, int h, double *sx, double *sy) {
+    if (w < 64 || h < 64) return 0;
+    if (g_sv_ok) return sv_project(px, py, pz, sx, sy);
+    if (g_cam_ok && (!g_cb_ok || g_cb_w != w || g_cb_h != h)) cam_basis(w, h);
+    double dx = px - g_cam_loc[0], dy = py - g_cam_loc[1], dz = pz - g_cam_loc[2];
+    double depth = g_cam_ok ? (dx*g_cb_f[0] + dy*g_cb_f[1] + dz*g_cb_f[2]) : 100.0;
+    if (g_cam_ok && g_cb_ok && g_fast_proj_ok) {
+        if (depth < 50.0) return 0;
+        *sx = g_proj_cx + (dx*g_cb_r[0] + dy*g_cb_r[1] + dz*g_cb_r[2]) / depth * g_proj_kx;
+        *sy = g_proj_cy - (dx*g_cb_u[0] + dy*g_cb_u[1] + dz*g_cb_u[2]) / depth * g_proj_ky;
+        return 1;
+    }
+    return esp_project_exact(px, py, pz, w, h, sx, sy);
 }
 static int cam_cache_read(void) {                                 // cheap: only memory reads, safe per frame
     if (!g_pc || !readable(g_pc + 0x320, 8)) return 0;
@@ -4839,7 +5431,7 @@ static void esp_flush(const char *why, uint64_t pawn) {
     if (g_esp_world || g_nplr || g_nps_cache || g_ncann || g_nveh || g_nammo || g_ndrop || g_nloot)
         logf_("esp: %s (world %lx, pawn %lx) - lists flushed", why, g_esp_world, pawn);
     g_nplr = 0; g_nps_cache = 0; g_ncann = 0; g_nveh = 0;
-    g_nammo = 0; g_ndrop = 0; g_nloot = 0;
+    g_nammo = 0; g_ndrop = 0; g_nloot = 0; g_ndoors = 0; g_marker_fly = 0;
     g_scan_active = 0; g_cann_scan = 0; g_plr_logs = 0;
     g_chest_scan = 0;
     g_ncont = 0; g_nvis = 0;                         // container / aura lists are actors of the OLD world
@@ -4850,7 +5442,8 @@ static void esp_flush(const char *why, uint64_t pawn) {
     // Health/skeleton UFunctions and bone FNames are objects of the class/name pool: they survive a match,
     // and re-resolving them costs a full GObjects walk (~1 s). Keep them; fn_matches re-verifies every call.
     // Only the per-match skeleton parameter layout is probed again.
-    g_bone_lay = -1; g_probe_tries = 0; g_dbg_bone = 0; g_dbg_hp = 0; g_dbg_hp2 = 0; g_dbg_ps = 0;
+    g_bone_lay = -1; g_probe_tries = 0; g_probe_next_ms = 0; g_dbg_bone = 0; g_dbg_hp = 0; g_dbg_hp2 = 0; g_dbg_ps = 0;
+    chams_clear_all();
     g_aim_logged = 0; g_silent_logged = 0; g_silent_bad = 0; g_suc_seen = 0;
     g_silent_ok = 0; g_silent_applied = 0; g_pov_off = -1; g_pcm = 0; g_pad_r2_until = 0;
     g_gpvp_hits = 0; g_hitnotify_hits = 0; g_aim_write_last = 0; g_hp_bar_logged = 0; g_aim_locks = 0;
@@ -4863,6 +5456,7 @@ static void esp_flush(const char *why, uint64_t pawn) {
     g_fov_calib_log = 0;
     umg_detach();
     g_silent_lp = 0; g_lwp_wpn = 0;
+    g_silent_proj_spd = 0.0; g_silent_proj_grav = 0.0f;
     g_fps_applied_lvl = -1; g_fps_unlock_applied = -1; g_fps_unlock_cvars = 0;
     g_skin_count = 0; g_skin_swapped = 0; g_skin_orig = 0; g_skin_orig_base = 0;
     g_skin_orig_body = 0; g_skin_pawn = 0;
@@ -4966,16 +5560,96 @@ static void movement_restore_all(uint64_t pawn) {
         *(volatile float *)(g_turn_pc + 0x4c4) = g_pitch_saved;
     }
     g_turn_mod = 0; g_turn_pc = 0;
+    if (g_fly_applied_pawn && plausible(g_fly_applied_pawn) && actor_alive(g_fly_applied_pawn)) {
+        uint64_t cm = frd64(g_fly_applied_pawn + 0x2f0);
+        if (plausible(cm)) {
+            if (fast_ok(cm + 0x198, 4)) *(volatile float *)(cm + 0x198) = 1.0f;
+            if (fast_ok(cm + 0x231, 1)) *(volatile uint8_t *)(cm + 0x231) = 3; // MOVE_Falling
+            if (readable(0x1184fc80ULL, 8) && fn_matches(0x1184fc80ULL, cm)) {
+                uint8_t fp[4] = { 3, 0, 0, 0 };
+                call_pe2(cm, 0x1184fc80ULL, fp);
+            }
+        }
+    }
+    g_fly_applied_pawn = 0;
     (void)pawn;
 }
 
+static void player_fly_tick(uint64_t pawn) {
+    if (g_tauto) return;
+    if (!g_player_fly) {
+        if (g_fly_applied_pawn) {
+            uint64_t op = g_fly_applied_pawn;
+            if (plausible(op) && actor_alive(op)) {
+                uint64_t cm = frd64(op + 0x2f0);
+                if (plausible(cm)) {
+                    if (fast_ok(cm + 0x198, 4)) *(volatile float *)(cm + 0x198) = 1.0f;
+                    if (fast_ok(cm + 0x231, 1)) *(volatile uint8_t *)(cm + 0x231) = 3;
+                    if (readable(0x1184fc80ULL, 8) && fn_matches(0x1184fc80ULL, cm)) {
+                        uint8_t fp[4] = { 3, 0, 0, 0 };
+                        call_pe2(cm, 0x1184fc80ULL, fp);
+                    }
+                }
+            }
+            g_fly_applied_pawn = 0;
+            logf_("player_fly: OFF (gravity/falling restored)");
+        }
+        return;
+    }
+    if (!plausible(pawn) || !actor_alive(pawn)) return;
+    uint64_t cm = frd64(pawn + 0x2f0);
+    if (!plausible(cm) || !fast_ok(cm + 0xd0, 24)) return;
+    if (g_fly_applied_pawn != pawn) {
+        g_fly_applied_pawn = pawn;
+        if (readable(0x1184fc80ULL, 8) && fn_matches(0x1184fc80ULL, cm)) {
+            uint8_t fp[4] = { 5, 0, 0, 0 }; // MOVE_Flying
+            call_pe2(cm, 0x1184fc80ULL, fp);
+        }
+        logf_("player_fly: ON (pawn %lx cm %lx speed %d)", pawn, cm, g_fly_spd);
+    }
+    if (fast_ok(cm + 0x198, 4)) *(volatile float *)(cm + 0x198) = 0.0f;       // GravityScale
+    if (fast_ok(cm + 0x231, 1)) *(volatile uint8_t *)(cm + 0x231) = 5;        // MOVE_Flying
+    if (fast_ok(cm + 0x284, 4)) *(volatile float *)(cm + 0x284) = (float)g_fly_spd; // MaxFlySpeed
+    if (fast_ok(cm + 0x2ac, 4)) *(volatile float *)(cm + 0x2ac) = (float)(g_fly_spd * 4);
+    double vx = 0.0, vy = 0.0, vz = 0.0;
+    if (!g_menu && g_cam_ok) {
+        const double R = 0.017453292519943295;
+        double yr = g_cam_rot[1] * R, pr = g_cam_rot[0] * R;
+        double cp = __builtin_cos(pr);
+        double fx = cp * __builtin_cos(yr), fy = cp * __builtin_sin(yr), fz = __builtin_sin(pr);
+        double rx = -__builtin_sin(yr), ry = __builtin_cos(yr);
+        double sx = (double)g_pad_lx, sy = (double)g_pad_ly;
+        if (sx > -0.15 && sx < 0.15) sx = 0.0;
+        if (sy > -0.15 && sy < 0.15) sy = 0.0;
+        double spd = (double)g_fly_spd;
+        vx = (fx * (-sy) + rx * sx) * spd;
+        vy = (fy * (-sy) + ry * sx) * spd;
+        vz = (fz * (-sy)) * spd;
+        if (g_pad_cross) vz += spd;
+        if (g_pad_l3)    vz -= spd;
+    }
+    *(volatile double *)(cm + 0xd0) = vx;
+    *(volatile double *)(cm + 0xd8) = vy;
+    *(volatile double *)(cm + 0xe0) = vz;
+    if (fast_ok(cm + 0x328, 24)) {
+        *(volatile double *)(cm + 0x328) = vx * 2.0;
+        *(volatile double *)(cm + 0x330) = vy * 2.0;
+        *(volatile double *)(cm + 0x338) = vz * 2.0;
+    }
+}
+
 static void movement_tick(void) {
+    uint64_t pawn_now = pawn_fast();
+    if (g_player_fly || g_fly_applied_pawn) {
+        cam_cache_read();
+        player_fly_tick(pawn_now);
+    }
     static uint64_t last = 0, last_hide = 0;
     uint64_t t = now_ms();
     if (t - last < 30) return;
     last = t;
     sub("move:pawn");
-    uint64_t pawn = pawn_fast();
+    uint64_t pawn = pawn_now;
     if (!pawn || !actor_alive(pawn)) {
         g_scale_pawn = 0; g_hid_pawn = 0;
         return;
@@ -5034,6 +5708,130 @@ static void movement_tick(void) {
             g_turn_mod = 0; g_turn_pc = 0;
         }
     }
+
+    // 4. Vehicle Fly & Map Marker Autopilot
+    sub("move:vehfly");
+    {
+        static uint64_t g_vfly_obj = 0, last_vf = 0;
+        uint64_t v = get_vehicle(pawn);
+        uint64_t dt_ms = (last_vf && t > last_vf && t - last_vf < 200) ? (t - last_vf) : 30;
+        last_vf = t;
+        if ((g_veh_fly || g_marker_fly) && plausible(v) && actor_alive(v)) {
+            g_vfly_obj = v;
+            fly_nograv(v, 1);
+            fly_noclip(v, 1);
+            double cur[3];
+            if (actor_pos(v, cur) && in_world(cur[0], cur[1], cur[2])) {
+                double dx = 0.0, dy = 0.0, dz = 0.0, dt = (double)dt_ms / 1000.0;
+                if (g_marker_fly && g_pc && fast_ok(g_pc + 0x33f8, 8)) {
+                    uint64_t mc = frd64(g_pc + 0x33f8);
+                    uint64_t wm = plausible(mc) && fast_ok(mc + 0x350, 8) ? frd64(mc + 0x350) : 0;
+                    double mp[3] = { 0, 0, 0 };
+                    int have_mp = 0;
+                    if (plausible(wm) && fast_ok(wm + 0x50, 48)) {
+                        double *bp = (double *)(wm + 0x50), *bo = (double *)(wm + 0x68);
+                        mp[0] = bp[0] + bo[0]; mp[1] = bp[1] + bo[1]; mp[2] = bp[2] + bo[2] + 350.0;
+                        have_mp = in_world(mp[0], mp[1], mp[2]);
+                    }
+                    if (have_mp) {
+                        double vx = mp[0] - cur[0], vy = mp[1] - cur[1], vz = mp[2] - cur[2];
+                        double d = __builtin_sqrt(vx*vx + vy*vy + vz*vz);
+                        if (d < 250.0) { g_marker_fly = 0; logf_("veh: arrived at map marker"); }
+                        else {
+                            double step = (double)g_marker_spd * dt;
+                            if (step > d) step = d;
+                            dx = (vx / d) * step; dy = (vy / d) * step; dz = (vz / d) * step;
+                        }
+                    } else { g_marker_fly = 0; }
+                } else if (g_veh_fly && !g_menu && g_cam_ok) {
+                    const double R = 0.017453292519943295;
+                    double yr = g_cam_rot[1] * R, pr = g_cam_rot[0] * R, cp = __builtin_cos(pr);
+                    double fx = cp * __builtin_cos(yr), fy = cp * __builtin_sin(yr), fz = __builtin_sin(pr);
+                    double rx = -__builtin_sin(yr), ry = __builtin_cos(yr);
+                    double sx = (double)g_pad_lx, sy = (double)g_pad_ly;
+                    if (sx > -0.15 && sx < 0.15) sx = 0.0;
+                    if (sy > -0.15 && sy < 0.15) sy = 0.0;
+                    double sp = (double)g_fly_spd * dt;
+                    dx = (fx * (-sy) + rx * sx) * sp; dy = (fy * (-sy) + ry * sx) * sp; dz = (fz * (-sy)) * sp;
+                    if (g_pad_cross) dz += sp;
+                    if (g_pad_l3) dz -= sp;
+                }
+                if (dx != 0.0 || dy != 0.0 || dz != 0.0)
+                    teleport_pawn(pawn, cur[0] + dx, cur[1] + dy, cur[2] + dz);
+            }
+        } else if (g_vfly_obj) {
+            if (!g_tauto) tour_stop_gravity(pawn);
+            g_vfly_obj = 0;
+        }
+    }
+
+    // 5. Hold Movement Style (Walk / Fly / Ghost)
+    if (g_hold_move && g_move_style > 0) {
+        static uint64_t hm_next = 0;
+        if (t >= hm_next) {
+            hm_next = t + 250;
+            uint64_t cm = ensure_cm();
+            if (cm) {
+                uint64_t fa = (g_move_style == 1) ? 0x11837790ULL : 0x11837b08ULL;
+                if (readable(fa, 8)) call_pe(cm, fa);
+            }
+        }
+    }
+
+    // 6. Auto-Open Doors + Auto-Pickup Ground Loot + Instant Revive (~8 Hz)
+    {
+        static uint64_t act_next = 0;
+        if (t >= act_next) {
+            act_next = t + 120;
+            double me[3];
+            int have_me = actor_pos(pawn, me) && in_world(me[0], me[1], me[2]);
+            if (g_autodoor && have_me && g_interact) {
+                for (int i = 0; i < g_ndoors; i++) {
+                    uint64_t d = g_doors[i].obj;
+                    if (!plausible(d) || !actor_alive(d)) continue;
+                    if (fast_ok(d + 0xcc2, 1) && ((*(volatile uint8_t *)(d + 0xcc2) >> 7) & 1)) continue; // already open
+                    double dx = g_doors[i].x - me[0], dy = g_doors[i].y - me[1], dz = g_doors[i].z - me[2];
+                    if (dx*dx + dy*dy + dz*dz > 280.0 * 280.0) continue;
+                    uint64_t dbc = fast_ok(d + 0xc58, 8) ? frd64(d + 0xc58) : 0;
+                    if (plausible(dbc)) {
+                        uint8_t ip[64] __attribute__((aligned(16))); memset(ip, 0, sizeof ip);
+                        *(uint64_t *)ip = d; *(uint64_t *)(ip + 8) = dbc; ip[16] = 2;
+                        call_pe2(g_interact, A_FN_INTERACT, ip);
+                    }
+                    if (readable(0x12c89728ULL, 8) && fn_matches(0x12c89728ULL, dbc ? dbc : d)) {
+                        uint8_t po[16] __attribute__((aligned(16))); memset(po, 0, sizeof po);
+                        *(uint64_t *)po = pawn;
+                        call_pe2(dbc ? dbc : d, 0x12c89728ULL, po);
+                    }
+                    break;
+                }
+            }
+            if (g_autopick && have_me && g_interact) {
+                double r2 = (double)g_autopick_r * (double)g_autopick_r;
+                for (int i = 0; i < g_nloot; i++) {
+                    Ent *e = &g_loot[i];
+                    if (!plausible(e->obj) || !actor_alive(e->obj)) continue;
+                    if (fast_ok(e->obj + 0x284, 1) && ((*(volatile uint8_t *)(e->obj + 0x284) >> 2) & 1)) continue;
+                    if ((int)e->rar < g_loot_min_rar) continue;
+                    if (e->kind == 1 && !g_loot_wpn) continue;
+                    if (e->kind == 2 && !g_loot_heal) continue;
+                    double dx = e->x - me[0], dy = e->y - me[1], dz = e->z - me[2];
+                    if (dx*dx + dy*dy + dz*dz <= r2) { interact(e->obj); break; }
+                }
+            }
+            if (g_inst_revive) {
+                if (fast_ok(pawn + 0x880, 1) && ((*(volatile uint8_t *)(pawn + 0x880) >> 7) & 1)) {
+                    uint64_t cm = ensure_cm();
+                    if (cm && readable(0x137b1bf8ULL, 8)) call_pe(cm, 0x137b1bf8ULL);
+                    if (g_pc && readable(0x137886c0ULL, 8) && fn_matches(0x137886c0ULL, pawn)) {
+                        uint8_t rp[16] __attribute__((aligned(16))); memset(rp, 0, sizeof rp);
+                        *(uint64_t *)rp = g_pc;
+                        call_pe2(pawn, 0x137886c0ULL, rp);
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Weapon & gunplay modifiers applied safely on the game thread
@@ -5059,13 +5857,13 @@ static uint64_t get_active_weapon(uint64_t pawn) {
     return wpn;
 }
 static void weapon_tick(void) {
-    static uint64_t last = 0;
+    static uint64_t last = 0, g_td_wpn = 0, g_td_pawn = 0;
     uint64_t t = now_ms();
     if (t - last < 30) return;
     last = t;
     sub("wpn:pawn");
     uint64_t pawn = pawn_fast();
-    if (!pawn || !actor_alive(pawn)) { g_cur_wpn = 0; return; }
+    if (!pawn || !actor_alive(pawn)) { g_cur_wpn = 0; g_td_wpn = 0; g_td_pawn = 0; return; }
 
     // ADS while jumping / not on ground (FortPlayerPawnAthena +0x5931 bit 0x01)
     if ((g_ads_air || g_ads_air_applied) && fast_ok(pawn + 0x5931, 1)) {
@@ -5073,19 +5871,69 @@ static void weapon_tick(void) {
         else           { *(volatile uint8_t *)(pawn + 0x5931) &= (uint8_t)~0x01; g_ads_air_applied = 0; }
     }
 
-    if (!g_autofire && !g_af_applied && !g_ads_air && !g_no_recoil && !g_no_spread) return;
+    // No Overheat on Mounted Turret
+    if (g_no_overheat) {
+        uint64_t veh = get_vehicle(pawn);
+        if (plausible(veh) && actor_alive(veh) && readable(0x13116e20ULL, 8) && fn_matches(0x13116e20ULL, veh)) {
+            uint8_t oh[4] = { 0, 0, 0, 0 };
+            call_pe2(veh, 0x13116e20ULL, oh); // FortMountedTurret::SetOverheating(false)
+        }
+    }
+
+    if (!g_autofire && !g_af_applied && !g_ads_air && !g_no_recoil && !g_no_spread &&
+        !g_pk_mod && !g_autopk && g_wpn_rate == 100 && !g_td_wpn) return;
 
     sub("wpn:cls");
     uint64_t wpn = get_active_weapon(pawn);
     if (!plausible(wpn) || !actor_alive(wpn)) { g_cur_wpn = 0; return; }
+    if (g_td_wpn && g_td_wpn != wpn && plausible(g_td_wpn) && fast_ok(g_td_wpn + 0x68, 4)) {
+        *(volatile float *)(g_td_wpn + 0x68) = 1.0f;
+        g_td_wpn = 0;
+    }
     g_cur_wpn = wpn;
     uint64_t wpn_cls = frd64(wpn + OBJ_CLASS);
     uint64_t rcls = g_cls_ranged ? g_cls_ranged : 0x13859d08ULL;
     int is_ranged = plausible(wpn_cls) && readable(rcls, 8) && is_sub_of(wpn_cls, rcls);
+    int is_pickaxe = plausible(wpn_cls) && readable(0x129f9ce0ULL, 8) && is_sub_of(wpn_cls, 0x129f9ce0ULL);
+
+    // Pickaxe swing speed & Weapon fire/reload rate via CustomTimeDilation (+0x68)
+    {
+        float want_td = 1.0f;
+        if (is_pickaxe && g_pk_mod) want_td = (float)g_pk_mult / 10.0f;
+        else if (!is_pickaxe && g_wpn_rate != 100) want_td = (float)g_wpn_rate / 100.0f;
+        if (want_td > 1.01f && fast_ok(wpn + 0x68, 4)) {
+            *(volatile float *)(wpn + 0x68) = want_td;
+            g_td_wpn = wpn;
+            if (is_pickaxe && fast_ok(pawn + 0x68, 4)) { *(volatile float *)(pawn + 0x68) = want_td; g_td_pawn = pawn; }
+        } else {
+            if (g_td_wpn == wpn && fast_ok(wpn + 0x68, 4)) { *(volatile float *)(wpn + 0x68) = 1.0f; g_td_wpn = 0; }
+            if (g_td_pawn == pawn && fast_ok(pawn + 0x68, 4)) { *(volatile float *)(pawn + 0x68) = 1.0f; g_td_pawn = 0; }
+        }
+    }
+    // Auto Pickaxe (Silent): swing automatically when holding pickaxe near an enemy or chest
+    if (g_autopk && is_pickaxe && !g_menu) {
+        double me[3];
+        if (actor_pos(pawn, me) && in_world(me[0], me[1], me[2])) {
+            int hit = 0;
+            for (int i = 0; i < g_nplr && !hit; i++) {
+                Plr *p2 = &g_plr[i];
+                if (!p2->have || !p2->alive || p2->local) continue;
+                if (g_team_check && same_team(p2)) continue;
+                double dx = p2->x - me[0], dy = p2->y - me[1], dz = p2->z - me[2];
+                if (dx*dx + dy*dy + dz*dz <= 270.0 * 270.0) hit = 1;
+            }
+            for (int i = 0; i < g_ncont && !hit; i++) {
+                if (g_cont[i].open || was_visited(g_cont[i].obj)) continue;
+                double dx = g_cont[i].x - me[0], dy = g_cont[i].y - me[1], dz = g_cont[i].z - me[2];
+                if (dx*dx + dy*dy + dz*dz <= 270.0 * 270.0) hit = 1;
+            }
+            if (hit) pad_inject(ORBIS_PAD_BUTTON_R2, 65);
+        }
+    }
     if (!g_wpn_logged) {
         g_wpn_logged = 1;
         uint64_t m9d0 = fast_ok(pawn + 0x9d0, 8) ? frd64(pawn + 0x9d0) : 0;
-        logf_("wpn: active %lx (mem9d0 %lx) cls %lx ranged %d", wpn, m9d0, wpn_cls, is_ranged);
+        logf_("wpn: active %lx (mem9d0 %lx) cls %lx ranged %d pickaxe %d", wpn, m9d0, wpn_cls, is_ranged, is_pickaxe);
     }
 
     // 1. Auto-Fire triggerbot flags (FortWeapon +0xa68 / +0xa69)
@@ -5127,7 +5975,7 @@ static void weapon_tick(void) {
 }
 
 static void suspend_all(const char *why) {
-    if (!g_ingame && !g_hud_hooked && !g_nplr && !g_nps_cache && !g_ncann && !g_nveh && !g_nammo && !g_ndrop && !g_nloot) return;
+    if (!g_ingame && !g_hud_hooked && !g_umg_w && !g_nplr && !g_nps_cache && !g_ncann && !g_nveh && !g_nammo && !g_ndrop && !g_nloot) return;
     if (g_ingame) logf_("match: %s - all features suspended", why);
     g_ingame = 0;
     g_hold_on = 0; g_silent_ok = 0; g_silent_sw = 0; g_silent_returning = 0;
@@ -5142,6 +5990,8 @@ static void suspend_all(const char *why) {
     esp_flush(why, pawn);
     hud_forget();
     hud_unpatch_all();
+    umg_detach();
+    g_umg_try_ms = now_ms();
     pad_inject_cancel();
 }
 // Runs on every ProcessEvent but only does real work every 20 ms. The moment the local player dies or the
@@ -5181,19 +6031,21 @@ static void match_guard(uint64_t world, uint64_t pawn) {
 static void world_guard(void) {
     static uint64_t last = 0;
     uint64_t t = now_ms();
-    if (t - last < 250) return;
+    if (t - last < 50) return;
     last = t;
+    uint64_t prev_pc = g_pc;
+    resolve_pc();
     uint64_t world = 0;
-    if (plausible(g_pc)) {
+    if (plausible(g_pc) && actor_alive(g_pc)) {
         uint64_t lvl = frd64(g_pc + OBJ_OUTER);
         if (plausible(lvl)) world = frd64(lvl + 0xc8);
     }
     if (!plausible(world)) world = 0;                      // transient reads during travel are not a world
     uint64_t pawn = get_pawn();
-    if (world != g_esp_world) {
-        if (g_esp_world) logf_("world: changed %lx -> %lx (new match)", g_esp_world, world);
+    if (world != g_esp_world || g_pc != prev_pc) {
+        if (g_esp_world && world != g_esp_world) logf_("world: changed %lx -> %lx (new match)", g_esp_world, world);
         g_esp_world = world;
-        suspend_all(world ? "world changed" : "world gone");   // lists, HUD, FOV, flight, pad
+        suspend_all(world ? (g_pc != prev_pc ? "pc changed" : "world changed") : "world gone");
     }
     match_guard(world, pawn);
 }
@@ -5210,16 +6062,18 @@ static void world_guard(void) {
 //              for the duration of a ProcessEvent call. The local camera is never moved, so the view stays
 //              exactly where the player is aiming while the bullets still land on the target bone.
 // aim point of one player: a cached skeleton bone when there is one, otherwise the usual body heights
+static int silent_enabled(void) { return g_silent || (g_aim && g_aim_mode == 1); }
+static int aim_normal_enabled(void) { return g_aim && g_aim_mode == 0; }
 static void aim_pt(const Plr *p, int part, double *o) {
     int k = (part == 0) ? 0 : (part == 1 ? 2 : 3);   // head / spine_03 / pelvis
     if (k >= 0 && k < NBONES && (p->bones_ok & (1u << k))) {
         o[0] = p->bone[k][0] + (p->x - p->bone_anchor[0]);
         o[1] = p->bone[k][1] + (p->y - p->bone_anchor[1]);
-        o[2] = p->bone[k][2] + (p->z - p->bone_anchor[2]);
+        o[2] = p->bone[k][2] + (p->z - p->bone_anchor[2]) + (double)g_aim_bone_off;
         return;
     }
     o[0] = p->x; o[1] = p->y;
-    o[2] = p->z + (part == 0 ? 68.0 : (part == 1 ? 26.0 : -6.0));
+    o[2] = p->z + (part == 0 ? 68.0 : (part == 1 ? 26.0 : -6.0)) + (double)g_aim_bone_off;
 }
 static void cam_forward(double *f) {
     double pr = (double)g_cam_rot[0] * 0.0174532925199433, yr = (double)g_cam_rot[1] * 0.0174532925199433;
@@ -5264,6 +6118,7 @@ static int aim_key_held(void) {
     case 3: return (b & ORBIS_PAD_BUTTON_R1) != 0;
     case 4: return (b & ORBIS_PAD_BUTTON_L3) != 0;
     case 5: return (b & ORBIS_PAD_BUTTON_R3) != 0;
+    case 6: return 1; // ALWAYS
     }
 }
 static int player_visible(Plr *p) {
@@ -5271,7 +6126,15 @@ static int player_visible(Plr *p) {
     uint64_t t = now_ms();
     if (p->vis_ok && t - p->vis_t < 100) return p->vis;
 
-    // 1. Hardware occlusion visibility: USceneComponent::WasRecentlyRendered(float Tolerance)
+    // Off-screen targets are never rendered by the GPU, so only trust WasRecentlyRendered when inside the view cone.
+    int in_view = 0;
+    if (g_cam_ok && g_cb_ok) {
+        double dx = p->x - g_cam_loc[0], dy = p->y - g_cam_loc[1], dz = p->z - g_cam_loc[2];
+        double len = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
+        if (len > 1.0 && (dx*g_cb_f[0] + dy*g_cb_f[1] + dz*g_cb_f[2]) / len > 0.35) in_view = 1;
+    }
+
+    // 1. Hardware occlusion visibility: USceneComponent::WasRecentlyRendered (only valid while on-screen)
     uint64_t mesh = plausible(p->pawn) && fast_ok(p->pawn + ACTOR_MESH, 8) ? frd64(p->pawn + ACTOR_MESH) : 0;
     if (plausible(mesh) && !g_fn_rendered && g_ren_tries < 4) {
         g_ren_tries++;
@@ -5279,21 +6142,18 @@ static int player_visible(Plr *p) {
         find_methods_on(frd64(mesh + OBJ_CLASS), rn, &g_fn_rendered, 1);
         logf_("aim: WasRecentlyRendered %lx", g_fn_rendered);
     }
-    if (plausible(mesh) && g_fn_rendered && fn_matches(g_fn_rendered, mesh)) {
+    if (in_view && plausible(mesh) && g_fn_rendered && fn_matches(g_fn_rendered, mesh)) {
         uint8_t rp[16] __attribute__((aligned(16))); memset(rp, 0, sizeof rp);
-        float tol = 0.06f;
+        float tol = 0.08f;
         memcpy(rp, &tol, 4);
         ((pe_t)g_stub)((void *)mesh, (void *)g_fn_rendered, rp);
-        p->vis_t = t; p->vis_ok = 1;
-        p->vis = rp[4] ? 1 : 0;
-        if (g_los_log < 8) {
-            g_los_log++;
-            logf_("aim: VIS(ren) '%s' = %s", p->name[0] ? p->name : "player", p->vis ? "visible" : "blocked");
+        if (rp[4]) {
+            p->vis_t = t; p->vis_ok = 1; p->vis = 1;
+            return 1;
         }
-        return p->vis;
     }
 
-    // 2. Fallback: AController::LineOfSightTo(Other, ViewPoint, bAlternateChecks)
+    // 2. Line-of-sight trace works in all 360 degrees (even when not looking at them)
     if (!g_fn_los) return 1;
     if (!plausible(g_pc) || !fast_ok(g_pc + CTRL_ROT, 0x18)) return 1;
     if (!fn_matches(g_fn_los, g_pc)) { g_fn_los = 0; return 1; }
@@ -5316,16 +6176,17 @@ static void aim_locked_pt(Plr *lp, int part, double *tp) {
     if (part == 3) {
         double f[3]; cam_forward(f);
         if (!aim_nearest_bone(lp, f, tp)) aim_pt(lp, 1, tp);
+        else tp[2] += (double)g_aim_bone_off;
         return;
     }
     aim_pt(lp, part, tp);
-    if (!g_esp_skel) { double b[3]; if (aim_bone_of(lp, part, b)) { tp[0]=b[0]; tp[1]=b[1]; tp[2]=b[2]; } }
+    if (!g_esp_skel) { double b[3]; if (aim_bone_of(lp, part, b)) { tp[0]=b[0]; tp[1]=b[1]; tp[2]=b[2] + (double)g_aim_bone_off; } }
 }
 static int aim_pick(int part, int fov_deg, double *out, Plr **who) {
     if (!g_ingame || !g_cam_ok || !g_pc) return 0;
     double f[3]; cam_forward(f);
     double lim = (fov_deg >= 180) ? -1.1 : __builtin_cos((double)fov_deg * 0.0174532925199433);
-    double best = (fov_deg >= 180) ? -2.0 : lim, bp[3] = { 0, 0, 0 };
+    double best = (fov_deg >= 180) ? -2.0 : lim, best_d2 = 1e30, bp[3] = { 0, 0, 0 };
     Plr *bp_plr = 0;
     for (int i = 0; i < g_nplr; i++) {
         Plr *p = &g_plr[i];
@@ -5338,17 +6199,20 @@ static int aim_pick(int part, int fov_deg, double *out, Plr **who) {
         double cand[9][3]; int nc = 0;
         if (part == 3) {
             double nb[3];
-            if (aim_nearest_bone(p, f, nb)) { cand[nc][0] = nb[0]; cand[nc][1] = nb[1]; cand[nc][2] = nb[2]; nc++; }
+            if (aim_nearest_bone(p, f, nb)) { cand[nc][0] = nb[0]; cand[nc][1] = nb[1]; cand[nc][2] = nb[2] + (double)g_aim_bone_off; nc++; }
         }
         if (!nc) { aim_pt(p, part == 3 ? 1 : part, cand[0]); nc = 1; }
         for (int c = 0; c < nc; c++) {
             double dx = cand[c][0] - g_cam_loc[0], dy = cand[c][1] - g_cam_loc[1], dz = cand[c][2] - g_cam_loc[2];
-            double len = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
-            if (len < 60.0 || len > 50000.0) continue;
+            double len2 = dx*dx + dy*dy + dz*dz;
+            double len = __builtin_sqrt(len2);
+            if (len < 5.0 || len > 50000.0) continue;
             double dot = (dx*f[0] + dy*f[1] + dz*f[2]) / len;
-            if (dot <= best) continue;
+            if (dot < lim) continue;
+            if (g_aim_prio == 1) { if (len2 >= best_d2) continue; }
+            else { if (dot <= best) continue; }
             if (g_aim_vis && !player_visible(p)) continue;    // optional visibility filter
-            best = dot; bp[0] = cand[c][0]; bp[1] = cand[c][1]; bp[2] = cand[c][2]; bp_plr = p;
+            best = dot; best_d2 = len2; bp[0] = cand[c][0]; bp[1] = cand[c][1]; bp[2] = cand[c][2]; bp_plr = p;
         }
     }
     if (!bp_plr) return 0;
@@ -5356,9 +6220,10 @@ static int aim_pick(int part, int fov_deg, double *out, Plr **who) {
     if (part != 3 && !g_esp_skel) {
         double b[3];
         if (aim_bone_of(bp_plr, part, b)) {
+            b[2] += (double)g_aim_bone_off;
             double dx = b[0]-g_cam_loc[0], dy = b[1]-g_cam_loc[1], dz = b[2]-g_cam_loc[2];
             double len = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
-            if (len > 60.0 && ((dx*f[0] + dy*f[1] + dz*f[2]) / len) >= lim) { bp[0]=b[0]; bp[1]=b[1]; bp[2]=b[2]; }
+            if (len > 5.0 && ((dx*f[0] + dy*f[1] + dz*f[2]) / len) >= lim) { bp[0]=b[0]; bp[1]=b[1]; bp[2]=b[2]; }
         }
     }
     out[0] = bp[0]; out[1] = bp[1]; out[2] = bp[2];
@@ -5374,15 +6239,17 @@ static int aim_rot(const double *tp, double *pitch, double *yaw) {
     return 1;
 }
 static void aim_probe_layout(void) {            // skeleton layout is shared with the ESP probe
-    if (g_bone_lay >= 0 || g_probe_tries >= 4) return;
+    uint64_t t = now_ms();
+    if (g_bone_lay >= 0 || t < g_probe_next_ms) return;
     if (!g_esp_me_ok) return;
     uint64_t pawn = pawn_fast();
     if (!plausible(pawn)) return;
     uint64_t mesh = frd64(pawn + ACTOR_MESH);
     if (!plausible(mesh)) return;
     g_probe_tries++;
+    if (g_probe_tries >= 4) g_probe_next_ms = t + 1500;
     double pos[3] = { g_esp_me[0], g_esp_me[1], g_esp_me[2] };
-    probe_bone_layout(mesh, pos);
+    probe_bone_layout(pawn, mesh, pos);
 }
 // smooth approach: move a fraction of the remaining angle per tick (0 = snap)
 // move current rotation toward (pitch,yaw) by at most max_step degrees (shortest way round)
@@ -5438,7 +6305,7 @@ static void aim_write(double pitch, double yaw) {
 // the aim rotation has to be the last thing written to the controller/camera as often as possible.
 static void aim_fast_hold(void) {
     if (!g_hold_on || !g_pc) return;
-    if (!(g_aim && aim_key_held())) { g_hold_on = 0; return; }   // silent aim never holds the view
+    if (!(aim_normal_enabled() && aim_key_held())) { g_hold_on = 0; return; }
     double *cr = (double *)(g_pc + CTRL_ROT);
     cr[0] = g_hold_rot[0]; cr[1] = g_hold_rot[1]; cr[2] = 0.0;
 }
@@ -5447,8 +6314,8 @@ static void aim_fast_hold(void) {
 // It is refreshed by aim_tick and only used while R2 (fire) is held.
 static void aim_silent_enter(double *scr, double *spov, int *hc, int *hp) {
     *hc = *hp = 0;
-    if (!g_silent || !g_silent_ok || g_menu || !g_ingame || !g_pc) return;
-    if (!g_pad_r2 && now_ms() >= g_pad_r2_until) return;
+    if (!silent_enabled() || !g_silent_ok || g_menu || !g_ingame || !g_pc) return;
+    if (!silent_trigger_ok()) return;
     if (!fast_ok(g_pc + CTRL_ROT, 0x18)) return;
     double *cr = (double *)(g_pc + CTRL_ROT);
     scr[0] = cr[0]; scr[1] = cr[1]; scr[2] = cr[2];
@@ -5476,8 +6343,8 @@ static void viewpt_hook(void *self, double *loc, double *rot) {
     g_viewpt_orig(self, loc, rot);
     g_viewpt_calls++;
     if (g_viewpt_calls == 1) logf_("silent: GetPlayerViewPoint detour active (self %lx pc %lx)", (uint64_t)self, g_pc);
-    if (!g_silent || !g_silent_ok || g_menu || !g_ingame) return;
-    if (!g_pad_r2 && now_ms() >= g_pad_r2_until) return;
+    if (!silent_enabled() || !g_silent_ok || g_menu || !g_ingame) return;
+    if (!silent_trigger_ok()) return;
     if (g_pc && (uint64_t)self != g_pc) return;
     if (!rot || !fast_ok((uint64_t)rot, 0x18)) return;
     rot[0] = g_silent_rot[0]; rot[1] = g_silent_rot[1];
@@ -5508,7 +6375,9 @@ static int is_firing_now(void) {
     return g_pad_r2 || t < g_pad_r2_until || ((g_pad_inj_btn & ORBIS_PAD_BUTTON_R2) && t < g_pad_inj_until);
 }
 static int silent_trigger_ok(void) {
-    return g_silent_mode == 1 || is_firing_now();
+    if (g_silent_mode == 1) return 1;
+    if (g_aim && g_aim_mode == 1 && aim_key_held()) return 1;
+    return is_firing_now();
 }
 static void silent_live_pt(double *pt) {
     if (g_silent_lp && g_silent_lp->have && g_silent_lp->alive &&
@@ -5517,13 +6386,59 @@ static void silent_live_pt(double *pt) {
         if (actor_pos_mem(g_silent_lp->pawn, rp) && in_world(rp[0], rp[1], rp[2])) {
             g_silent_lp->x = rp[0]; g_silent_lp->y = rp[1]; g_silent_lp->z = rp[2];
         }
-        aim_locked_pt(g_silent_lp, g_silent_part, pt);
+        double live_b[3];
+        if (g_silent_part != 3 && aim_bone_of(g_silent_lp, g_silent_part, live_b) && in_world(live_b[0], live_b[1], live_b[2])) {
+            pt[0] = live_b[0]; pt[1] = live_b[1]; pt[2] = live_b[2];
+        } else {
+            aim_locked_pt(g_silent_lp, g_silent_part, pt);
+        }
         if (in_world(pt[0], pt[1], pt[2])) {
             g_silent_pt[0] = pt[0]; g_silent_pt[1] = pt[1]; g_silent_pt[2] = pt[2];
             return;
         }
     }
     pt[0] = g_silent_pt[0]; pt[1] = g_silent_pt[1]; pt[2] = g_silent_pt[2];
+}
+static void silent_ballistics_lead(const double *origin, double *pt, float speed, float grav) {
+    if (!g_silent_lp || speed < 2000.0f || speed > 500000.0f) return;
+    double dx = pt[0] - origin[0], dy = pt[1] - origin[1], dz = pt[2] - origin[2];
+    double dist = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
+    double tf = dist / (double)speed;
+    if (tf > 1.5) tf = 1.5;
+    pt[0] += g_silent_lp->vx * tf;
+    pt[1] += g_silent_lp->vy * tf;
+    pt[2] += g_silent_lp->vz * tf;
+    if (grav > 0.001f && grav < 5.0f) {
+        pt[2] += 0.5 * 980.0 * (double)grav * tf * tf;
+    }
+}
+static int silent_muzzle_origin(double *origin) {
+    uint64_t mpw = pawn_fast();
+    if (plausible(mpw)) {
+        uint64_t wpn = get_active_weapon(mpw);
+        if (plausible(wpn) && actor_alive(wpn) && readable(0x13828460ULL, 8) && fn_matches(0x13828460ULL, wpn)) {
+            uint8_t mp[0x28] __attribute__((aligned(16))); memset(mp, 0, sizeof mp);
+            call_pe2(wpn, 0x13828460ULL, mp);            // FortWeapon::GetMuzzleLocation(PatternIndex@0 -> ReturnValue@8)
+            const double *v = (const double *)(mp + 8);
+            if (in_world(v[0], v[1], v[2])) {
+                origin[0] = v[0]; origin[1] = v[1]; origin[2] = v[2];
+                return 1;
+            }
+        }
+        double p[3];
+        if (actor_pos_mem(mpw, p) && in_world(p[0], p[1], p[2])) {
+            origin[0] = p[0]; origin[1] = p[1]; origin[2] = p[2] + 55.0;
+            return 1;
+        }
+    }
+    return 0;
+}
+static uint64_t g_nonshot_rets[64];
+static int g_n_nonshot_rets = 0;
+static int gvp_ret_is_nonshot(uint64_t ret) {
+    if (ret < 0x3280000ULL) return 1; // Core Engine camera/pawn callers (UpdateViewTargetInternal 0x27b8624, GetViewRotation 0x28db9e2)
+    for (int i = 0; i < g_n_nonshot_rets; i++) if (g_nonshot_rets[i] == ret) return 1;
+    return 0;
 }
 static void gvp_nat_hook(void *self, double *loc, double *rot) {
     uint64_t ret = (uint64_t)__builtin_return_address(0);
@@ -5532,10 +6447,17 @@ static void gvp_nat_hook(void *self, double *loc, double *rot) {
     g_gvp_nat_calls++;
     if (g_gvp_nat_calls == 1)
         logf_("silent: native GetPlayerViewPoint hooked (fn %lx, self %lx, pc %lx)", g_gvp_nat_fn, (uint64_t)self, g_pc);
-    if (!g_silent || !g_silent_ok || g_menu || !g_ingame || !g_pc) return;
+    if (!silent_enabled() || g_menu || !g_ingame || !g_pc) return;
     if ((uint64_t)self != g_pc) return;
-    if (!is_firing_now()) return;
-    if (ret < 0x07000000ULL) return;
+    if (ret < 0x400000ULL || ret >= 0x8000000000ULL) return;
+    // Any caller executing while trigger/fire is NOT held is a passive camera/HUD/minimap reader - never spoof it!
+    if (!is_firing_now() && ret >= 0x3280000ULL && g_n_nonshot_rets < 64) {
+        int seen = 0;
+        for (int i = 0; i < g_n_nonshot_rets; i++) if (g_nonshot_rets[i] == ret) { seen = 1; break; }
+        if (!seen) g_nonshot_rets[g_n_nonshot_rets++] = ret;
+    }
+    if (!g_silent_ok || !silent_trigger_ok()) return;
+    if (gvp_ret_is_nonshot(ret)) return;
     if (!fast_ok((uint64_t)loc, 0x18)) return;
     if (!writable((uint64_t)rot, 0x18)) {
         if (g_view_ro++ < 3) logf_("silent: view point rotation is read-only - not spoofed");
@@ -5551,6 +6473,8 @@ static void gvp_nat_hook(void *self, double *loc, double *rot) {
               loc[0], loc[1], loc[2], rot[0], rot[1], rot[2], AIM_PART_NAME[g_silent_part]);
     }
     double pt[3]; silent_live_pt(pt);
+    if (g_silent_proj_spd > 2000.0)
+        silent_ballistics_lead(loc, pt, (float)g_silent_proj_spd, g_silent_proj_grav);
     double dx = pt[0] - loc[0], dy = pt[1] - loc[1], dz = pt[2] - loc[2];
     double hl = __builtin_sqrt(dx * dx + dy * dy);
     if (hl > 1.0 || __builtin_fabs(dz) > 1.0) {
@@ -5560,7 +6484,7 @@ static void gvp_nat_hook(void *self, double *loc, double *rot) {
     } else {
         rot[0] = g_silent_rot[0]; rot[1] = g_silent_rot[1]; rot[2] = 0.0;
     }
-    if (g_gpvp_hits++ < 6)
+    if (g_gpvp_hits++ < 10)
         logf_("silent: shot rotation redirected natively (ret %lx, pitch %.1f yaw %.1f, part %s)",
               ret, rot[0], rot[1], AIM_PART_NAME[g_silent_part]);
 }
@@ -5694,6 +6618,45 @@ static void aim_silent_leave(const double *scr, const double *spov, int hc, int 
         if (fast_ok(ra, 0x18)) { double *pr = (double *)ra; pr[0] = spov[0]; pr[1] = spov[1]; pr[2] = spov[2]; }
     }
 }
+static void aim_projectile_tp_pe(uint64_t obj) {
+    if (!silent_enabled() || !g_bullet_tp || !g_silent_ok || !g_ingame) return;
+    if (!plausible(obj) || !g_silent_lp || !plausible(g_silent_lp->pawn) || !actor_alive(g_silent_lp->pawn)) return;
+    if (!fast_ok(obj + OBJ_CLASS, 8)) return;
+    uint64_t cls = frd64(obj + OBJ_CLASS);
+    if (!plausible(cls)) return;
+    static uint64_t s_pcls_k[64];
+    static uint8_t  s_pcls_v[64];
+    uint32_t slot = (uint32_t)((cls ^ (cls >> 8)) & 63u);
+    if (s_pcls_k[slot] != cls) {
+        find_super_off();
+        s_pcls_v[slot] = (readable(g_cls_proj, 8) && is_sub_of(cls, g_cls_proj)) ? 1 : 0;
+        s_pcls_k[slot] = cls;
+    }
+    if (!s_pcls_v[slot]) return;
+    if (!readable(g_fn_setloc, 8) || !fn_matches(g_fn_setloc, obj)) return;
+    uint64_t mpw = pawn_fast();
+    uint64_t own = fast_ok(obj + 0x158, 8) ? frd64(obj + 0x158) : 0;
+    uint64_t inst = fast_ok(obj + 0x198, 8) ? frd64(obj + 0x198) : 0;
+    int mine = ((mpw && inst == mpw) || (own && (own == mpw || own == g_pc)));
+    if (!mine && own && plausible(own) && fast_ok(own + 0x158, 8) && mpw && frd64(own + 0x158) == mpw) mine = 1;
+    if (!mine) return;
+    static uint64_t s_btp_obj = 0, s_btp_ms = 0;
+    uint64_t now = now_ms();
+    if (obj == s_btp_obj && (now - s_btp_ms) < 8) return;
+    s_btp_obj = obj; s_btp_ms = now;
+    double tp[3];
+    silent_live_pt(tp);
+    if (!in_world(tp[0], tp[1], tp[2])) return;
+    uint8_t prm[0x140] __attribute__((aligned(16)));
+    memset(prm, 0, sizeof prm);
+    double *loc = (double *)prm;
+    loc[0] = tp[0]; loc[1] = tp[1]; loc[2] = tp[2];
+    prm[0x118] = 1;
+    call_pe2(obj, g_fn_setloc, prm);
+    if (g_btp_hits++ < 8)
+        logf_("silent: bullet TP -> %.0f %.0f %.0f (proj %lx)", tp[0], tp[1], tp[2], obj);
+}
+
 // aimbot + silent aim tick: drive ControlRotation on L2, and precompute silent shot rotation without touching the camera
 static void aim_tick(void) {
     static uint64_t last = 0;
@@ -5702,7 +6665,7 @@ static void aim_tick(void) {
     if (refresh) last = t;
     if (!combat_any() || !g_ingame || g_menu || !g_pc) { g_hold_on = 0; g_silent_ok = 0; return; }
     if (!local_alive_fast()) { g_hold_on = 0; g_silent_ok = 0; return; }
-    if (!refresh) { if (g_aim && fast_ok(g_pc + CTRL_ROT, 0x18)) aim_fast_hold(); return; }
+    if (!refresh) { if (aim_normal_enabled() && fast_ok(g_pc + CTRL_ROT, 0x18)) aim_fast_hold(); return; }
     cam_cache_read();
     aim_probe_layout();
     if (!g_fn_gpvp && readable(A_GETPLAYERVIEWPOINT, 8) && fn_matches(A_GETPLAYERVIEWPOINT, g_pc))
@@ -5725,7 +6688,9 @@ static void aim_tick(void) {
         logf_("aim: LineOfSightTo %lx (%s)", g_fn_los, g_fn_los ? "visible-only aim on" : "retrying");
     }
 
-    if (g_silent) {
+    if (silent_enabled()) {
+        int use_part = g_silent ? g_silent_part : g_aim_part;
+        int use_fov  = g_silent ? g_silent_fov  : g_aim_fov;
         install_gvp_native();
         aim_resolve_fire();
         if (!g_fn_suc && g_suc_tries < 3) {
@@ -5736,7 +6701,7 @@ static void aim_tick(void) {
             logf_("silent: ServerUpdateCamera %lx", g_fn_suc);
         }
         double sp[3], pitch, yaw; Plr *sw_who = 0;
-        if (aim_pick(g_silent_part, g_silent_fov, sp, &sw_who) && aim_rot(sp, &pitch, &yaw)) {
+        if (aim_pick(use_part, use_fov, sp, &sw_who) && aim_rot(sp, &pitch, &yaw)) {
             g_silent_lp = sw_who;
             g_silent_pt[0] = sp[0]; g_silent_pt[1] = sp[1]; g_silent_pt[2] = sp[2];
             g_silent_rot[0] = pitch; g_silent_rot[1] = yaw;
@@ -5747,6 +6712,24 @@ static void aim_tick(void) {
         }
         uint64_t mpw = pawn_fast();
         uint64_t wpn = plausible(mpw) ? get_active_weapon(mpw) : 0;
+        static uint64_t s_last_sil_wpn = 0;
+        if (wpn != s_last_sil_wpn) {
+            s_last_sil_wpn = wpn;
+            g_silent_proj_spd = 0.0;
+            g_silent_proj_grav = 0.0f;
+            if (plausible(wpn) && actor_alive(wpn) &&
+                readable(0x1382f7c0ULL, 8) && fn_matches(0x1382f7c0ULL, wpn)) {
+                uint8_t ip[8] __attribute__((aligned(16))); memset(ip, 0, sizeof ip);
+                call_pe2(wpn, 0x1382f7c0ULL, ip);       // FortWeapon::IsProjectileWeapon
+                if (ip[0] && readable(0x13829618ULL, 8) && fn_matches(0x13829618ULL, wpn)) {
+                    uint8_t sp_p[0x10] __attribute__((aligned(16))); memset(sp_p, 0, sizeof sp_p);
+                    *(float *)(sp_p + 0x00) = 1.0f;
+                    call_pe2(wpn, 0x13829618ULL, sp_p); // FortWeapon::GetProjectileSpeed
+                    float spd = *(float *)(sp_p + 0x04);
+                    if (spd > 2000.0f && spd < 500000.0f) g_silent_proj_spd = (double)spd;
+                }
+            }
+        }
         if (plausible(wpn) && actor_alive(wpn) && readable(0x13859d08ULL, 8) &&
             is_sub_of(frd64(wpn + OBJ_CLASS), 0x13859d08ULL)) {
             if (g_silent_ok && silent_trigger_ok() && g_silent_lp && plausible(g_silent_lp->pawn) &&
@@ -5762,22 +6745,28 @@ static void aim_tick(void) {
                     *(uint64_t *)hp = g_silent_lp->pawn;
                     call_pe2(wpn, 0x13851f88ULL, hp);   // FortWeaponRanged::SetHomingTarget
                 }
-            } else if (g_lwp_wpn == wpn && readable(0x13848d08ULL, 8) && fn_matches(0x13848d08ULL, wpn)) {
-                call_pe(wpn, 0x13848d08ULL);            // FortWeaponRanged::ClearLWPDirectionAdjustmentTarget
+            } else if (g_lwp_wpn == wpn) {
+                if (readable(0x13848d08ULL, 8) && fn_matches(0x13848d08ULL, wpn))
+                    call_pe(wpn, 0x13848d08ULL);        // ClearLWPDirectionAdjustmentTarget
+                if (readable(0x13848c28ULL, 8) && fn_matches(0x13848c28ULL, wpn))
+                    call_pe(wpn, 0x13848c28ULL);        // ClearHomingTarget
                 g_lwp_wpn = 0;
             }
         }
     } else {
-        if (plausible(g_lwp_wpn) && actor_alive(g_lwp_wpn) &&
-            readable(0x13848d08ULL, 8) && fn_matches(0x13848d08ULL, g_lwp_wpn))
-            call_pe(g_lwp_wpn, 0x13848d08ULL);
+        if (plausible(g_lwp_wpn) && actor_alive(g_lwp_wpn)) {
+            if (readable(0x13848d08ULL, 8) && fn_matches(0x13848d08ULL, g_lwp_wpn))
+                call_pe(g_lwp_wpn, 0x13848d08ULL);
+            if (readable(0x13848c28ULL, 8) && fn_matches(0x13848c28ULL, g_lwp_wpn))
+                call_pe(g_lwp_wpn, 0x13848c28ULL);
+        }
         g_lwp_wpn = 0;
         g_silent_lp = 0;
         g_silent_ok = 0;
     }
 
     g_hold_on = 0;
-    if (g_aim && aim_key_held() && fast_ok(g_pc + CTRL_ROT, 0x18)) {
+    if (aim_normal_enabled() && aim_key_held() && fast_ok(g_pc + CTRL_ROT, 0x18)) {
         // Sticky target with bias: keep current target unless a different target is noticeably tighter
         double tp[3]; Plr *lp = 0; double locked_dot = -2.0;
         double f[3]; cam_forward(f);
@@ -5843,7 +6832,7 @@ static void aim_tick(void) {
     }
 
     // Spinbot: smooth continuous yaw spin when idle (pauses automatically for aiming or firing)
-    if (g_spinbot && !g_hold_on && !aim_key_held() && !g_pad_r2 && !(g_silent && silent_trigger_ok()) && fast_ok(g_pc + CTRL_ROT, 0x18)) {
+    if (g_spinbot && !g_hold_on && !aim_key_held() && !g_pad_r2 && !(silent_enabled() && silent_trigger_ok()) && fast_ok(g_pc + CTRL_ROT, 0x18)) {
         static double spin_yaw = 0.0;
         static uint64_t spin_last = 0;
         uint64_t st = now_ms();
@@ -5900,12 +6889,14 @@ static void aim_resolve_fire(void) {
     }
 }
 static void aim_lw_pre(uint8_t *p) {
-    if (!p || !g_silent || !g_silent_ok || g_menu || !g_ingame) return;
+    if (!p || !silent_enabled() || !g_silent_ok || g_menu || !g_ingame) return;
     if (!silent_trigger_ok()) return;
     if (!writable((uint64_t)p, 0x30)) return;
     double pt[3]; silent_live_pt(pt);
     const double *st = (const double *)p;
     double *dir = (double *)(p + 0x18);
+    if (g_silent_proj_spd > 2000.0 && in_world(st[0], st[1], st[2]))
+        silent_ballistics_lead(st, pt, (float)g_silent_proj_spd, g_silent_proj_grav);
     double dx = pt[0] - st[0], dy = pt[1] - st[1], dz = pt[2] - st[2];
     double L = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
     if (L > 1.0 && in_world(st[0], st[1], st[2])) {
@@ -5918,7 +6909,7 @@ static void aim_lw_pre(uint8_t *p) {
 }
 static void aim_shot_post(uint64_t fn, uint8_t *p, uint64_t self) {
     (void)self;
-    if (!p || !fn || !g_silent || !g_silent_ok || g_menu || !g_ingame) return;
+    if (!p || !fn || !silent_enabled() || !g_silent_ok || g_menu || !g_ingame) return;
     int k = -1;
     if (fn == g_fn_firerot) k = 0;
     else if (fn == g_fn_projvals) k = 1;
@@ -5926,33 +6917,64 @@ static void aim_shot_post(uint64_t fn, uint8_t *p, uint64_t self) {
     if (k < 0) return;
     if (!silent_trigger_ok()) return;
     double pt[3]; silent_live_pt(pt);
+    double orig[3];
+    int have_orig = silent_muzzle_origin(orig);
+    if (!have_orig) { orig[0] = g_cam_loc[0]; orig[1] = g_cam_loc[1]; orig[2] = g_cam_loc[2]; }
+
+    float spd = 0.0f, grav = 0.0f;
+    if (k == 1 && readable((uint64_t)p, 0x38)) {
+        spd = *(float *)(p + 0x00); grav = *(float *)(p + 0x20);
+    } else if (k == 2 && readable((uint64_t)p, 0x58)) {
+        spd = *(float *)(p + 0x20); grav = *(float *)(p + 0x40);
+    }
+    if (spd > 2000.0f && spd < 500000.0f) {
+        g_silent_proj_spd = (double)spd;
+        g_silent_proj_grav = grav;
+        silent_ballistics_lead(orig, pt, spd, grav);
+    }
+    double dx = pt[0] - orig[0], dy = pt[1] - orig[1], dz = pt[2] - orig[2];
+    double hl = __builtin_sqrt(dx*dx + dy*dy), L = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
     double sp = g_silent_rot[0], sy = g_silent_rot[1];
-    aim_rot(pt, &sp, &sy);
-    g_silent_rot[0] = sp; g_silent_rot[1] = sy;
+    if (L > 1.0) {
+        sy = __builtin_atan2(dy, dx) * 57.29577951308232;
+        sp = __builtin_atan2(dz, hl) * 57.29577951308232;
+    }
     switch (k) {
     case 0:                                             // FRotator& ReturnValue @0x08
         if (!writable((uint64_t)p + 8, 0x18)) return;
         { double *r = (double *)(p + 8); r[0] = sp; r[1] = sy; r[2] = 0.0; }
         break;
-    case 1:                                             // FVector outSpawnDirection @0x08
-        if (!writable((uint64_t)p + 8, 0x18)) return;
-        fire_dir((double *)(p + 8));
+    case 1:                                             // outSpawnDirection @0x08 + HomingTarget @0x28
+        if (!writable((uint64_t)p + 8, 0x28)) return;
+        {
+            double *d = (double *)(p + 8);
+            if (L > 1.0) { d[0] = dx / L; d[1] = dy / L; d[2] = dz / L; }
+            else fire_dir(d);
+            if (g_silent_lp && plausible(g_silent_lp->pawn))
+                *(uint64_t *)(p + 0x28) = g_silent_lp->pawn;
+        }
         break;
-    case 2:                                             // outTargetLocation @0x08 + outSpawnDirection @0x28
-        if (!writable((uint64_t)p + 8, 0x18) || !writable((uint64_t)p + 0x28, 0x18)) return;
-        { double *l = (double *)(p + 8); l[0] = pt[0]; l[1] = pt[1]; l[2] = pt[2]; }
-        fire_dir((double *)(p + 0x28));
+    case 2:                                             // outTargetLocation @0x08 + outSpawnDirection @0x28 + HomingTarget @0x48
+        if (!writable((uint64_t)p + 8, 0x48)) return;
+        {
+            double *l = (double *)(p + 8); l[0] = pt[0]; l[1] = pt[1]; l[2] = pt[2];
+            double *d = (double *)(p + 0x28);
+            if (L > 1.0) { d[0] = dx / L; d[1] = dy / L; d[2] = dz / L; }
+            else fire_dir(d);
+            if (g_silent_lp && plausible(g_silent_lp->pawn))
+                *(uint64_t *)(p + 0x48) = g_silent_lp->pawn;
+        }
         break;
     }
     if (g_shot_hits[k]++ == 0) {
         static const char *const KN[3] = { "GetFireRotation", "ProjectileInitialValues", "ProjectileInitialValuesAndTargetLocation" };
-        logf_("silent: shot redirected via %s (pitch %.1f yaw %.1f)", KN[k], sp, sy);
+        logf_("silent: shot redirected via %s (pitch %.1f yaw %.1f, spd %.0f)", KN[k], sp, sy, spd);
     }
 }
-// silent aim: rewrite the packed camera rotation of the outgoing ServerUpdateCamera RPC only while firing
+// silent aim: rewrite the packed camera rotation of the outgoing ServerUpdateCamera RPC when trigger active
 static void aim_spoof_camera(uint8_t *params) {
-    if (!g_silent || !g_silent_ok || g_menu || !g_ingame || !params) return;
-    if (!is_firing_now()) return;
+    if (!silent_enabled() || !g_silent_ok || g_menu || !g_ingame || !params) return;
+    if (!silent_trigger_ok()) return;
     const double *cl = (const double *)params;
     if (++g_suc_seen == 1) logf_("silent: ServerUpdateCamera is being called - hooking its rotation");
     if (!(cl[0] == cl[0] && cl[1] == cl[1] && cl[2] == cl[2])) return;
@@ -6064,11 +7086,12 @@ static void draw_fov_ring(int sw, int sh, double S, double fov_deg, LC c) {
     const int segs = 36;
     const double step = 6.283185307179586 / segs;
     double px = cx + r, py = cy;
+    double ft = (double)(g_fov_thick >= 1 && g_fov_thick <= 5 ? g_fov_thick : 2);
     for (int i = 1; i <= segs; i++) {
         double a = i * step;
         double nx = cx + r * __builtin_cos(a);
         double ny = cy + r * __builtin_sin(a);
-        c_line(px, py, nx, ny, 1.5 * S, c);
+        c_line(px, py, nx, ny, ft * S, c);
         px = nx; py = ny;
     }
 }
@@ -6090,48 +7113,55 @@ static LC rainbow_lc(void) {
     return (LC){ r, g, b, 1.0f };
 }
 static int hud_draw_wanted_any(void) {
-    return esp_any() || g_fov_circle || g_crosshair || g_enemy_hud ||
-           (g_hitmarker && g_hit_ms && now_ms() - g_hit_ms < 1000);
+    return esp_any() || (g_fov_circle && (g_aim || g_silent)) || g_crosshair || g_enemy_hud ||
+           ((g_hitmarker || g_dmg_nums) && g_hit_ms && now_ms() - g_hit_ms < 1000);
 }
-static void esp_draw_reticles(int sw, int sh, double S, LC rc1, LC rc2, LC wtx, LC shd) {
+static void esp_draw_reticles(int sw, int sh, double S, const ThemePal *pal, LC rb, LC wtx, LC shd) {
     char label[64];
-    if (!g_menu && g_fov_circle) {
-        int fdeg = g_silent ? g_silent_fov : g_aim_fov;
-        draw_fov_ring(sw, sh, S, (double)fdeg, rc1);
-        if (g_aim && g_silent && g_aim_fov != g_silent_fov)
-            draw_fov_ring(sw, sh, S, (double)g_aim_fov, rc2);
+    int show_fov = (g_fov_circle == 1) || (g_fov_circle == 2 && g_pad_l2);
+    if (!g_menu && show_fov && (g_aim || g_silent)) {
+        LC fc = reticle_color(g_fov_col, pal, rb);
+        int sil_on = g_silent || (g_aim && g_aim_mode == 1);
+        int norm_on = g_aim && g_aim_mode == 0;
+        if (sil_on)
+            draw_fov_ring(sw, sh, S, (double)(g_silent ? g_silent_fov : g_aim_fov), fc);
+        if (norm_on && (!sil_on || g_aim_fov != g_silent_fov))
+            draw_fov_ring(sw, sh, S, (double)g_aim_fov, fc);
     }
     if (!g_menu && g_crosshair) {
         double cx = sw * 0.5, cy = sh * 0.5;
-        if (g_crosshair == 1) {
-            double g = 4.0 * S, ln = 10.0 * S;
-            c_line(cx - g - ln - 1.0, cy, cx - g + 1.0, cy, 3.2 * S, shd);
-            c_line(cx + g - 1.0, cy, cx + g + ln + 1.0, cy, 3.2 * S, shd);
-            c_line(cx, cy - g - ln - 1.0, cx, cy - g + 1.0, 3.2 * S, shd);
-            c_line(cx, cy + g - 1.0, cx, cy + g + ln + 1.0, 3.2 * S, shd);
-            c_line(cx - g - ln, cy, cx - g, cy, 1.8 * S, rc1);
-            c_line(cx + g, cy, cx + g + ln, cy, 1.8 * S, rc1);
-            c_line(cx, cy - g - ln, cx, cy - g, 1.8 * S, rc1);
-            c_line(cx, cy + g, cx, cy + g + ln, 1.8 * S, rc1);
-        } else {
-            c_fill(cx - 3.5 * S, cy - 3.5 * S, 7.0 * S, 7.0 * S, shd);
-            c_fill(cx - 2.2 * S, cy - 2.2 * S, 4.4 * S, 4.4 * S, rc1);
+        double cs = (double)g_ch_sz * S, cg = (double)g_ch_gap * S, ct = (double)g_ch_thk * S;
+        LC cc = reticle_color(g_ch_col, pal, rb);
+        if (g_crosshair != 2) {
+            c_line(cx - cg - cs - 1.0, cy, cx - cg + 1.0, cy, ct + 1.4 * S, shd);
+            c_line(cx + cg - 1.0, cy, cx + cg + cs + 1.0, cy, ct + 1.4 * S, shd);
+            c_line(cx, cy - cg - cs - 1.0, cx, cy - cg + 1.0, ct + 1.4 * S, shd);
+            c_line(cx, cy + cg - 1.0, cx, cy + cg + cs + 1.0, ct + 1.4 * S, shd);
+            c_line(cx - cg - cs, cy, cx - cg, cy, ct, cc);
+            c_line(cx + cg, cy, cx + cg + cs, cy, ct, cc);
+            c_line(cx, cy - cg - cs, cx, cy - cg, ct, cc);
+            c_line(cx, cy + cg, cx, cy + cg + cs, ct, cc);
+        }
+        if (g_crosshair >= 2) {
+            double ds = ct + 1.8 * S;
+            c_fill_round(cx - ds - 1.0 * S, cy - ds - 1.0 * S, (ds + 1.0 * S) * 2.0, (ds + 1.0 * S) * 2.0, ds + 1.0 * S, shd);
+            c_fill_round(cx - ds, cy - ds, ds * 2.0, ds * 2.0, ds, cc);
         }
     }
-    if (!g_menu && g_hitmarker && g_hit_ms) {
+    if (!g_menu && (g_hitmarker || g_dmg_nums) && g_hit_ms) {
         uint64_t age = now_ms() - g_hit_ms;
         if (age < 1000) {
             double cx = sw * 0.5, cy = sh * 0.5;
             LC hc = g_hit_crit ? (LC){ 1.0f, 0.85f, 0.15f, 1.0f }
                                : (g_hit_shield ? (LC){ 0.30f, 0.75f, 1.0f, 1.0f } : wtx);
-            if (age < 380) {
+            if (g_hitmarker && age < 380) {
                 double g = 5.0 * S, d = 13.0 * S;
                 c_line(cx - d, cy - d, cx - g, cy - g, 2.0 * S, hc);
                 c_line(cx + g, cy + g, cx + d, cy + d, 2.0 * S, hc);
                 c_line(cx - d, cy + d, cx - g, cy + g, 2.0 * S, hc);
                 c_line(cx + g, cy - g, cx + d, cy - d, 2.0 * S, hc);
             }
-            if (g_hit_dmg > 0.5f) {
+            if (g_dmg_nums && g_hit_dmg > 0.5f) {
                 snprintf(label, sizeof label, "-%d%s", (int)(g_hit_dmg + 0.5f), g_hit_crit ? " CRIT!" : "");
                 c_text_ex(label, cx, cy + 26.0 * S, 1.00 * S, hc, shd, 1, 1);
             }
@@ -6140,8 +7170,8 @@ static void esp_draw_reticles(int sw, int sh, double S, LC rc1, LC rc2, LC wtx, 
 }
 static void esp_draw_enemy_hud(int sw, int sh, double S, LC rc1, LC wtx, LC shd) {
     if (g_menu || !g_enemy_hud || !g_cam_ok) return;
-    double pmax = (double)g_esp_plr_dist * 100.0;
-    if (pmax < 5000.0) pmax = 5000.0;
+    double pmax = g_esp_plr_dist ? (double)g_esp_plr_dist * 100.0 : 2500000.0;
+    if (g_esp_plr_dist && pmax < 5000.0) pmax = 5000.0;
     int near_cnt = 0, vis_cnt = 0; float best_d2 = 1e30f;
     double pmax2 = pmax * pmax;
     for (int i = 0; i < g_nplr; i++) {
@@ -6157,78 +7187,133 @@ static void esp_draw_enemy_hud(int sw, int sh, double S, LC rc1, LC wtx, LC shd)
     if (near_cnt > 0) {
         char label[64];
         int cd = (int)((__builtin_sqrt((double)best_d2) + 50.0) / 100.0);
-        double bw = 350.0 * S, bh = 28.0 * S;
+        double bw = 410.0 * S, bh = 34.0 * S;
         double bx = ((double)sw - bw) * ((double)g_eh_x / 100.0);
         double by = ((double)sh - bh) * ((double)g_eh_y / 100.0);
+        if (g_ingame && g_eh_y < 10 && by < (double)sh * 0.085) by = (double)sh * 0.085;
         if (bx < 8.0 * S) bx = 8.0 * S; if (bx + bw > sw - 8.0 * S) bx = sw - bw - 8.0 * S;
         if (by < 8.0 * S) by = 8.0 * S; if (by + bh > sh - 8.0 * S) by = sh - bh - 8.0 * S;
         LC ebg = { 0.04f, 0.05f, 0.09f, 0.90f };
-        c_fill(bx, by, bw, bh, ebg);
-        c_box(bx, by, bw, bh, 1.4 * S, cd < 25 ? (LC){ 1.0f, 0.25f, 0.25f, 1.0f } : rc1);
+        c_fill_round(bx, by, bw, bh, 7.0 * S, ebg);
+        c_box_round(bx, by, bw, bh, 7.0 * S, 1.4 * S, cd < 25 ? (LC){ 1.0f, 0.25f, 0.25f, 1.0f } : rc1);
         snprintf(label, sizeof label, "NEAR: %d  |  VIS: %d  |  CLOSEST: %dm", near_cnt, vis_cnt, cd);
-        c_text_ex(label, bx + bw * 0.5, by + bh * 0.5, 0.88 * S, wtx, shd, 1, 1);
+        c_text_ex(label, bx + bw * 0.5, by + bh * 0.5, 0.94 * S, wtx, shd, 1, 1);
     }
 }
-static void esp_draw(uint64_t cv) {
-    if (!g_ingame || !hud_draw_wanted_any()) return;   // never project dangles from a dead match
+static void esp_prepare_cam(uint64_t cv, int sw, int sh) {
     g_fast_gen++;
-    sub("draw:hdr");
     if (!g_cfn_project && readable(0x11b29a00ULL, 8) && fn_matches(0x11b29a00ULL, cv))
         g_cfn_project = 0x11b29a00ULL;
     g_esp_cv = cv;
-    cam_cache_read();                                                // fresh camera EVERY frame
+    cam_cache_read();
     g_cb_ok = 0;
-    int sw, sh; get_cv_size(cv, &sw, &sh);
-    // Calibrate true GPU effective FOV from UCanvas::K2_Project so FOV ring, aimbot cone & fallback math match 100%
-    if (g_cam_ok) {
-        cam_basis(sw, sh);
-        if (g_cfn_project && fn_matches(g_cfn_project, cv)) {
-            uint8_t pr[0x30] __attribute__((aligned(16))); memset(pr, 0, sizeof pr);
-            double *pv = (double *)pr;
-            pv[0] = g_cam_loc[0] + g_cb_f[0] * 1000.0 + g_cb_r[0] * 500.0;
-            pv[1] = g_cam_loc[1] + g_cb_f[1] * 1000.0 + g_cb_r[1] * 500.0;
-            pv[2] = g_cam_loc[2] + g_cb_f[2] * 1000.0 + g_cb_r[2] * 500.0;
-            call_pe2(cv, g_cfn_project, pr);
-            double rx = *(double *)(pr + 0x18), rz = *(double *)(pr + 0x28);
-            if (rz > 0.0 && rx == rx) {
-                double tk = (rx - sw * 0.5) / 0.5;
-                if (tk > 120.0 && tk < (double)sw * 6.0) {
-                    g_cb_k = tk;
-                    double tfov = 2.0 * __builtin_atan((sw * 0.5) / tk) * 57.29577951308232;
-                    if (tfov > 15.0 && tfov < 165.0) {
-                        if (!g_fov_calib_log) {
-                            g_fov_calib_log = 1;
-                            logf_("esp: K2_Project active (cache_fov %.1f -> gpu_fov %.1f, k=%.1f, sw=%dx%d)",
-                                  g_cam_fov, tfov, tk, sw, sh);
+    g_fast_proj_ok = 0;
+    g_sv_ok = 0;
+    if (!g_cam_ok) return;
+    cam_basis(sw, sh);
+    g_proj_cx = sw * 0.5; g_proj_cy = sh * 0.5;
+    g_proj_kx = g_cb_k;   g_proj_ky = g_cb_k;
+    uint64_t view = frd64(cv + 0x2e8);
+    if (plausible(view) && fast_ok(view + 0x5d0, 128) && fast_ok(cv + 0x30, 8)) {
+        float cx_f = *(volatile float *)(cv + 0x30), cy_f = *(volatile float *)(cv + 0x34);
+        if (cx_f >= 320.0f && cx_f <= 7680.0f && cy_f >= 240.0f && cy_f <= 4320.0f) {
+            const volatile double *m = (const volatile double *)(view + 0x5d0);
+            for (int k = 0; k < 16; k++) g_sv_mat[k] = m[k];
+            g_sv_clipx = (double)cx_f;
+            g_sv_clipy = (double)cy_f;
+            if (g_cfn_project && fn_matches(g_cfn_project, cv)) {
+                uint8_t pr0[0x30] __attribute__((aligned(16))); memset(pr0, 0, sizeof pr0);
+                double *pv0 = (double *)pr0;
+                pv0[0] = g_cam_loc[0] + g_cb_f[0] * 1000.0;
+                pv0[1] = g_cam_loc[1] + g_cb_f[1] * 1000.0;
+                pv0[2] = g_cam_loc[2] + g_cb_f[2] * 1000.0;
+                call_pe2(cv, g_cfn_project, pr0);
+                double cx0 = *(double *)(pr0 + 0x18), cy0 = *(double *)(pr0 + 0x20), cz0 = *(double *)(pr0 + 0x28);
+                double tx, ty;
+                g_sv_ok = 1;
+                if (cz0 > 0.0 && sv_project(pv0[0], pv0[1], pv0[2], &tx, &ty) &&
+                    __builtin_fabs(tx - cx0) < 0.75 && __builtin_fabs(ty - cy0) < 0.75) {
+                    uint8_t pr[0x30] __attribute__((aligned(16))); memset(pr, 0, sizeof pr);
+                    double *pv = (double *)pr;
+                    pv[0] = pv0[0] + g_cb_r[0] * 500.0; pv[1] = pv0[1] + g_cb_r[1] * 500.0; pv[2] = pv0[2] + g_cb_r[2] * 500.0;
+                    double rx, ry;
+                    if (sv_project(pv[0], pv[1], pv[2], &rx, &ry)) {
+                        double tkx = __builtin_fabs(rx - tx) / 0.5;
+                        double tfov = tkx > 100.0 ? 2.0 * __builtin_atan((sw * 0.5) / tkx) * 57.29577951308232 : 0.0;
+                        if (tfov > 15.0 && tfov < 165.0) {
+                            g_cb_k = tkx; g_cam_fov = (float)tfov;
+                            if (!g_fov_calib_log) {
+                                g_fov_calib_log = 1;
+                                logf_("esp: GPU SceneView matrix locked (gpu_fov %.1f, k=%.1f, clip=%.0fx%.0f)", tfov, tkx, g_sv_clipx, g_sv_clipy);
+                            }
                         }
-                        g_cam_fov = (float)tfov;
                     }
+                } else {
+                    g_sv_ok = 0;
                 }
             }
         }
     }
+    if (!g_sv_ok && g_cfn_project && fn_matches(g_cfn_project, cv)) {
+        uint8_t pr0[0x30] __attribute__((aligned(16))); memset(pr0, 0, sizeof pr0);
+        double *pv0 = (double *)pr0;
+        pv0[0] = g_cam_loc[0] + g_cb_f[0] * 1000.0;
+        pv0[1] = g_cam_loc[1] + g_cb_f[1] * 1000.0;
+        pv0[2] = g_cam_loc[2] + g_cb_f[2] * 1000.0;
+        call_pe2(cv, g_cfn_project, pr0);
+        double cx0 = *(double *)(pr0 + 0x18), cy0 = *(double *)(pr0 + 0x20), cz0 = *(double *)(pr0 + 0x28);
+        uint8_t pr[0x30] __attribute__((aligned(16))); memset(pr, 0, sizeof pr);
+        double *pv = (double *)pr;
+        pv[0] = g_cam_loc[0] + g_cb_f[0] * 1000.0 + g_cb_r[0] * 500.0;
+        pv[1] = g_cam_loc[1] + g_cb_f[1] * 1000.0 + g_cb_r[1] * 500.0;
+        pv[2] = g_cam_loc[2] + g_cb_f[2] * 1000.0 + g_cb_r[2] * 500.0;
+        call_pe2(cv, g_cfn_project, pr);
+        double rx = *(double *)(pr + 0x18), rz = *(double *)(pr + 0x28);
+        if (cz0 > 0.0 && rz > 0.0 && cx0 == cx0 && cy0 == cy0 && rx == rx) {
+            double tkx = (rx - cx0) / 0.5;
+            if (tkx > 120.0 && tkx < (double)sw * 6.0) {
+                g_cb_k = tkx;
+                g_proj_cx = cx0; g_proj_cy = cy0;
+                g_proj_kx = tkx; g_proj_ky = tkx;
+                double tfov = 2.0 * __builtin_atan((sw * 0.5) / tkx) * 57.29577951308232;
+                if (tfov > 15.0 && tfov < 165.0) {
+                    g_cam_fov = (float)tfov;
+                    if (__builtin_fabs(cx0 - sw * 0.5) < 0.35 && __builtin_fabs(cy0 - sh * 0.5) < 0.35)
+                        g_fast_proj_ok = 1;
+                }
+            }
+        }
+    }
+}
+static void esp_draw(uint64_t cv) {
+    if (!g_ingame || !hud_draw_wanted_any()) return;   // never project dangles from a dead match
+    sub("draw:hdr");
+    int sw, sh; get_cv_size(cv, &sw, &sh);
+    esp_prepare_cam(cv, sw, sh);
     double S = sw / 1920.0; if (S < 0.5) S = 0.5; if (S > 2.0) S = 2.0;
     ThemePal pal; menu_theme_pal(&pal);
     LC rb = rainbow_lc();
     LC rc1 = g_rainbow ? rb : pal.p1;
     LC rc2 = g_rainbow ? (LC){ rb.b, rb.r, rb.g, 1.0f } : pal.p2;
-    double thk = (double)(g_esp_thick >= 1 && g_esp_thick <= 4 ? g_esp_thick : 2);
+    double thk = (double)(g_esp_thick >= 1 && g_esp_thick <= 5 ? g_esp_thick : 2);
     LC wtx = { 1, 1, 1, 1 }, shd = { 0, 0, 0, 1 };
     char label[96];
     int drawn = 0, labels = 0, plabels = 0;
-    uint64_t nowt = now_ms();
-    int umg_live = (g_umg_w && g_umg_paint_ms && (nowt - g_umg_paint_ms) < 1000);
 
-    // Draw screen-space reticles only in fallback mode (UMG OnPaint renders them over all UI when live)
-    if (!umg_live) esp_draw_reticles(sw, sh, S, rc1, rc2, wtx, shd);
+    esp_draw_reticles(sw, sh, S, &pal, rb, wtx, shd);
     if (!g_cam_ok) { g_esp_cv = 0; return; }
-    double pmax = (double)g_esp_plr_dist * 100.0;
-    double wmax = (double)g_esp_world_dist * 100.0;
-    if (pmax < 5000.0) pmax = 5000.0;
+    double pmax     = g_esp_plr_dist ? (double)g_esp_plr_dist * 100.0 : 2500000.0;
+    double skmax    = g_skel_dist    ? (double)g_skel_dist * 100.0    : pmax;
+    double nmax     = g_name_dist    ? (double)g_name_dist * 100.0    : pmax;
+    double wpnmax   = g_wpn_dist     ? (double)g_wpn_dist * 100.0     : pmax;
+    double arrmax   = g_arrow_dist   ? (double)g_arrow_dist * 100.0   : pmax;
+    double simpmax  = g_simp_dist    ? (double)g_simp_dist * 100.0    : 1e12;
+    double wmax     = (double)g_esp_world_dist * 100.0;
+    if (g_esp_plr_dist && pmax < 5000.0) pmax = 5000.0;
     if (wmax < 5000.0) wmax = 5000.0;
-    if (!umg_live) esp_draw_enemy_hud(sw, sh, S, rc1, wtx, shd);
+    esp_draw_enemy_hud(sw, sh, S, rc1, wtx, shd);
 
-    if (g_esp) {                                                     // cannons: box + distance
+    if (g_esp && (g_esp_filter == 0)) {                               // cannons: box + distance
         LC near_c = { 1.00f, 0.90f, 0.10f, 1.0f }, far_c = { 1.00f, 0.55f, 0.10f, 1.0f };
         LC cur_c = { 0.30f, 1.00f, 0.40f, 1.0f };
         int cl = 0;
@@ -6255,7 +7340,7 @@ static void esp_draw(uint64_t cv) {
         }
     }
 
-    if (g_esp_veh) {                                                 // vehicles: box + beacon + distance
+    if (g_esp_veh && (g_esp_filter == 0 || g_esp_filter == 4)) {     // vehicles: box + beacon + distance
         LC vc = { 0.35f, 0.75f, 1.00f, 1.0f };
         int vl = 0;
         for (int i = 0; i < g_nveh && vl < 30; i++) {
@@ -6284,12 +7369,10 @@ static void esp_draw(uint64_t cv) {
         }
     }
 
-    if (g_esp_plr) {                                                 // players: head-to-feet box + 16-bone skeleton + HP + distance
-        LC pc = { 0.95f, 0.95f, 1.00f, 1.0f }, botc = { 1.00f, 0.45f, 0.45f, 1.0f };
-        LC skc = { 0.92f, 0.92f, 0.95f, 0.92f }, shc = { 0.25f, 0.65f, 1.00f, 1.0f };
-        LC hpb = { 0.05f, 0.05f, 0.05f, 0.85f }, hpg = { 0.25f, 0.95f, 0.35f, 1.0f };
-        LC hpy = { 1.00f, 0.85f, 0.20f, 1.0f }, hpr = { 1.00f, 0.25f, 0.25f, 1.0f };
-        int skels = 0, hpbar = 0;
+    if (g_esp_plr) {                                                 // players: head-to-feet box + 16-bone skeleton + HP + arrows
+        LC hpb = { 0.05f, 0.05f, 0.05f, 0.85f }, hpy = { 1.00f, 0.85f, 0.20f, 1.0f };
+        static uint64_t fn_comp_loc = 0;
+        int skels = 0, hpbar = 0, mesh_live = 0;
         double pmax2 = pmax * pmax;
         int order[64], nord = 0;
         for (int i = 0; i < g_nplr; i++) {
@@ -6312,63 +7395,203 @@ static void esp_draw(uint64_t cv) {
                     lp[0] = rp[0]; lp[1] = rp[1]; lp[2] = rp[2];
                 }
             }
-            double dx = lp[0] - g_cam_loc[0], dy = lp[1] - g_cam_loc[1], dz = lp[2] - g_cam_loc[2];
-            double d = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
-            if (d > pmax) continue;
-            if (g_cb_ok && (dx*g_cb_f[0] + dy*g_cb_f[1] + dz*g_cb_f[2]) < 15.0) continue; // behind camera
-
-            // Read capsule half-height for crisp head-to-feet box fitting (standing or crouched)
-            sub("draw:plr_cap");
             double hh_cap = 88.0;
             uint64_t cap = (pw_live && fast_ok(pl->pawn + 0x2f8, 8)) ? frd64(pl->pawn + 0x2f8) : 0;
             if (plausible(cap) && fast_ok(cap + 0x57c, 4)) {
                 float ch = *(volatile float *)(cap + 0x57c);
                 if (ch >= 35.0f && ch <= 130.0f) hh_cap = (double)ch;
             }
-            double hx, hy, fx, fy, sx, sy;
+            uint64_t mesh = (pw_live && fast_ok(pl->pawn + ACTOR_MESH, 8)) ? frd64(pl->pawn + ACTOR_MESH) : 0;
+            int mesh_ok = plausible(mesh) && actor_alive(mesh);
+            double mc[3] = { 0.0, 0.0, 0.0 };
+            int have_mc = 0;
+            if (mesh_ok && mesh_live < 24) {
+                if (!fn_comp_loc && readable(0x1189f468ULL, 8) && fn_matches(0x1189f468ULL, mesh))
+                    fn_comp_loc = 0x1189f468ULL;
+                if (fn_comp_loc && fn_matches(fn_comp_loc, mesh)) {
+                    uint8_t mr[0x20] __attribute__((aligned(16))); memset(mr, 0, sizeof mr);
+                    call_pe2(mesh, fn_comp_loc, mr);
+                    double *mv = (double *)mr;
+                    if (mv[0] == mv[0] && mv[1] == mv[1] && mv[2] == mv[2] &&
+                        in_world(mv[0], mv[1], mv[2]) && (mv[0] != 0.0 || mv[1] != 0.0 || mv[2] != 0.0)) {
+                        double mdx = mv[0] - lp[0], mdy = mv[1] - lp[1], mdz = (mv[2] + hh_cap) - lp[2];
+                        if (mdx*mdx + mdy*mdy + mdz*mdz < 160000.0) {
+                            mc[0] = mv[0]; mc[1] = mv[1]; mc[2] = mv[2];
+                            lp[0] = mc[0]; lp[1] = mc[1]; lp[2] = mc[2] + hh_cap;
+                            have_mc = 1;
+                        }
+                    }
+                }
+            }
+            double dx = lp[0] - g_cam_loc[0], dy = lp[1] - g_cam_loc[1], dz = lp[2] - g_cam_loc[2];
+            double d = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
+            // Directional off-screen threat arrows around crosshair
+            if (!g_menu && g_arrow_esp && d <= arrmax && g_cb_ok) {
+                double rx_c = dx * g_cb_r[0] + dy * g_cb_r[1] + dz * g_cb_r[2];
+                double ux_c = dx * g_cb_u[0] + dy * g_cb_u[1] + dz * g_cb_u[2];
+                double fx_c = dx * g_cb_f[0] + dy * g_cb_f[1] + dz * g_cb_f[2];
+                double asx = 0, asy = 0;
+                int on_scr = (fx_c > 15.0) && esp_project_exact(lp[0], lp[1], lp[2], sw, sh, &asx, &asy) &&
+                             asx > 40.0 && asx < sw - 40.0 && asy > 40.0 && asy < sh - 40.0;
+                if (!on_scr) {
+                    double sy_v = -ux_c;
+                    double alen = __builtin_sqrt(rx_c * rx_c + sy_v * sy_v);
+                    if (alen > 1e-4) {
+                        double uxn = rx_c / alen, uyn = sy_v / alen;
+                        double ring = 128.0 * S;
+                        double px_a = sw * 0.5 + uxn * ring, py_a = sh * 0.5 + uyn * ring;
+                        double nx_p = -uyn, ny_p = uxn;
+                        double tipx = px_a + uxn * 13.0 * S, tipy = py_a + uyn * 13.0 * S;
+                        double lwx = px_a - uxn * 7.0 * S + nx_p * 8.0 * S, lwy = py_a - uyn * 7.0 * S + ny_p * 8.0 * S;
+                        double rwx = px_a - uxn * 7.0 * S - nx_p * 8.0 * S, rwy = py_a - uyn * 7.0 * S - ny_p * 8.0 * S;
+                        int vis_a = (!pl->vis_ok || pl->vis);
+                        LC ac_arr = g_rainbow ? rc1 : palette_color(vis_a ? g_vis_col : g_nvis_col, &pal, rc1);
+                        c_line(lwx, lwy, tipx, tipy, 2.4 * S, ac_arr);
+                        c_line(rwx, rwy, tipx, tipy, 2.4 * S, ac_arr);
+                        c_line(lwx, lwy, rwx, rwy, 1.8 * S, ac_arr);
+                    }
+                }
+            }
+            if (d > pmax) continue;
+            if (!g_sv_ok && g_cb_ok && (dx*g_cb_f[0] + dy*g_cb_f[1] + dz*g_cb_f[2]) < 15.0) continue;
+
+            // Fetch live current-frame bones on nearby meshes directly in PostRender so skeletons never lag behind camera or movement
+            double bmax = pmax < skmax ? pmax : skmax;
+            if (bmax > 22000.0) bmax = 22000.0;
+            double live_head[3] = { 0.0, 0.0, 0.0 }, live_pelv[3] = { 0.0, 0.0, 0.0 };
+            int have_live_head = 0, have_live_pelv = 0;
+            double b2d[NBONES][2]; unsigned bn_mask = 0;
+            int need_all = (g_esp_skel && skels < 10 && d <= bmax);
+            int got_live_skel = 0;
+            if (g_bone_lay >= 0 && mesh_ok && d <= bmax && mesh_live < 16) {
+                mesh_live++;
+                if (g_bone_idx[3] && pe_bone_lay(mesh, (uint32_t)g_bone_idx[3], g_bone_lay, live_pelv) &&
+                    near_point(live_pelv, lp, 280.0))
+                    have_live_pelv = 1;
+                if (g_bone_idx[0] && pe_bone_lay(mesh, (uint32_t)g_bone_idx[0], g_bone_lay, live_head) &&
+                    near_point(live_head, lp, 280.0))
+                    have_live_head = 1;
+                if (need_all && (have_live_pelv || have_live_head)) {
+                    const double *refb = have_live_pelv ? live_pelv : live_head;
+                    for (int k = 0; k < NBONES; k++) {
+                        double wb[3];
+                        if (k == 0 && have_live_head) { wb[0] = live_head[0]; wb[1] = live_head[1]; wb[2] = live_head[2]; }
+                        else if (k == 3 && have_live_pelv) { wb[0] = live_pelv[0]; wb[1] = live_pelv[1]; wb[2] = live_pelv[2]; }
+                        else if (g_bone_idx[k] && pe_bone_lay(mesh, (uint32_t)g_bone_idx[k], g_bone_lay, wb) &&
+                                 near_point(wb, refb, 260.0)) {}
+                        else continue;
+                        if (esp_project_exact(wb[0], wb[1], wb[2], sw, sh, &b2d[k][0], &b2d[k][1])) {
+                            bn_mask |= (1u << k);
+                            got_live_skel = 1;
+                        }
+                    }
+                }
+            }
+
+            // Fallback anchored projection for players beyond live skeleton slots
+            double bx_off = 0.0, by_off = 0.0, bz_off = 0.0;
+            int have_boff = 0;
+            if (!got_live_skel && pl->bones_ok && d <= bmax) {
+                if (have_live_pelv && (pl->bones_ok & (1u << 3))) {
+                    bx_off = live_pelv[0] - pl->bone[3][0];
+                    by_off = live_pelv[1] - pl->bone[3][1];
+                    bz_off = live_pelv[2] - pl->bone[3][2];
+                } else {
+                    bx_off = lp[0] - pl->bone_anchor[0];
+                    by_off = lp[1] - pl->bone_anchor[1];
+                    bz_off = lp[2] - pl->bone_anchor[2];
+                }
+                have_boff = 1;
+                static const unsigned box_bones = (1u<<0)|(1u<<1)|(1u<<3)|(1u<<4)|(1u<<7)|(1u<<12)|(1u<<15);
+                unsigned ok = pl->bones_ok;
+                for (int k = 0; k < NBONES; k++) {
+                    if (!(ok & (1u << k))) continue;
+                    if (!need_all && !(box_bones & (1u << k))) continue;
+                    double wx = (k == 0 && have_live_head) ? live_head[0] : ((k == 3 && have_live_pelv) ? live_pelv[0] : (pl->bone[k][0] + bx_off));
+                    double wy = (k == 0 && have_live_head) ? live_head[1] : ((k == 3 && have_live_pelv) ? live_pelv[1] : (pl->bone[k][1] + by_off));
+                    double wz = (k == 0 && have_live_head) ? live_head[2] : ((k == 3 && have_live_pelv) ? live_pelv[2] : (pl->bone[k][2] + bz_off));
+                    if (esp_project_exact(wx, wy, wz, sw, sh, &b2d[k][0], &b2d[k][1]))
+                        bn_mask |= (1u << k);
+                }
+            }
+
+            // Fit spine-centered, pixel-exact bounding box via UCanvas::K2_Project on live mesh/bone anchors
+            sub("draw:plr_cap");
+            double top_wx = lp[0], top_wy = lp[1], top_wz = lp[2] + hh_cap + 2.0;
+            if (have_live_head) {
+                top_wx = live_head[0]; top_wy = live_head[1]; top_wz = live_head[2] + 15.0;
+            } else if (have_boff && (pl->bones_ok & 1u)) {
+                top_wx = pl->bone[0][0] + bx_off; top_wy = pl->bone[0][1] + by_off; top_wz = pl->bone[0][2] + bz_off + 15.0;
+            } else if (have_mc) {
+                top_wx = mc[0]; top_wy = mc[1]; top_wz = mc[2] + (hh_cap < 70.0 ? hh_cap * 2.15 : 176.0);
+            }
+
+            double bot_wx = lp[0], bot_wy = lp[1], bot_wz = lp[2] - hh_cap + 2.0;
+            if (have_mc) {
+                bot_wx = mc[0]; bot_wy = mc[1]; bot_wz = mc[2] - 2.0;
+            } else if (have_boff && (pl->bones_ok & ((1u << 12) | (1u << 15)))) {
+                double fz = 1e9;
+                if (pl->bones_ok & (1u << 12)) fz = pl->bone[12][2] + bz_off;
+                if ((pl->bones_ok & (1u << 15)) && pl->bone[15][2] + bz_off < fz) fz = pl->bone[15][2] + bz_off;
+                bot_wx = have_live_pelv ? live_pelv[0] : lp[0];
+                bot_wy = have_live_pelv ? live_pelv[1] : lp[1];
+                bot_wz = fz - 6.0;
+            } else if (have_live_pelv) {
+                bot_wx = live_pelv[0]; bot_wy = live_pelv[1]; bot_wz = live_pelv[2] - (hh_cap > 70.0 ? 90.0 : hh_cap);
+            }
+
+            double mid_wx = have_live_pelv ? live_pelv[0] : (have_mc ? mc[0] : lp[0]);
+            double mid_wy = have_live_pelv ? live_pelv[1] : (have_mc ? mc[1] : lp[1]);
+            double mid_wz = (top_wz + bot_wz) * 0.5;
+            double hx, hy, fx, fy, cx_m, cy_m, sx, sy;
             double h, w, x, y;
-            if (esp_project(lp[0], lp[1], lp[2] + hh_cap + 14.0, sw, sh, &hx, &hy) &&
-                esp_project(lp[0], lp[1], lp[2] - hh_cap - 4.0, sw, sh, &fx, &fy) &&
+            if (esp_project_exact(top_wx, top_wy, top_wz, sw, sh, &hx, &hy) &&
+                esp_project_exact(bot_wx, bot_wy, bot_wz, sw, sh, &fx, &fy) &&
+                esp_project_exact(mid_wx, mid_wy, mid_wz, sw, sh, &cx_m, &cy_m) &&
                 fy > hy + 2.0 && hy > -300.0 && fy < sh + 300.0) {
-                h = fy - hy;
+                double top_y = hy, bot_y = fy;
+                if (bn_mask & (1u << 12)) { if (b2d[12][1] + 5.0 * S > bot_y && b2d[12][1] < sh + 300.0) bot_y = b2d[12][1] + 5.0 * S; }
+                if (bn_mask & (1u << 15)) { if (b2d[15][1] + 5.0 * S > bot_y && b2d[15][1] < sh + 300.0) bot_y = b2d[15][1] + 5.0 * S; }
+                h = bot_y - top_y;
                 if (h < 4.0 * S) h = 4.0 * S;
                 if (h > sh * 0.85) h = sh * 0.85;
                 w = h * 0.48;
+                if ((bn_mask & ((1u << 4) | (1u << 7))) == ((1u << 4) | (1u << 7))) {
+                    double swid = __builtin_fabs(b2d[4][0] - b2d[7][0]) * 1.75;
+                    if (swid > w) w = swid;
+                }
+                if (w < h * 0.42) w = h * 0.42;
+                if (w > h * 0.90) w = h * 0.90;
                 if (w < 4.0 * S) w = 4.0 * S;
-                sx = (hx + fx) * 0.5;
-                sy = (hy + fy) * 0.5;
+                sx = ((bn_mask & ((1u << 1) | (1u << 3))) == ((1u << 1) | (1u << 3)))
+                     ? (b2d[1][0] + b2d[3][0]) * 0.5
+                     : ((bn_mask & (1u << 3)) ? b2d[3][0] : cx_m);
+                sy = (top_y + bot_y) * 0.5;
                 x = sx - w * 0.5;
-                y = hy;
+                y = top_y;
             } else {
-                if (!esp_project(lp[0], lp[1], lp[2], sw, sh, &sx, &sy)) continue;
+                if (!esp_project_exact(mid_wx, mid_wy, mid_wz, sw, sh, &sx, &sy)) continue;
                 if (!(sx > -300.0 && sx < sw + 300.0 && sy > -300.0 && sy < sh + 300.0)) continue;
-                h = 110000.0 / (d > 250.0 ? d : 250.0);
-                if (h < 14.0) h = 14.0; if (h > 180.0) h = 180.0;
-                h *= S; w = h * 0.48;
-                if (w < 12.0 * S) w = 12.0 * S;
+                h = 104000.0 / (d > 250.0 ? d : 250.0);
+                if (h < 12.0) h = 12.0; if (h > 180.0) h = 180.0;
+                h *= S; w = h * 0.46;
+                if (w < 10.0 * S) w = 10.0 * S;
                 x = sx - w * 0.5; y = sy - h * 0.5;
             }
             if (x > sw + 200.0 || x + w < -200.0) continue;
 
-            LC c = g_rainbow ? rc1 : (pl->dbno ? hpy : (pl->bot ? botc : pc));
-            LC s_col = g_rainbow ? rc1 : skc;
-            if (g_esp_skel && pl->bones_ok && d <= (pmax < 25000.0 ? pmax : 25000.0) && skels < 16) {
+            int vis = (!pl->vis_ok || pl->vis);
+            LC c = g_rainbow ? rc1 : (pl->dbno ? hpy : palette_color(vis ? g_vis_col : g_nvis_col, &pal, rc1));
+            LC s_col = c;
+            int simp = (g_simp_dist > 0 && d > simpmax);
+            if (!simp && g_esp_skel && bn_mask && d <= skmax && skels < 12) {
                 skels++;
                 if (!g_skel_logged) {
-                    g_skel_logged = 1; int nb = 0; for (int k = 0; k < NBONES; k++) if (pl->bones_ok & (1u << k)) nb++;
+                    g_skel_logged = 1; int nb = 0; for (int k = 0; k < NBONES; k++) if (bn_mask & (1u << k)) nb++;
                     logf_("esp: drawing 16-bone skeleton for %s (%d/%d bones, layout %d, %.0f m)", pl->name, nb, NBONES, g_bone_lay, d / 100.0);
                 }
-                double bx_off = lp[0] - pl->bone_anchor[0];
-                double by_off = lp[1] - pl->bone_anchor[1];
-                double bz_off = lp[2] - pl->bone_anchor[2];
-                double p[NBONES][2]; unsigned ok = pl->bones_ok; unsigned n = 0;
-                for (int k = 0; k < NBONES; k++) {
-                    if (!(ok & (1u << k))) continue;
-                    if (esp_project(pl->bone[k][0] + bx_off, pl->bone[k][1] + by_off, pl->bone[k][2] + bz_off,
-                                    sw, sh, &p[k][0], &p[k][1])) n |= (1u << k);
-                }
-                if (g_esp_head && (n & 1u))
-                    c_box(p[0][0] - 4.0 * S, p[0][1] - 4.0 * S, 8 * S, 8 * S, thk * S, rc1);
+                if (g_esp_head && (bn_mask & 1u))
+                    c_box_round(b2d[0][0] - 4.0 * S, b2d[0][1] - 4.0 * S, 8 * S, 8 * S, 4 * S, thk * S, s_col);
                 static const int pairs[15][2] = {
                     {0,1}, {1,2}, {2,3},
                     {1,4}, {4,5}, {5,6},
@@ -6378,62 +7601,80 @@ static void esp_draw(uint64_t cv) {
                 };
                 for (int q = 0; q < 15; q++) {
                     int a = pairs[q][0], b = pairs[q][1];
-                    if ((n & (1u << a)) && (n & (1u << b)))
-                        c_line(p[a][0], p[a][1], p[b][0], p[b][1], (thk * 0.85) * S, s_col);
+                    if ((bn_mask & (1u << a)) && (bn_mask & (1u << b)))
+                        c_line(b2d[a][0], b2d[a][1], b2d[b][0], b2d[b][1], (thk * 0.85) * S, s_col);
                 }
             }
             if (g_esp_snap) {
                 double oy = (g_esp_snap == 1) ? sh : ((g_esp_snap == 2) ? sh * 0.5 : 0.0);
-                c_line(sw * 0.5, oy, sx, (g_esp_snap == 3) ? y : (y + h), 1.0 * S, c);
+                c_line(sw * 0.5, oy, sx, (g_esp_snap == 3) ? y : (y + h), (double)g_snap_thk * S, c);
             }
-            if (g_esp_box && g_esp_fill) {
-                LC fcol = { c.r * 0.12f, c.g * 0.12f, c.b * 0.12f, 0.34f };
+            if (g_esp_box && g_esp_fill && !simp) {
+                LC fcol = { c.r * 0.14f, c.g * 0.14f, c.b * 0.14f, 0.30f };
                 c_fill(x, y, w, h, fcol);
             }
-            if (g_esp_box == 1) c_corner_box(x, y, w, h, thk * S, c);
-            else if (g_esp_box == 2) c_box(x, y, w, h, thk * S, c);
-            if (g_esp_hp && pl->hpk && hpbar < 32) {
+            if (g_esp_box == 1) {
+                c_corner_box(x, y, w, h, (thk + 1.2) * S, shd);
+                c_corner_box(x, y, w, h, thk * S, c);
+            } else if (g_esp_box == 2) {
+                c_box(x, y, w, h, (thk + 1.2) * S, shd);
+                c_box(x, y, w, h, thk * S, c);
+            }
+            if (!simp && g_esp_hp && pl->hpk && d <= nmax && hpbar < 32) {
                 hpbar++;
                 if (!g_hp_bar_logged) {
                     g_hp_bar_logged = 1;
                     logf_("esp: health bars on (first %.0f/%.0f sh %.0f/%.0f for %s)", pl->hp, pl->hpmax, pl->sh, pl->shmax, pl->name);
                 }
-                double hp = pl->hpmax > 0.5f ? pl->hp / pl->hpmax : 0;
-                if (hp < 0) hp = 0; if (hp > 1) hp = 1;
+                double hp = pl->hpmax > 0.5f ? pl->hp / pl->hpmax : 0.0;
+                if (hp < 0.0) hp = 0.0; if (hp > 1.0) hp = 1.0;
+                double sp = pl->shmax > 0.5f ? pl->sh / pl->shmax : 0.0;
+                if (sp < 0.0) sp = 0.0; if (sp > 1.0) sp = 1.0;
                 double bh = h;
-                if (bh > 60.0 * S) bh = 60.0 * S;
-                if (bh < 14.0 * S) bh = 14.0 * S;
-                double bx = x - 6.0 * S;
+                if (bh < 18.0 * S) bh = 18.0 * S;
                 double by = y + (h - bh) * 0.5;
-                LC hc2 = pl->hp_guess ? hpy : (hp > 0.5 ? hpg : (hp > 0.25 ? hpy : hpr));
-                c_line(bx, by, bx, by + bh, 4.0 * S, hpb);
-                if (hp > 0.0) c_line(bx, by + bh * (1.0 - hp), bx, by + bh, 2.5 * S, hc2);
-                if (pl->shmax > 0.5f) {
-                    double sp = pl->sh / pl->shmax; if (sp < 0) sp = 0; if (sp > 1) sp = 1;
-                    double sx2 = bx - 5.0 * S;
-                    c_line(sx2, by, sx2, by + bh, 3.0 * S, hpb);
-                    if (sp > 0.0) c_line(sx2, by + bh * (1.0 - sp), sx2, by + bh, 1.8 * S, shc);
-                }
+                double bw_bg = 5.0 * S, bw_in = 3.0 * S, pad_in = 1.0 * S;
+                double bx_hp = x - 8.0 * S;
+                double bx_sh = bx_hp - 6.5 * S;
+                LC col_hp = { 0.14f, 0.94f, 0.32f, 1.0f }; // Always GREEN (ignores rainbow & estimate)
+                LC col_sh = { 0.16f, 0.58f, 1.00f, 1.0f }; // Always BLUE  (ignores rainbow)
+                // Health bar (inner-left)
+                c_fill(bx_hp, by - 1.0 * S, bw_bg, bh + 2.0 * S, hpb);
+                if (hp > 0.0) c_fill(bx_hp + pad_in, by + bh * (1.0 - hp), bw_in, bh * hp, col_hp);
+                // Shield bar (outer-left, exact same size as health bar)
+                c_fill(bx_sh, by - 1.0 * S, bw_bg, bh + 2.0 * S, hpb);
+                if (sp > 0.0) c_fill(bx_sh + pad_in, by + bh * (1.0 - sp), bw_in, bh * sp, col_sh);
             }
             if (plabels < 64) {
                 plabels++;
-                const char *tag = pl->dbno ? "DOWN" : (!pl->bot_known ? "?" : (pl->bot ? "BOT" : "PLAYER"));
-                const char *nm = (!g_streamer && pl->named && pl->name[0]) ? pl->name : (pl->bot ? "Bot" : "Player");
                 int dist = (int)((d + 50.0) / 100.0);
-                int pos = snprintf(label, sizeof label, "%s [%s] %dm", nm, tag, dist);
-                if (g_esp_kills && !g_streamer && pl->kills_ok && pos > 0 && pos < (int)sizeof label - 10)
-                    pos += snprintf(label + pos, sizeof label - (size_t)pos, " %dK", pl->kills);
-                if (pl->hpk && pos > 0 && pos < (int)sizeof label - 14)
-                    pos += snprintf(label + pos, sizeof label - (size_t)pos, " %s%d/%d", pl->hp_guess ? "~" : "", (int)pl->hp, (int)pl->hpmax);
-                c_text_ex(label, sx, y - 10.0 * S, 0.88 * S, c, shd, 1, 1);
-                if (g_esp_wpn && pl->wpn_nm[0])
-                    c_text_ex(pl->wpn_nm, sx, y + h + 10.0 * S, 0.78 * S, rc2, shd, 1, 1);
+                if (g_esp_name && !simp && d <= nmax) {
+                    const char *tag = pl->dbno ? "DOWN" : (!pl->bot_known ? "?" : (pl->bot ? "BOT" : ""));
+                    const char *nm = (!g_streamer && pl->named && pl->name[0]) ? pl->name : (pl->bot ? "Bot" : "Player");
+                    int pos = tag[0] ? snprintf(label, sizeof label, "%s [%s]", nm, tag) : snprintf(label, sizeof label, "%s", nm);
+                    if (g_esp_kills && !g_streamer && pl->kills_ok && pos > 0 && pos < (int)sizeof label - 10)
+                        pos += snprintf(label + pos, sizeof label - (size_t)pos, " %dK", pl->kills);
+                    c_text_ex(label, sx, y - (g_clean_lbl ? 14.0 : 10.0) * S, 0.92 * S, c, shd, 1, 1);
+                }
+                double bot_off = 12.0 * S;
+                if (g_esp_wpn && !simp && d <= wpnmax && pl->wpn_nm[0]) {
+                    c_text_ex(pl->wpn_nm, sx, y + h + bot_off, 0.86 * S, rc2, shd, 1, 1);
+                    if (g_clean_lbl) bot_off += 14.0 * S;
+                }
+                if (g_esp_dist_lbl) {
+                    char dbuf[16];
+                    snprintf(dbuf, sizeof dbuf, "%dm", dist);
+                    if (g_clean_lbl)
+                        c_text_ex(dbuf, sx, y + h + bot_off, 0.84 * S, wtx, shd, 1, 1);
+                    else
+                        c_text_ex(dbuf, x + w + 6.0 * S, y + h - 6.0 * S, 0.84 * S, wtx, shd, 0, 1);
+                }
             }
             drawn++;
         }
     }
 
-    if (g_esp_chest) {                                              // chests: sorted nearest-first up to World Max Dist
+    if (g_esp_chest && (g_esp_filter == 0 || g_esp_filter == 1)) {      // chests: sorted nearest-first up to World Max Dist
         LC un = { 1.00f, 0.85f, 0.20f, 1.0f }, op = { 0.55f, 0.55f, 0.55f, 0.85f };
         int corder[48]; double cd2[48]; int cn = 0;
         double wmax2 = wmax * wmax;
@@ -6455,6 +7696,7 @@ static void esp_draw(uint64_t cv) {
             if (!opened && fast_ok(ct->obj + 0xd1a, 1) && ((*(volatile uint8_t *)(ct->obj + 0xd1a) >> 4) & 1)) {
                 opened = 1; ct->open = 1;
             }
+            if (opened && !g_show_opened) continue;
             double d = __builtin_sqrt(cd2[oi]);
             double sx, sy;
             if (!esp_project(ct->x, ct->y, ct->z + 40.0, sw, sh, &sx, &sy)) continue;
@@ -6473,7 +7715,7 @@ static void esp_draw(uint64_t cv) {
         }
     }
 
-    if (g_esp_ammo) {
+    if (g_esp_ammo && (g_esp_filter == 0 || g_esp_filter == 2)) {
         LC ac = { 0.30f, 0.98f, 0.52f, 1.0f };
         int al = 0;
         for (int i = 0; i < g_nammo && al < 28; i++) {
@@ -6492,7 +7734,7 @@ static void esp_draw(uint64_t cv) {
         }
     }
 
-    if (g_esp_drop) {
+    if (g_esp_drop && (g_esp_filter == 0 || g_esp_filter == 3)) {
         LC dc = { 0.95f, 0.28f, 1.00f, 1.0f };
         double dmax = wmax > 150000.0 ? wmax : 150000.0;
         for (int i = 0; i < g_ndrop && i < 24; i++) {
@@ -6512,19 +7754,34 @@ static void esp_draw(uint64_t cv) {
         }
     }
 
-    if (g_esp_loot) {
-        LC lc = { 1.00f, 0.68f, 0.16f, 1.0f };
-        double lmax = wmax < 12000.0 ? wmax : 12000.0;
+    if (g_esp_loot && g_esp_filter == 0) {
+        static const LC RAR_C[7] = {
+            { 0.72f, 0.74f, 0.78f, 1.0f }, // 0 Common
+            { 0.25f, 0.92f, 0.36f, 1.0f }, // 1 Uncommon
+            { 0.22f, 0.62f, 1.00f, 1.0f }, // 2 Rare
+            { 0.74f, 0.32f, 1.00f, 1.0f }, // 3 Epic
+            { 1.00f, 0.74f, 0.16f, 1.0f }, // 4 Legendary
+            { 1.00f, 0.92f, 0.40f, 1.0f }, // 5 Mythic
+            { 0.30f, 1.00f, 0.92f, 1.0f }, // 6 Exotic/Transcendent
+        };
+        double lmax = (double)g_loot_dist * 100.0;
+        if (lmax < 2000.0) lmax = 2000.0;
         int ll = 0;
-        for (int i = 0; i < g_nloot && ll < 28; i++) {
-            double dx = g_loot[i].x - g_cam_loc[0], dy = g_loot[i].y - g_cam_loc[1], dz = g_loot[i].z - g_cam_loc[2];
+        for (int i = 0; i < g_nloot && ll < 32; i++) {
+            Ent *le = &g_loot[i];
+            if ((int)le->rar < g_loot_min_rar) continue;
+            if (le->kind == 1 && !g_loot_wpn) continue;
+            if (le->kind == 2 && !g_loot_heal) continue;
+            if (fast_ok(le->obj + 0x284, 1) && ((*(volatile uint8_t *)(le->obj + 0x284) >> 2) & 1)) continue;
+            double dx = le->x - g_cam_loc[0], dy = le->y - g_cam_loc[1], dz = le->z - g_cam_loc[2];
             double d = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
             if (d > lmax) continue;
             double sx, sy;
-            if (!esp_project(g_loot[i].x, g_loot[i].y, g_loot[i].z + 18.0, sw, sh, &sx, &sy)) continue;
+            if (!esp_project(le->x, le->y, le->z + 18.0, sw, sh, &sx, &sy)) continue;
             if (!(sx > -120.0 && sx < sw + 120.0 && sy > -120.0 && sy < sh + 120.0)) continue;
-            c_fill(sx - 3 * S, sy - 3 * S, 6 * S, 6 * S, lc);
-            snprintf(label, sizeof label, "%s %dm", g_loot[i].nm, (int)((d + 50.0) / 100.0));
+            LC lc = RAR_C[le->rar < 7 ? le->rar : 0];
+            c_fill_round(sx - 3.5 * S, sy - 3.5 * S, 7.0 * S, 7.0 * S, 2.5 * S, lc);
+            snprintf(label, sizeof label, "%s %dm", le->nm, (int)((d + 50.0) / 100.0));
             c_text_ex(label, sx, sy - 12.0 * S, 0.78 * S, lc, shd, 1, 1);
             ll++; drawn++;
         }
@@ -6738,18 +7995,19 @@ static void draw_watermark(uint64_t cv) {
     ThemePal pal; menu_theme_pal(&pal);
     LC ac = g_rainbow ? rainbow_lc() : pal.p1;
     LC bg = { 0.036f, 0.044f, 0.074f, 0.92f };
-    LC wtx = { 1, 1, 1, 1 }, shd = { 0, 0, 0, 1 };
+    LC wtx = { 1, 1, 1, 1 }, shd = { 0, 0, 0, 0.95f };
     char txt[64];
-    snprintf(txt, sizeof txt, "#Get Smackd  |  %s  |  %d FPS", BUILD_VER, g_live_fps);
-    double bw = 290.0 * S, bh = 28.0 * S;
+    if (g_fps_show) snprintf(txt, sizeof txt, "#Get Smackd  |  %s  |  %d FPS", BUILD_VER, g_live_fps);
+    else snprintf(txt, sizeof txt, "#Get Smackd  |  %s", BUILD_VER);
+    double bw = (g_fps_show ? 336.0 : 240.0) * S, bh = 30.0 * S, r = 7.0 * S;
     double bx = ((double)sw - bw) * ((double)g_wm_x / 100.0);
     double by = ((double)sh - bh) * ((double)g_wm_y / 100.0);
     if (bx < 8.0 * S) bx = 8.0 * S; if (bx + bw > sw - 8.0 * S) bx = sw - bw - 8.0 * S;
     if (by < 8.0 * S) by = 8.0 * S; if (by + bh > sh - 8.0 * S) by = sh - bh - 8.0 * S;
-    c_fill(bx, by, bw, bh, bg);
-    c_fill(bx, by, bw, 2.5 * S, ac);
-    c_box(bx, by, bw, bh, 1.0 * S, pal.border);
-    c_text_ex(txt, bx + bw * 0.5, by + bh * 0.5 + 1.0 * S, 0.88 * S, wtx, shd, 1, 1);
+    c_fill_round(bx, by, bw, bh, r, bg);
+    c_fill_round(bx + 6.0 * S, by, bw - 12.0 * S, 3.0 * S, 1.5 * S, ac);
+    c_box_round(bx, by, bw, bh, r, 1.2 * S, pal.border);
+    c_text_ex(txt, bx + bw * 0.5, by + bh * 0.5 + 1.0 * S, 0.90 * S, wtx, shd, 1, 1);
 }
 
 static void draw_feature_list(uint64_t cv) {
@@ -6760,8 +8018,15 @@ static void draw_feature_list(uint64_t cv) {
     static char fbuf[32][36];
     int nf = 0;
     #define ADD_F(fmt, ...) do { if (nf < 32) { snprintf(fbuf[nf], 36, fmt, ##__VA_ARGS__); nf++; } } while (0)
-    if (g_aim)         ADD_F("Aimbot (%s)", AIM_KEY_NAMES[g_aim_key % AIM_KEYS]);
-    if (g_silent)      ADD_F("Silent Aim (%d deg)", g_silent_fov);
+    if (g_aim)         ADD_F("%sAimbot (%s)", g_aim_mode ? "Silent " : "", AIM_KEY_NAMES[g_aim_key % AIM_KEYS]);
+    if (g_silent && !(g_aim && g_aim_mode == 1)) ADD_F("Silent Aim (%d deg)", g_silent_fov);
+    if (g_pk_mod)      ADD_F("Pickaxe %.1fx", g_pk_mult / 10.0);
+    if (g_autopk)      ADD_F("Auto Pickaxe");
+    if (g_wpn_rate != 100) ADD_F("Wpn Rate %d%%", g_wpn_rate);
+    if (g_veh_fly)     ADD_F("Vehicle Fly");
+    if (g_autodoor)    ADD_F("Auto Doors");
+    if (g_autopick)    ADD_F("Auto Pickup");
+    if (g_inst_revive) ADD_F("Auto Revive");
     if (g_triggerbot)  ADD_F("Triggerbot");
     if (g_spinbot)     ADD_F("Spinbot (%d)", g_spinbot_spd);
     if (g_no_recoil)   ADD_F("No Recoil");
@@ -6773,6 +8038,7 @@ static void draw_feature_list(uint64_t cv) {
     if (g_esp_fill)    ADD_F("Filled Box");
     if (g_rainbow)     ADD_F("Rainbow ESP");
     if (g_esp_skel)    ADD_F("Skeleton");
+    if (g_esp_chams)   ADD_F("Chams (%s)", g_esp_chams == 1 ? "Outline" : (g_esp_chams == 2 ? "Glow" : "Wire"));
     if (g_esp_hp)      ADD_F("Health Bars");
     if (g_esp_wpn)     ADD_F("Weapon ESP");
     if (g_esp_kills)   ADD_F("Kill Count");
@@ -6787,6 +8053,7 @@ static void draw_feature_list(uint64_t cv) {
     if (g_esp_loot)    ADD_F("Loot ESP");
     if (g_esp_veh)     ADD_F("Vehicle ESP");
     if (g_esp)         ADD_F("Cannon ESP");
+    if (g_player_fly)  ADD_F("Player Fly (%d)", g_fly_spd);
     if (g_size_pct != 100) ADD_F("Scale (%d%%)", g_size_pct);
     if (g_self_hidden) ADD_F("Hide Pawn");
     if (g_fast_build)  ADD_F("Fast Build");
@@ -6804,26 +8071,34 @@ static void draw_feature_list(uint64_t cv) {
             }
         }
     }
-    if (nf > 18) nf = 18;
+    int max_show = 8;
+    if (nf > max_show) {
+        int extra = nf - (max_show - 1);
+        snprintf(fbuf[max_show - 1], 36, "+%d more active", extra);
+        nf = max_show;
+    }
     ThemePal pal; menu_theme_pal(&pal);
     LC ac = g_rainbow ? rainbow_lc() : pal.p1;
     LC ac2 = pal.p2;
-    LC bg = { 0.032f, 0.040f, 0.068f, 0.86f }, wtx = { 0.96f, 0.98f, 1.0f, 1.0f }, shd = { 0, 0, 0, 0.95f };
-    double row_h = 22.0 * S;
+    LC bg = { 0.032f, 0.040f, 0.068f, 0.88f }, wtx = { 0.96f, 0.98f, 1.0f, 1.0f }, shd = { 0, 0, 0, 0.95f };
+    double row_h = 25.0 * S, r = 5.0 * S;
     int right_align = (g_fl_x >= 50);
-    double ax = ((double)sw - 20.0 * S) * ((double)g_fl_x / 100.0) + 10.0 * S;
+    double ax = ((double)sw - 24.0 * S) * ((double)g_fl_x / 100.0) + 12.0 * S;
     double ay = ((double)sh - nf * row_h - 16.0 * S) * ((double)g_fl_y / 100.0) + 8.0 * S;
+    if (g_ingame && g_fl_x >= 60 && g_fl_y < 42 && ay < (double)sh * 0.42) ay = (double)sh * 0.42;
+    if (!g_ingame && g_fl_y < 14 && ay < (double)sh * 0.13) ay = (double)sh * 0.13;
     if (ay < 8.0 * S) ay = 8.0 * S;
+    if (ay + nf * row_h > sh - 8.0 * S) ay = sh - nf * row_h - 8.0 * S;
     for (int i = 0; i < nf; i++) {
         int ln = (int)strlen(fbuf[i]);
-        double pw = (16.0 + ln * 8.4) * S;
+        double pw = (24.0 + ln * 8.6) * S;
         double rx = right_align ? (ax - pw) : ax;
-        if (rx < 8.0 * S) rx = 8.0 * S;
-        if (rx + pw > sw - 8.0 * S) rx = sw - pw - 8.0 * S;
+        if (rx < 10.0 * S) rx = 10.0 * S;
+        if (rx + pw > sw - 12.0 * S) rx = sw - pw - 12.0 * S;
         double ry = ay + i * row_h;
-        c_fill(rx, ry, pw, row_h - 1.0 * S, bg);
-        c_fill(right_align ? (rx + pw - 3.0 * S) : rx, ry, 3.0 * S, row_h - 1.0 * S, (i & 1) ? ac2 : ac);
-        c_text_ex(fbuf[i], rx + (right_align ? 7.0 : 9.0) * S, ry + row_h * 0.5, 0.82 * S, wtx, shd, 0, 1);
+        c_fill_round(rx, ry, pw, row_h - 2.0 * S, r, bg);
+        c_fill_round(right_align ? (rx + pw - 3.5 * S) : rx, ry + 2.0 * S, 3.5 * S, row_h - 6.0 * S, 1.5 * S, (i & 1) ? ac2 : ac);
+        c_text_ex(fbuf[i], rx + (right_align ? 10.0 : 12.0) * S, ry + (row_h - 2.0 * S) * 0.5, 0.84 * S, wtx, shd, 0, 1);
     }
 }
 
@@ -6840,125 +8115,547 @@ static void fps_sample_tick(int from_umg) {
 }
 static void umg_detach(void) {
     if (g_umg_w && plausible(g_umg_w) && actor_alive(g_umg_w)) {
-        if (readable(0x11beb3b0ULL, 8) && fn_matches(0x11beb3b0ULL, g_umg_w))
-            call_pe(g_umg_w, 0x11beb3b0ULL);            // Widget::RemoveFromParent
-        if (readable(0x11c10360ULL, 8) && fn_matches(0x11c10360ULL, g_umg_w))
-            call_pe(g_umg_w, 0x11c10360ULL);            // UserWidget::RemoveFromViewport
         if (writable(g_umg_w + 0x2b0, 1))
             *(volatile uint8_t *)(g_umg_w + 0x2b0) &= ~0x03;
+        int pc_ok = (g_umg_pc && plausible(g_umg_pc) && actor_alive(g_umg_pc) &&
+                     plausible(frd64(g_umg_pc + OBJ_OUTER)) && (!g_endplay_ms || now_ms() - g_endplay_ms > 1500));
+        if (pc_ok && readable(0x11beb3b0ULL, 8) && fn_matches(0x11beb3b0ULL, g_umg_w))
+            call_pe(g_umg_w, 0x11beb3b0ULL);            // Widget::RemoveFromParent
+        if (pc_ok && readable(0x11c10360ULL, 8) && fn_matches(0x11c10360ULL, g_umg_w))
+            call_pe(g_umg_w, 0x11c10360ULL);            // UserWidget::RemoveFromViewport
     }
     g_umg_w = 0; g_umg_pc = 0; g_umg_paint_ms = 0;
 }
-static void umg_apply_viewport(uint64_t w) {
-    if (!plausible(w) || !actor_alive(w)) return;
-    if (writable(w + 0x234, 1)) *(volatile uint8_t *)(w + 0x234) &= ~0x05;
-    if (writable(w + 0x2b0, 1)) {
-        uint8_t b = *(volatile uint8_t *)(w + 0x2b0);
-        *(volatile uint8_t *)(w + 0x2b0) = (uint8_t)((b & ~0x01) | 0x02); // bHasScriptImplementedPaint=1, Tick=0
-    }
-    if (readable(0x11bed828ULL, 8) && fn_matches(0x11bed828ULL, w))
-        call_pe_u8(w, 0x11bed828ULL, 3);               // Widget.SetVisibility(HitTestInvisible)
-    if (readable(0x11c10750ULL, 8) && fn_matches(0x11c10750ULL, w)) {
-        double anc[4] = { 0.0, 0.0, 1.0, 1.0 };
-        call_pe2(w, 0x11c10750ULL, anc);               // UserWidget.SetAnchorsInViewport(full)
-    }
-    if (readable(0x11c10d68ULL, 8) && fn_matches(0x11c10d68ULL, w)) {
-        double sz[2] = { 1920.0, 1080.0 };
-        call_pe2(w, 0x11c10d68ULL, sz);                // UserWidget.SetDesiredSizeInViewport
-    }
-    if (readable(0x11c11920ULL, 8) && fn_matches(0x11c11920ULL, w)) {
-        uint8_t posp[0x18] __attribute__((aligned(16))); memset(posp, 0, sizeof posp);
-        posp[0x10] = 1;
-        call_pe2(w, 0x11c11920ULL, posp);              // UserWidget.SetPositionInViewport(0, 0, true)
-    }
-    if (readable(0x11c076a8ULL, 8) && fn_matches(0x11c076a8ULL, w))
-        call_pe_i32(w, 0x11c076a8ULL, 999999);         // AddToViewport(Z=999999) above Map & Lobby
-}
 static void umg_ensure(void) {
-    if (cfg_off || cfg_nohud || (!ui_wanted() && !ui_mark())) return;
-    uint64_t now = now_ms();
-    if (!g_slate_font) find_slate_font();
-    if (g_umg_w && g_umg_pc == g_pc && plausible(g_umg_w) && actor_alive(g_umg_w) &&
-        is_sub_of(frd64(g_umg_w + OBJ_CLASS), 0x1204a000ULL)) {
-        if (writable(g_umg_w + 0x2b0, 1)) *(volatile uint8_t *)(g_umg_w + 0x2b0) |= 0x02;
-        if (now - g_umg_try_ms >= 500) {
-            g_umg_try_ms = now;
-            int in_vp = 1;
-            if (readable(0x11beab60ULL, 8) && fn_matches(0x11beab60ULL, g_umg_w)) {
-                uint8_t rp[8] __attribute__((aligned(16))); memset(rp, 0, sizeof rp);
-                call_pe2(g_umg_w, 0x11beab60ULL, rp);  // Widget::IsInViewport
-                in_vp = rp[0] ? 1 : 0;
-            }
-            if (!in_vp || (g_umg_paint_ms && now - g_umg_paint_ms > 500)) {
-                umg_apply_viewport(g_umg_w);
-            }
-        }
-        return;
-    }
-    if (now - g_umg_try_ms < 500) return;
-    g_umg_try_ms = now;
-    if (!resolve_pc() || !g_pc || !plausible(frd64(g_pc + 0x318))) return;
-    umg_detach();                                      // remove previous controller's overlay so zero zombies tick/crash
-    uint64_t wbl = 0x11038c2ed0ULL;
-    if (!readable(wbl + OBJ_CLASS, 8) || !readable(0x11c17ce0ULL, 8) || !readable(0x1204a000ULL, 8)) return;
-    uint8_t cp[0x20] __attribute__((aligned(16))); memset(cp, 0, sizeof cp);
-    *(uint64_t *)(cp + 0x00) = g_pc;
-    *(uint64_t *)(cp + 0x08) = 0x1204a000ULL;          // CommonUserWidget (non-abstract UserWidget)
-    *(uint64_t *)(cp + 0x10) = g_pc;
-    call_pe2(wbl, 0x11c17ce0ULL, cp);                  // WidgetBlueprintLibrary::Create
-    uint64_t w = *(uint64_t *)(cp + 0x18);
-    if (!plausible(w) || !actor_alive(w) || !is_sub_of(frd64(w + OBJ_CLASS), 0x1204a000ULL)) return;
-    umg_apply_viewport(w);
-    g_umg_w = w; g_umg_pc = g_pc; g_umg_paint_ms = 0;
-    logf_("umg: overlay %lx attached (Z=999999) pc %lx", w, g_pc);
+    if (g_umg_w) umg_detach();
 }
-static void umg_paint_draw(void *params) {
-    uint64_t wll = 0x11038c6210ULL;
-    g_rendering = 1;
-    if (readable(wll + OBJ_CLASS, 8)) {
-        if (readable(0x11c1f748ULL, 8)) {
-            uint8_t sp[0x10] __attribute__((aligned(16))); memset(sp, 0, sizeof sp);
-            *(uint64_t *)(sp + 0x00) = g_pc;
-            call_pe2(wll, 0x11c1f748ULL, sp);          // GetViewportScale
-            float sc = *(float *)(sp + 0x08);
-            if (sc >= 0.4f && sc <= 4.0f) g_umg_dpi = (double)sc;
-        }
-        if (readable(0x11c1f908ULL, 8)) {
-            uint8_t vp[0x20] __attribute__((aligned(16))); memset(vp, 0, sizeof vp);
-            *(uint64_t *)(vp + 0x00) = g_pc;
-            call_pe2(wll, 0x11c1f908ULL, vp);          // GetViewportSize
-            int vw = (int)(*(double *)(vp + 0x08) + 0.5);
-            int vh = (int)(*(double *)(vp + 0x10) + 0.5);
-            if (vw >= 640 && vw <= 7680 && vh >= 360 && vh <= 4320) { g_umg_sw = vw; g_umg_sh = vh; }
-        }
+
+// ---- v161 Dear ImGui <-> C Bridge Implementation ---------------------------------------------------------
+static void share_options_poll_gt(void) {
+    static int s_was_down = 0;
+    if (!g_pc || !plausible(g_pc) || !actor_alive(g_pc)) { s_was_down = 0; return; }
+    if (!g_fn_sp_l) g_fn_sp_l = find_fname_index("Gamepad_Special_Left");
+    if (!g_fn_sp_r) g_fn_sp_r = find_fname_index("Gamepad_Special_Right");
+    if (!g_fn_sp_l || !g_fn_sp_r || !readable(g_fn_iskeydown, 8) || !fn_matches(g_fn_iskeydown, g_pc)) return;
+    uint8_t pr1[0x20] __attribute__((aligned(16))); memset(pr1, 0, sizeof pr1);
+    *(uint32_t *)pr1 = g_fn_sp_l;
+    call_pe2(g_pc, g_fn_iskeydown, pr1);
+    uint8_t pr2[0x20] __attribute__((aligned(16))); memset(pr2, 0, sizeof pr2);
+    *(uint32_t *)pr2 = g_fn_sp_r;
+    call_pe2(g_pc, g_fn_iskeydown, pr2);
+    int down = (pr1[0x18] && pr2[0x18]) ? 1 : 0;
+    if (down && !s_was_down && g_open_bind == 0) {
+        g_menu = !g_menu; g_msel = 0; g_mscroll = 0; g_menu_since = now_ms();
+        if (g_menu) pad_install_tapout();
+        else { g_tapout_until = now_ms() + 350; logf_("tapout: %u neutralised reads", g_pad_neutralised); }
+        logf_("menu: %s (Share+Options)", g_menu ? "open" : "close");
     }
-    static int umg_log_once = 0;
-    if (!umg_log_once) {
-        umg_log_once = 1;
-        logf_("umg: paint ready sw=%d sh=%d dpi=%.2f font=%lx", g_umg_sw, g_umg_sh, g_umg_dpi,
-              g_slate_font ? g_slate_font : g_font);
-    }
-    memcpy(g_umg_ctx, params, 0x30);
-    g_umg_painting = 1;
-    fps_sample_tick(1);
-    double S = g_umg_sw / 1920.0; if (S < 0.5) S = 0.5; if (S > 2.0) S = 2.0;
-    ThemePal pal; menu_theme_pal(&pal);
-    LC rb = rainbow_lc();
-    LC rc1 = g_rainbow ? rb : pal.p1;
-    LC rc2 = g_rainbow ? (LC){ rb.b, rb.r, rb.g, 1.0f } : pal.p2;
-    LC wtx = { 1, 1, 1, 1 }, shd = { 0, 0, 0, 1 };
-    if (g_menu) menu_render(0);
-    if (g_cannon_paused && g_need_cannon) banner_render(0);
-    if (g_ingame) {
-        esp_draw_reticles(g_umg_sw, g_umg_sh, S, rc1, rc2, wtx, shd);
-        esp_draw_enemy_hud(g_umg_sw, g_umg_sh, S, rc1, wtx, shd);
-    }
-    draw_feature_list(0);
-    if (ui_mark()) draw_watermark(0);
-    g_umg_painting = 0;
-    g_umg_paint_ms = now_ms();
-    g_rendering = 0;
+    s_was_down = down;
 }
+
+int fn_check_share_options(void) {
+    uint32_t b = g_pad_buttons;
+    return ((b & ORBIS_PAD_BUTTON_OPTIONS) && (b & (ORBIS_PAD_BUTTON_TOUCH_PAD | 0x80000000u))) ? 1 : 0;
+}
+
+void fn_call_pe2(uint64_t obj, uint64_t fn, void *params) { call_pe2(obj, fn, params); }
+int  fn_readable(uint64_t addr, uint64_t sz) { return readable(addr, sz); }
+int  fn_obj_matches(uint64_t fn, uint64_t obj) { find_super_off(); return fn_matches(fn, obj); }
+uint64_t fn_find_object(const char *name, const char *cls) { return find_object_by_text(name, cls); }
+uint64_t fn_get_pc(void) { return g_pc; }
+uint64_t fn_get_eng(void) { return g_eng; }
+uint64_t fn_get_font(void) { return g_font; }
+uint64_t fn_get_cfn_text(void) { return g_cfn_text; }
+void fn_get_cv_size(uint64_t cv, int *sw, int *sh) { get_cv_size(cv, sw, sh); }
+void fn_log(const char *msg) { logf_("%s", msg ? msg : ""); }
+void fn_set_pad_ui(uint32_t buttons, float lx, float ly) { (void)buttons; (void)lx; (void)ly; }
+
+void fn_enemy_hud_stats(int *near_cnt, int *vis_cnt, int *closest_m) {
+    double pmax = g_esp_plr_dist ? (double)g_esp_plr_dist * 100.0 : 2500000.0;
+    if (g_esp_plr_dist && pmax < 5000.0) pmax = 5000.0;
+    double pmax2 = pmax * pmax;
+    int nc = 0, vc = 0; float bd2 = 1e30f;
+    for (int i = 0; i < g_nplr; i++) {
+        Plr *p2 = &g_plr[i];
+        if (!p2->have || !p2->alive || p2->local) continue;
+        if (g_team_check && same_team(p2)) continue;
+        if (p2->d2 > 0.0f && (double)p2->d2 <= pmax2) {
+            nc++;
+            if (p2->vis_ok && p2->vis) vc++;
+            if (p2->d2 < bd2) bd2 = p2->d2;
+        }
+    }
+    if (near_cnt) *near_cnt = nc;
+    if (vis_cnt) *vis_cnt = vc;
+    if (closest_m) *closest_m = nc > 0 ? (int)((__builtin_sqrt((double)bd2) + 50.0) / 100.0) : 0;
+}
+
+int fn_collect_esp_players(uint64_t cv, int sw, int sh, FnEspPlr *out, int max_n) {
+    (void)cv;
+    if (!g_esp_plr || !g_cam_ok || !out || max_n <= 0) return 0;
+    double pmax = g_esp_plr_dist ? (double)g_esp_plr_dist * 100.0 : 2500000.0;
+    if (g_esp_plr_dist && pmax < 5000.0) pmax = 5000.0;
+    double skmax = g_skel_dist ? (double)g_skel_dist * 100.0 : pmax;
+    double arrmax = g_arrow_dist ? (double)g_arrow_dist * 100.0 : pmax;
+    double simpmax = g_simp_dist ? (double)g_simp_dist * 100.0 : 1e12;
+    double pmax2 = pmax * pmax;
+    double S = sw / 1920.0; if (S < 0.5) S = 0.5; if (S > 2.0) S = 2.0;
+
+    int order[64], nord = 0;
+    for (int i = 0; i < g_nplr; i++) {
+        Plr *p2 = &g_plr[i];
+        if (!p2->have || !p2->alive || p2->local) continue;
+        if (g_team_check && same_team(p2)) continue;
+        if (p2->d2 > 0.0f && (double)p2->d2 > pmax2) continue;
+        int j = nord;
+        while (j > 0 && g_plr[order[j - 1]].d2 > p2->d2) { if (j < 64) order[j] = order[j - 1]; j--; }
+        if (j < 64) { order[j] = i; if (nord < 64) nord++; }
+    }
+
+    static uint64_t fn_comp_loc = 0;
+    int count = 0, skels = 0, mesh_live = 0;
+    for (int oi = 0; oi < nord && count < max_n; oi++) {
+        Plr *pl = &g_plr[order[oi]];
+        int pw_live = plausible(pl->pawn) && actor_alive(pl->pawn);
+        double lp[3] = { pl->x, pl->y, pl->z };
+        if (pw_live) {
+            double rp[3];
+            if (actor_pos_mem(pl->pawn, rp) && in_world(rp[0], rp[1], rp[2])) {
+                lp[0] = rp[0]; lp[1] = rp[1]; lp[2] = rp[2];
+            }
+        }
+        double hh_cap = 88.0;
+        uint64_t cap = (pw_live && fast_ok(pl->pawn + 0x2f8, 8)) ? frd64(pl->pawn + 0x2f8) : 0;
+        if (plausible(cap) && fast_ok(cap + 0x57c, 4)) {
+            float ch = *(volatile float *)(cap + 0x57c);
+            if (ch >= 35.0f && ch <= 130.0f) hh_cap = (double)ch;
+        }
+        uint64_t mesh = (pw_live && fast_ok(pl->pawn + ACTOR_MESH, 8)) ? frd64(pl->pawn + ACTOR_MESH) : 0;
+        int mesh_ok = plausible(mesh) && actor_alive(mesh);
+        double mc[3] = { 0, 0, 0 }; int have_mc = 0;
+        if (mesh_ok && mesh_live < 24) {
+            if (!fn_comp_loc && readable(0x1189f468ULL, 8) && fn_matches(0x1189f468ULL, mesh)) fn_comp_loc = 0x1189f468ULL;
+            if (fn_comp_loc && fn_matches(fn_comp_loc, mesh)) {
+                uint8_t mr[0x20] __attribute__((aligned(16))); memset(mr, 0, sizeof mr);
+                call_pe2(mesh, fn_comp_loc, mr);
+                double *mv = (double *)mr;
+                if (mv[0] == mv[0] && mv[1] == mv[1] && mv[2] == mv[2] && in_world(mv[0], mv[1], mv[2]) &&
+                    (mv[0] != 0.0 || mv[1] != 0.0 || mv[2] != 0.0)) {
+                    double mdx = mv[0] - lp[0], mdy = mv[1] - lp[1], mdz = (mv[2] + hh_cap) - lp[2];
+                    if (mdx * mdx + mdy * mdy + mdz * mdz < 160000.0) {
+                        mc[0] = mv[0]; mc[1] = mv[1]; mc[2] = mv[2];
+                        lp[0] = mc[0]; lp[1] = mc[1]; lp[2] = mc[2] + hh_cap;
+                        have_mc = 1;
+                    }
+                }
+            }
+        }
+        double dx = lp[0] - g_cam_loc[0], dy = lp[1] - g_cam_loc[1], dz = lp[2] - g_cam_loc[2];
+        double d = __builtin_sqrt(dx * dx + dy * dy + dz * dz);
+
+        FnEspPlr ep;
+        memset(&ep, 0, sizeof ep);
+        ep.valid = 1;
+        ep.bot = pl->bot; ep.bot_known = pl->bot_known; ep.dbno = pl->dbno;
+        ep.vis = (!pl->vis_ok || pl->vis) ? 1 : 0; ep.vis_ok = pl->vis_ok;
+        ep.kills = pl->kills; ep.kills_ok = pl->kills_ok;
+        ep.hpk = pl->hpk; ep.hp = pl->hp; ep.hpmax = pl->hpmax; ep.sh = pl->sh; ep.shmax = pl->shmax;
+        ep.dist_m = (float)(d / 100.0);
+        ep.simp = (g_simp_dist > 0 && d > simpmax) ? 1 : 0;
+        snprintf(ep.name, sizeof ep.name, "%s", (!g_streamer && pl->named && pl->name[0]) ? pl->name : (pl->bot ? "Bot" : "Player"));
+        snprintf(ep.wpn_nm, sizeof ep.wpn_nm, "%s", pl->wpn_nm);
+
+        if (g_arrow_esp && d <= arrmax && g_cb_ok) {
+            double rx_c = dx * g_cb_r[0] + dy * g_cb_r[1] + dz * g_cb_r[2];
+            double ux_c = dx * g_cb_u[0] + dy * g_cb_u[1] + dz * g_cb_u[2];
+            double fx_c = dx * g_cb_f[0] + dy * g_cb_f[1] + dz * g_cb_f[2];
+            double asx = 0, asy = 0;
+            int in_f = (fx_c > 15.0) && esp_project_exact(lp[0], lp[1], lp[2], sw, sh, &asx, &asy) &&
+                       asx > 40.0 && asx < sw - 40.0 && asy > 40.0 && asy < sh - 40.0;
+            if (!in_f) {
+                double sy_v = -ux_c;
+                double alen = __builtin_sqrt(rx_c * rx_c + sy_v * sy_v);
+                if (alen > 1e-4) { ep.off_ux = rx_c / alen; ep.off_uy = sy_v / alen; }
+            }
+        }
+        if (d > pmax) { if (ep.off_ux != 0.0 || ep.off_uy != 0.0) { out[count++] = ep; } continue; }
+        if (!g_sv_ok && g_cb_ok && (dx * g_cb_f[0] + dy * g_cb_f[1] + dz * g_cb_f[2]) < 15.0) {
+            if (ep.off_ux != 0.0 || ep.off_uy != 0.0) { out[count++] = ep; }
+            continue;
+        }
+
+        // Follow-Rig: live per-frame bone fetch directly in PostRender so skeletons follow player motion cleanly
+        double bmax = pmax < skmax ? pmax : skmax;
+        if (bmax > 25000.0) bmax = 25000.0;
+        double live_head[3] = { 0, 0, 0 }, live_pelv[3] = { 0, 0, 0 };
+        int have_lh = 0, have_lp = 0, got_live = 0;
+        int need_all = (!ep.simp && g_esp_skel && skels < 14 && d <= bmax);
+        if (g_bone_lay >= 0 && mesh_ok && d <= bmax && mesh_live < 18) {
+            mesh_live++;
+            if (g_bone_idx[3] && pe_bone_lay(mesh, (uint32_t)g_bone_idx[3], g_bone_lay, live_pelv) && near_point(live_pelv, lp, 280.0)) have_lp = 1;
+            if (g_bone_idx[0] && pe_bone_lay(mesh, (uint32_t)g_bone_idx[0], g_bone_lay, live_head) && near_point(live_head, lp, 280.0)) have_lh = 1;
+            if (need_all && (have_lp || have_lh)) {
+                const double *refb = have_lp ? live_pelv : live_head;
+                for (int k = 0; k < NBONES; k++) {
+                    double wb[3];
+                    if (k == 0 && have_lh) { wb[0] = live_head[0]; wb[1] = live_head[1]; wb[2] = live_head[2]; }
+                    else if (k == 3 && have_lp) { wb[0] = live_pelv[0]; wb[1] = live_pelv[1]; wb[2] = live_pelv[2]; }
+                    else if (g_bone_idx[k] && pe_bone_lay(mesh, (uint32_t)g_bone_idx[k], g_bone_lay, wb) && near_point(wb, refb, 260.0)) {}
+                    else continue;
+                    if (esp_project_exact(wb[0], wb[1], wb[2], sw, sh, &ep.b2d[k][0], &ep.b2d[k][1])) {
+                        ep.bn_mask |= (1u << k);
+                        got_live = 1;
+                    }
+                }
+            }
+        }
+        double bx_off = 0, by_off = 0, bz_off = 0; int have_boff = 0;
+        if (!got_live && pl->bones_ok && d <= bmax) {
+            bx_off = (have_lp && (pl->bones_ok & 8u)) ? (live_pelv[0] - pl->bone[3][0]) : (lp[0] - pl->bone_anchor[0]);
+            by_off = (have_lp && (pl->bones_ok & 8u)) ? (live_pelv[1] - pl->bone[3][1]) : (lp[1] - pl->bone_anchor[1]);
+            bz_off = (have_lp && (pl->bones_ok & 8u)) ? (live_pelv[2] - pl->bone[3][2]) : (lp[2] - pl->bone_anchor[2]);
+            have_boff = 1;
+            static const unsigned box_bones = (1u<<0)|(1u<<1)|(1u<<3)|(1u<<4)|(1u<<7)|(1u<<12)|(1u<<15);
+            for (int k = 0; k < NBONES; k++) {
+                if (!(pl->bones_ok & (1u << k))) continue;
+                if (!need_all && !(box_bones & (1u << k))) continue;
+                double wx = (k == 0 && have_lh) ? live_head[0] : ((k == 3 && have_lp) ? live_pelv[0] : (pl->bone[k][0] + bx_off));
+                double wy = (k == 0 && have_lh) ? live_head[1] : ((k == 3 && have_lp) ? live_pelv[1] : (pl->bone[k][1] + by_off));
+                double wz = (k == 0 && have_lh) ? live_head[2] : ((k == 3 && have_lp) ? live_pelv[2] : (pl->bone[k][2] + bz_off));
+                if (esp_project_exact(wx, wy, wz, sw, sh, &ep.b2d[k][0], &ep.b2d[k][1]))
+                    ep.bn_mask |= (1u << k);
+            }
+        }
+        if (ep.bn_mask && need_all) skels++;
+
+        double top_wx = have_lh ? live_head[0] : ((have_boff && (pl->bones_ok & 1u)) ? (pl->bone[0][0] + bx_off) : (have_mc ? mc[0] : lp[0]));
+        double top_wy = have_lh ? live_head[1] : ((have_boff && (pl->bones_ok & 1u)) ? (pl->bone[0][1] + by_off) : (have_mc ? mc[1] : lp[1]));
+        double top_wz = have_lh ? (live_head[2] + 15.0) : ((have_boff && (pl->bones_ok & 1u)) ? (pl->bone[0][2] + bz_off + 15.0) : (have_mc ? (mc[2] + (hh_cap < 70.0 ? hh_cap * 2.15 : 176.0)) : (lp[2] + hh_cap + 2.0)));
+        double bot_wx = have_mc ? mc[0] : (have_lp ? live_pelv[0] : lp[0]);
+        double bot_wy = have_mc ? mc[1] : (have_lp ? live_pelv[1] : lp[1]);
+        double bot_wz = have_mc ? (mc[2] - 2.0) : (lp[2] - hh_cap + 2.0);
+        if (!have_mc && have_boff && (pl->bones_ok & ((1u << 12) | (1u << 15)))) {
+            double fz = 1e9;
+            if (pl->bones_ok & (1u << 12)) fz = pl->bone[12][2] + bz_off;
+            if ((pl->bones_ok & (1u << 15)) && pl->bone[15][2] + bz_off < fz) fz = pl->bone[15][2] + bz_off;
+            bot_wz = fz - 6.0;
+        } else if (!have_mc && have_lp) {
+            bot_wz = live_pelv[2] - (hh_cap > 70.0 ? 90.0 : hh_cap);
+        }
+        double mid_wx = have_lp ? live_pelv[0] : (have_mc ? mc[0] : lp[0]);
+        double mid_wy = have_lp ? live_pelv[1] : (have_mc ? mc[1] : lp[1]);
+        double mid_wz = (top_wz + bot_wz) * 0.5;
+        double hx, hy, fx, fy, cx_m, cy_m;
+        if (esp_project_exact(top_wx, top_wy, top_wz, sw, sh, &hx, &hy) &&
+            esp_project_exact(bot_wx, bot_wy, bot_wz, sw, sh, &fx, &fy) &&
+            esp_project_exact(mid_wx, mid_wy, mid_wz, sw, sh, &cx_m, &cy_m) &&
+            fy > hy + 2.0 && hy > -300.0 && fy < sh + 300.0) {
+            double top_y = hy, bot_y = fy;
+            if ((ep.bn_mask & (1u << 12)) && ep.b2d[12][1] + 5.0 * S > bot_y && ep.b2d[12][1] < sh + 300.0) bot_y = ep.b2d[12][1] + 5.0 * S;
+            if ((ep.bn_mask & (1u << 15)) && ep.b2d[15][1] + 5.0 * S > bot_y && ep.b2d[15][1] < sh + 300.0) bot_y = ep.b2d[15][1] + 5.0 * S;
+            ep.h = bot_y - top_y;
+            if (ep.h < 4.0 * S) ep.h = 4.0 * S; if (ep.h > sh * 0.85) ep.h = sh * 0.85;
+            ep.w = ep.h * 0.48;
+            if ((ep.bn_mask & ((1u << 4) | (1u << 7))) == ((1u << 4) | (1u << 7))) {
+                double swid = __builtin_fabs(ep.b2d[4][0] - ep.b2d[7][0]) * 1.75;
+                if (swid > ep.w) ep.w = swid;
+            }
+            if (ep.w < ep.h * 0.42) ep.w = ep.h * 0.42;
+            if (ep.w > ep.h * 0.90) ep.w = ep.h * 0.90;
+            if (ep.w < 4.0 * S) ep.w = 4.0 * S;
+            ep.sx = ((ep.bn_mask & ((1u << 1) | (1u << 3))) == ((1u << 1) | (1u << 3)))
+                    ? (ep.b2d[1][0] + ep.b2d[3][0]) * 0.5
+                    : ((ep.bn_mask & (1u << 3)) ? ep.b2d[3][0] : cx_m);
+            ep.sy = (top_y + bot_y) * 0.5;
+            ep.x = ep.sx - ep.w * 0.5;
+            ep.y = top_y;
+        } else {
+            if (!esp_project_exact(mid_wx, mid_wy, mid_wz, sw, sh, &ep.sx, &ep.sy)) continue;
+            if (!(ep.sx > -300.0 && ep.sx < sw + 300.0 && ep.sy > -300.0 && ep.sy < sh + 300.0)) continue;
+            ep.h = 104000.0 / (d > 250.0 ? d : 250.0);
+            if (ep.h < 12.0) ep.h = 12.0; if (ep.h > 180.0) ep.h = 180.0;
+            ep.h *= S; ep.w = ep.h * 0.46; if (ep.w < 10.0 * S) ep.w = 10.0 * S;
+            ep.x = ep.sx - ep.w * 0.5; ep.y = ep.sy - ep.h * 0.5;
+        }
+        if (ep.x > sw + 200.0 || ep.x + ep.w < -200.0) continue;
+        ep.on_screen = 1;
+        out[count++] = ep;
+    }
+    return count;
+}
+
+int fn_collect_esp_world(uint64_t cv, int sw, int sh, FnEspWorld *out, int max_n) {
+    (void)cv;
+    if (!g_cam_ok || !out || max_n <= 0) return 0;
+    double wmax = (double)g_esp_world_dist * 100.0; if (wmax < 5000.0) wmax = 5000.0;
+    double lmax = (double)g_loot_dist * 100.0; if (lmax < 2000.0) lmax = 2000.0;
+    int count = 0;
+
+    if (g_esp_chest && (g_esp_filter == 0 || g_esp_filter == 1)) {
+        for (int i = 0; i < g_ncont && count < max_n; i++) {
+            Cont *ct = &g_cont[i];
+            int opened = ct->open || was_visited(ct->obj);
+            if (!opened && fast_ok(ct->obj + 0xd1a, 1) && ((*(volatile uint8_t *)(ct->obj + 0xd1a) >> 4) & 1)) { opened = 1; ct->open = 1; }
+            if (opened && !g_show_opened) continue;
+            double dx = ct->x - g_cam_loc[0], dy = ct->y - g_cam_loc[1], dz = ct->z - g_cam_loc[2];
+            double d = __builtin_sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > wmax) continue;
+            double sx, sy;
+            if (!esp_project(ct->x, ct->y, ct->z + 40.0, sw, sh, &sx, &sy)) continue;
+            if (sx < -150.0 || sx > sw + 150.0 || sy < -150.0 || sy > sh + 150.0) continue;
+            FnEspWorld ew; memset(&ew, 0, sizeof ew);
+            ew.kind = 0; ew.opened = opened; ew.x = sx; ew.y = sy; ew.dist_m = (int)((d + 50.0) / 100.0);
+            snprintf(ew.nm, sizeof ew.nm, "Chest");
+            out[count++] = ew;
+        }
+    }
+    if (g_esp_ammo && (g_esp_filter == 0 || g_esp_filter == 2)) {
+        for (int i = 0; i < g_nammo && count < max_n; i++) {
+            double dx = g_ammo[i].x - g_cam_loc[0], dy = g_ammo[i].y - g_cam_loc[1], dz = g_ammo[i].z - g_cam_loc[2];
+            double d = __builtin_sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > wmax) continue;
+            double sx, sy;
+            if (!esp_project(g_ammo[i].x, g_ammo[i].y, g_ammo[i].z + 25.0, sw, sh, &sx, &sy)) continue;
+            if (sx < -120.0 || sx > sw + 120.0 || sy < -120.0 || sy > sh + 120.0) continue;
+            FnEspWorld ew; memset(&ew, 0, sizeof ew);
+            ew.kind = 1; ew.x = sx; ew.y = sy; ew.dist_m = (int)((d + 50.0) / 100.0);
+            snprintf(ew.nm, sizeof ew.nm, "Ammo");
+            out[count++] = ew;
+        }
+    }
+    if (g_esp_drop && (g_esp_filter == 0 || g_esp_filter == 3)) {
+        double dmax = wmax > 150000.0 ? wmax : 150000.0;
+        for (int i = 0; i < g_ndrop && count < max_n; i++) {
+            double dx = g_drops[i].x - g_cam_loc[0], dy = g_drops[i].y - g_cam_loc[1], dz = g_drops[i].z - g_cam_loc[2];
+            double d = __builtin_sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > dmax) continue;
+            double sx, sy, tx = 0, ty = 0;
+            if (!esp_project(g_drops[i].x, g_drops[i].y, g_drops[i].z + 80.0, sw, sh, &sx, &sy)) continue;
+            if (sx < -180.0 || sx > sw + 180.0 || sy < -180.0 || sy > sh + 180.0) continue;
+            FnEspWorld ew; memset(&ew, 0, sizeof ew);
+            ew.kind = 2; ew.x = sx; ew.y = sy; ew.dist_m = (int)((d + 50.0) / 100.0);
+            ew.has_top = esp_project(g_drops[i].x, g_drops[i].y, g_drops[i].z + 1800.0, sw, sh, &tx, &ty) && ty > -200.0 && ty < sh + 200.0;
+            ew.top_x = tx; ew.top_y = ty;
+            snprintf(ew.nm, sizeof ew.nm, "%s", g_drops[i].nm[0] ? g_drops[i].nm : "Drop");
+            out[count++] = ew;
+        }
+    }
+    if (g_esp_loot && g_esp_filter == 0) {
+        for (int i = 0; i < g_nloot && count < max_n; i++) {
+            Ent *le = &g_loot[i];
+            if ((int)le->rar < g_loot_min_rar) continue;
+            if (le->kind == 1 && !g_loot_wpn) continue;
+            if (le->kind == 2 && !g_loot_heal) continue;
+            if (fast_ok(le->obj + 0x284, 1) && ((*(volatile uint8_t *)(le->obj + 0x284) >> 2) & 1)) continue;
+            double dx = le->x - g_cam_loc[0], dy = le->y - g_cam_loc[1], dz = le->z - g_cam_loc[2];
+            double d = __builtin_sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > lmax) continue;
+            double sx, sy;
+            if (!esp_project(le->x, le->y, le->z + 18.0, sw, sh, &sx, &sy)) continue;
+            if (sx < -120.0 || sx > sw + 120.0 || sy < -120.0 || sy > sh + 120.0) continue;
+            FnEspWorld ew; memset(&ew, 0, sizeof ew);
+            ew.kind = 3; ew.rar = le->rar; ew.x = sx; ew.y = sy; ew.dist_m = (int)((d + 50.0) / 100.0);
+            snprintf(ew.nm, sizeof ew.nm, "%s", le->nm);
+            out[count++] = ew;
+        }
+    }
+    if (g_esp_veh && (g_esp_filter == 0 || g_esp_filter == 4)) {
+        for (int i = 0; i < g_nveh && count < max_n; i++) {
+            if (g_esp_cur && g_veh[i].obj == g_esp_cur) continue;
+            double dx = g_veh[i].x - g_cam_loc[0], dy = g_veh[i].y - g_cam_loc[1], dz = g_veh[i].z - g_cam_loc[2];
+            double d = __builtin_sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > wmax) continue;
+            double sx, sy, tx = 0, ty = 0;
+            if (!esp_project(g_veh[i].x, g_veh[i].y, g_veh[i].z + 60.0, sw, sh, &sx, &sy)) continue;
+            if (sx < -180.0 || sx > sw + 180.0 || sy < -180.0 || sy > sh + 180.0) continue;
+            FnEspWorld ew; memset(&ew, 0, sizeof ew);
+            ew.kind = 4; ew.x = sx; ew.y = sy; ew.dist_m = (int)((d + 50.0) / 100.0);
+            ew.has_top = esp_project(g_veh[i].x, g_veh[i].y, g_veh[i].z + 1500.0, sw, sh, &tx, &ty) && ty > -200.0 && ty < sh + 200.0;
+            ew.top_x = tx; ew.top_y = ty;
+            snprintf(ew.nm, sizeof ew.nm, "%s", g_veh[i].nm[0] ? g_veh[i].nm : "Vehicle");
+            out[count++] = ew;
+        }
+    }
+    if (g_esp && g_esp_filter == 0) {
+        for (int i = 0; i < g_ncann && count < max_n; i++) {
+            if (g_esp_cur && g_cann[i].obj == g_esp_cur) continue;
+            double dx = g_cann[i].x - g_cam_loc[0], dy = g_cann[i].y - g_cam_loc[1], dz = g_cann[i].z - g_cam_loc[2];
+            double d = __builtin_sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > wmax) continue;
+            double sx, sy;
+            if (!esp_project(g_cann[i].x, g_cann[i].y, g_cann[i].z + 80.0, sw, sh, &sx, &sy)) continue;
+            if (sx < -180.0 || sx > sw + 180.0 || sy < -180.0 || sy > sh + 180.0) continue;
+            FnEspWorld ew; memset(&ew, 0, sizeof ew);
+            ew.kind = 5; ew.x = sx; ew.y = sy; ew.dist_m = (int)((d + 50.0) / 100.0);
+            snprintf(ew.nm, sizeof ew.nm, "Cannon");
+            out[count++] = ew;
+        }
+    }
+    return count;
+}
+
+void fn_bridge_pull(FnUiState *s) {
+    if (!s) return;
+    s->build_ver = BUILD_VER;
+    s->ingame = g_ingame; s->cam_ok = g_cam_ok; s->live_fps = g_live_fps;
+    s->cam_fov = (double)g_cam_fov; s->cb_k = g_cb_k;
+    s->hitmarker_active = (g_hit_ms && (now_ms() - g_hit_ms) < 260ULL) ? 1 : 0;
+    s->hit_crit = g_hit_crit; s->hit_shield = g_hit_shield; s->hit_dmg = g_hit_dmg;
+    s->hit_age_ms = s->hitmarker_active ? (now_ms() - g_hit_ms) : 0ULL;
+
+    s->menu_open = g_menu; s->pad_buttons = (int)g_pad_buttons;
+    s->open_bind = g_open_bind; s->theme = g_theme;
+    s->menu_scale = g_menu_scale; s->text_scale = g_text_scale; s->menu_bg_op = g_menu_bg_op;
+    s->wm_on = g_wm_on; s->fps_show = g_fps_show; s->feat_list = g_feat_list;
+    s->enemy_hud = g_enemy_hud; s->esp_preview = g_esp_preview; s->streamer = g_streamer;
+    s->cfg_autoload = g_cfg_autoload; s->cfg_slot = g_cfg_slot;
+    snprintf(s->cfg_status, sizeof s->cfg_status, "%s", g_cfg_status);
+
+    s->aim = g_aim; s->aim_mode = g_aim_mode; s->bullet_tp = g_bullet_tp; s->aim_key = g_aim_key;
+    s->aim_part = g_aim_part; s->aim_bone_off = g_aim_bone_off; s->aim_fov = g_aim_fov; s->silent_fov = g_silent_fov;
+    s->aim_smooth = g_aim_smooth; s->aim_prio = g_aim_prio; s->aim_vis = g_aim_vis;
+    s->team_check = g_team_check; s->skip_bot = g_aim_skip_bot; s->skip_dbno = g_aim_skip_dbno;
+    s->triggerbot = g_triggerbot; s->trig_mode = g_trig_mode; s->spinbot = g_spinbot; s->spinbot_spd = g_spinbot_spd;
+    s->no_recoil = g_no_recoil; s->no_spread = g_no_spread; s->wpn_rate = g_wpn_rate;
+    s->no_overheat = g_no_overheat; s->autofire = g_autofire; s->ads_air = g_ads_air;
+
+    s->esp_plr = g_esp_plr; s->esp_box = g_esp_box; s->esp_fill = g_esp_fill; s->esp_skel = g_esp_skel;
+    s->esp_head = g_esp_head; s->esp_name = g_esp_name; s->esp_dist_lbl = g_esp_dist_lbl;
+    s->esp_hp = g_esp_hp; s->esp_wpn = g_esp_wpn; s->esp_kills = g_esp_kills; s->arrow_esp = g_arrow_esp;
+    s->esp_snap = g_esp_snap; s->clean_lbl = g_clean_lbl; s->rainbow = g_rainbow; s->esp_thick = g_esp_thick;
+    s->snap_thk = g_snap_thk; s->vis_col = g_vis_col; s->nvis_col = g_nvis_col; s->esp_chams = g_esp_chams;
+    s->rgb_chams = g_rgb_chams; s->stencil_id = g_stencil_id; s->esp_plr_dist = g_esp_plr_dist;
+    s->skel_dist = g_skel_dist; s->name_dist = g_name_dist; s->wpn_dist = g_wpn_dist;
+    s->arrow_dist = g_arrow_dist; s->simp_dist = g_simp_dist;
+    s->fov_circle = g_fov_circle; s->fov_thick = g_fov_thick; s->fov_col = g_fov_col;
+    s->crosshair = g_crosshair; s->ch_sz = g_ch_sz; s->ch_gap = g_ch_gap; s->ch_thk = g_ch_thk; s->ch_col = g_ch_col;
+    s->hitmarker = g_hitmarker; s->dmg_nums = g_dmg_nums;
+
+    s->esp_chest = g_esp_chest; s->show_opened = g_show_opened; s->esp_ammo = g_esp_ammo;
+    s->esp_drop = g_esp_drop; s->esp_loot = g_esp_loot; s->esp_veh = g_esp_veh; s->esp_cannon = g_esp;
+    s->esp_filter = g_esp_filter; s->esp_world_dist = g_esp_world_dist; s->loot_dist = g_loot_dist;
+    s->loot_heal = g_loot_heal; s->loot_wpn = g_loot_wpn; s->loot_min_rar = g_loot_min_rar;
+    s->autopick = g_autopick; s->autopick_r = g_autopick_r; s->autodoor = g_autodoor;
+    s->aura = g_aura; s->aura_r = (int)g_aura_r;
+    s->tour_running = (g_tauto && g_tmode != 2) ? 1 : 0; s->instant_tour = g_instant;
+    s->tstep_ms = (int)g_tstep; s->visited_cnt = g_nvis;
+
+    s->player_fly = g_player_fly; s->fly_spd = g_fly_spd; s->veh_fly = g_veh_fly; s->marker_fly = g_marker_fly;
+    s->marker_spd = g_marker_spd; s->size_pct = g_size_pct; s->self_hidden = g_self_hidden;
+    s->fast_build = g_fast_build; s->turn_pct = g_turn_pct; s->fov_chg = g_fov_chg; s->inst_revive = g_inst_revive;
+    s->pk_mod = g_pk_mod; s->pk_mult = g_pk_mult; s->autopk = g_autopk;
+    s->need_cannon = g_need_cannon; s->kickguard = g_kickguard; s->waterguard = g_waterguard;
+    s->seatlock = g_seatlock; s->freecam = g_cm_freecam; s->move_style = g_move_style; s->hold_move = g_hold_move;
+    s->tower_running = (g_tauto && g_tmode == 2) ? 1 : 0; s->tower_h = g_tower_h;
+
+    s->skin_count = g_skin_count; s->skin_sel = g_skin_sel; s->skin_swapped = g_skin_swapped;
+    snprintf(s->skin_name, sizeof s->skin_name, "%s",
+             (g_skin_count > 0 && g_skin_sel >= 0 && g_skin_sel < g_skin_count) ? g_skins[g_skin_sel].name : "");
+    s->fps_unlock = g_fps_unlock; s->fps_boost = g_fps_boost; s->fps_shadows = g_fps_shadows;
+    s->fps_foliage = g_fps_foliage; s->gfx_res = g_gfx_res; s->gfx_view = g_gfx_view;
+}
+
+void fn_bridge_push(const FnUiState *s) {
+    if (!s) return;
+    if (g_menu != s->menu_open) {
+        g_menu = s->menu_open ? 1 : 0;
+        if (!g_menu) { g_tapout_until = now_ms() + 350; logf_("menu: closed via UI"); }
+    }
+    g_open_bind = s->open_bind; g_theme = s->theme;
+    g_menu_scale = s->menu_scale; g_text_scale = s->text_scale; g_menu_bg_op = s->menu_bg_op;
+    g_wm_on = s->wm_on; g_fps_show = s->fps_show; g_feat_list = s->feat_list;
+    g_enemy_hud = s->enemy_hud; g_esp_preview = s->esp_preview; g_streamer = s->streamer;
+    g_cfg_autoload = s->cfg_autoload; g_cfg_slot = s->cfg_slot;
+
+    g_aim = s->aim; g_aim_mode = s->aim_mode; g_silent = (g_aim && g_aim_mode) ? 1 : 0;
+    g_bullet_tp = s->bullet_tp; g_aim_key = s->aim_key; g_aim_part = s->aim_part; g_silent_part = s->aim_part;
+    g_aim_bone_off = s->aim_bone_off; g_aim_fov = s->aim_fov; g_silent_fov = s->silent_fov;
+    g_aim_smooth = s->aim_smooth; g_aim_prio = s->aim_prio; g_aim_vis = s->aim_vis;
+    g_team_check = s->team_check; g_aim_skip_bot = s->skip_bot; g_aim_skip_dbno = s->skip_dbno;
+    g_triggerbot = s->triggerbot; g_trig_mode = s->trig_mode; g_spinbot = s->spinbot; g_spinbot_spd = s->spinbot_spd;
+    g_no_recoil = s->no_recoil; g_no_spread = s->no_spread; g_wpn_rate = s->wpn_rate;
+    g_no_overheat = s->no_overheat; g_autofire = s->ads_air ? 1 : s->autofire; g_ads_air = s->ads_air;
+
+    if (!g_esp_plr && s->esp_plr && !g_nps_cache) g_cann_scan = 0;
+    g_esp_plr = s->esp_plr; g_esp_box = s->esp_box; g_esp_fill = s->esp_fill; g_esp_skel = s->esp_skel;
+    g_esp_head = s->esp_head; g_esp_name = s->esp_name; g_esp_dist_lbl = s->esp_dist_lbl;
+    g_esp_hp = s->esp_hp; g_esp_wpn = s->esp_wpn; g_esp_kills = s->esp_kills; g_arrow_esp = s->arrow_esp;
+    g_esp_snap = s->esp_snap; g_clean_lbl = s->clean_lbl; g_rainbow = s->rainbow; g_esp_thick = s->esp_thick;
+    g_snap_thk = s->snap_thk; g_vis_col = s->vis_col; g_nvis_col = s->nvis_col;
+    if (g_esp_chams && !s->esp_chams) chams_clear_all();
+    g_esp_chams = s->esp_chams; g_rgb_chams = s->rgb_chams; g_stencil_id = s->stencil_id;
+    g_esp_plr_dist = s->esp_plr_dist; g_skel_dist = s->skel_dist; g_name_dist = s->name_dist;
+    g_wpn_dist = s->wpn_dist; g_arrow_dist = s->arrow_dist; g_simp_dist = s->simp_dist;
+    g_fov_circle = s->fov_circle; g_fov_thick = s->fov_thick; g_fov_col = s->fov_col;
+    g_crosshair = s->crosshair; g_ch_sz = s->ch_sz; g_ch_gap = s->ch_gap; g_ch_thk = s->ch_thk; g_ch_col = s->ch_col;
+    g_hitmarker = s->hitmarker; g_dmg_nums = s->dmg_nums;
+
+    if ((!g_esp_chest && s->esp_chest) || (!g_esp_ammo && s->esp_ammo) || (!g_esp_drop && s->esp_drop) ||
+        (!g_esp_loot && s->esp_loot) || (!g_esp_veh && s->esp_veh) || (!g_esp && s->esp_cannon) || (!g_autopick && s->autopick))
+        g_cann_scan = 0;
+    g_esp_chest = s->esp_chest; g_show_opened = s->show_opened; g_esp_ammo = s->esp_ammo;
+    g_esp_drop = s->esp_drop; g_esp_loot = s->esp_loot; g_esp_veh = s->esp_veh; g_esp = s->esp_cannon;
+    g_esp_filter = s->esp_filter; g_esp_world_dist = s->esp_world_dist; g_loot_dist = s->loot_dist;
+    g_loot_heal = s->loot_heal; g_loot_wpn = s->loot_wpn; g_loot_min_rar = s->loot_min_rar;
+    g_autopick = s->autopick; g_autopick_r = s->autopick_r; g_autodoor = s->autodoor;
+    g_aura = s->aura; if (s->aura_r >= 100) g_aura_r = (double)s->aura_r;
+    g_instant = s->instant_tour;
+
+    if (s->tour_running != ((g_tauto && g_tmode != 2) ? 1 : 0)) request(find_fn("tour"));
+    if (s->tower_running != ((g_tauto && g_tmode == 2) ? 1 : 0)) request(find_fn("tower"));
+    if (s->freecam != g_cm_freecam) request(find_fn("freecam"));
+    if (s->move_style != g_move_style) {
+        g_move_style = s->move_style;
+        request(find_fn(g_move_style == 0 ? "walk" : (g_move_style == 1 ? "fly" : "ghostmove")));
+    }
+
+    g_player_fly = s->player_fly; g_fly_spd = s->fly_spd; g_veh_fly = s->veh_fly; g_marker_fly = s->marker_fly;
+    g_marker_spd = s->marker_spd; g_size_pct = s->size_pct; g_self_hidden = s->self_hidden;
+    g_fast_build = s->fast_build; g_turn_pct = s->turn_pct;
+    if (g_fov_chg != s->fov_chg) { g_fov_chg = s->fov_chg; g_fov_force = 1; }
+    g_inst_revive = s->inst_revive; g_pk_mod = s->pk_mod; g_pk_mult = s->pk_mult; g_autopk = s->autopk;
+    g_need_cannon = s->need_cannon; g_kickguard = s->kickguard; g_waterguard = s->waterguard;
+    g_seatlock = s->seatlock; g_hold_move = s->hold_move; g_tower_h = s->tower_h;
+
+    if (s->fps_unlock != g_fps_unlock) { g_fps_unlock = s->fps_unlock; request(find_fn("fpsunlock")); }
+    if (s->fps_boost != g_fps_boost || s->fps_shadows != g_fps_shadows || s->fps_foliage != g_fps_foliage) {
+        g_fps_boost = s->fps_boost; g_fps_shadows = s->fps_shadows; g_fps_foliage = s->fps_foliage;
+        request(find_fn("fpsboost"));
+    }
+    g_gfx_res = s->gfx_res; g_gfx_view = s->gfx_view;
+}
+
+void fn_action(const char *name) {
+    if (!name) return;
+    if (!strcmp(name, "stop")) {
+        g_size_pct = 100; g_player_fly = 0; g_veh_fly = 0; g_marker_fly = 0; g_self_hidden = 0;
+        g_fast_build = 0; g_turn_pct = 100; g_no_recoil = 0; g_no_spread = 0; g_autofire = 0;
+        g_ads_air = 0; g_triggerbot = 0; g_spinbot = 0; g_fov_chg = 0; g_fov_applied = 0;
+        g_pk_mod = 0; g_autopk = 0; g_wpn_rate = 100; g_autodoor = 0; g_autopick = 0; g_inst_revive = 0;
+        g_hold_move = 0; g_esp_chams = 0; chams_clear_all();
+        if (g_fps_unlock) { g_fps_unlock = 0; request(find_fn("fpsunlock")); }
+    }
+    const Fn *f = find_fn(name);
+    if (f) request(f);
+}
+
+int fn_cfg_save_slot(int slot) {
+    g_cfg_slot = slot;
+    int ok = settings_save_slot(slot);
+    Notify(TEX_ICON_SYSTEM, ok ? "#GetSmackd: Config Saved!" : "#GetSmackd: Save Failed");
+    return ok;
+}
+int fn_cfg_load_slot(int slot) {
+    g_cfg_slot = slot;
+    settings_load_slot(0, slot);
+    Notify(TEX_ICON_SYSTEM, "#GetSmackd: Config Loaded!");
+    return 1;
+}
+void fn_cfg_reset(void) {
+    settings_reset_defaults();
+    Notify(TEX_ICON_SYSTEM, "#GetSmackd: Defaults Restored");
+}
+void fn_sync_mods(void) {}
 
 // Draw the menu/banner/watermark/feature list on a live UCanvas (its FCanvas* must already be bound).
 static int ui_draw_on(uint64_t cv, uint64_t hud) {
@@ -6971,22 +8668,21 @@ static int ui_draw_on(uint64_t cv, uint64_t hud) {
         return 0;
     }
     fps_sample_tick(0);
-    uint64_t ft = now_ms();
-    int umg_live = (g_umg_w && g_umg_paint_ms && (ft - g_umg_paint_ms) < 1000);
     ph(PH_DRAW);
     g_draw_canvas = cv;
     g_canvas = cv;                                     // K2_Draw* always need THIS frame's canvas
+    if (g_ingame) {
+        int sw, sh; get_cv_size(cv, &sw, &sh);
+        esp_prepare_cam(cv, sw, sh);
+    }
     g_rendering = 1;                                   // our K2_Draw* calls must not run game logic in pe_hook
-    uint64_t c0 = rcyc();
-    if (!umg_live && g_menu) menu_render(cv);
-    uint64_t c1 = rcyc();
-    if (g_ingame && hud_draw_wanted_any()) esp_draw(cv);
-    uint64_t c2 = rcyc();
-    if (!umg_live && g_menu) { g_cy_menu += c1 - c0; if (c1 - c0 > g_cy_menu_max) g_cy_menu_max = c1 - c0; g_n_menu++; }
-    if (g_ingame && hud_draw_wanted_any()) { g_cy_esp += c2 - c1; if (c2 - c1 > g_cy_esp_max) g_cy_esp_max = c2 - c1; g_n_esp++; }
-    if (!umg_live && g_cannon_paused && g_need_cannon) banner_render(cv);
-    if (!umg_live) draw_feature_list(cv);
-    if (!umg_live && ui_mark()) { g_canvas = cv; draw_watermark(cv); }
+    if (!im_ue_render(cv)) {
+        if (g_menu) menu_render(cv);
+        if (g_ingame && hud_draw_wanted_any()) esp_draw(cv);
+        if (g_cannon_paused && g_need_cannon) banner_render(cv);
+        draw_feature_list(cv);
+        if (ui_mark()) { g_canvas = cv; draw_watermark(cv); }
+    }
     g_rendering = 0;
     g_draw_ok++;
     return 1;
@@ -7359,6 +9055,99 @@ static void run_special(int sp) {
     else if (sp == 51) {
         fps_unlock_apply();
     }
+    else if (sp == 52) {
+        if (g_pc && readable(0x13642db0ULL, 8) && fn_matches(0x13642db0ULL, g_pc)) {
+            call_pe(g_pc, 0x13642db0ULL);
+            logf_("server: ServerThankBusDriver called");
+        }
+    }
+    else if (sp == 53) {
+        uint64_t pawn = get_pawn();
+        uint64_t cm = ensure_cm();
+        if (g_pc && readable(0x136429c8ULL, 8) && fn_matches(0x136429c8ULL, g_pc))
+            call_pe(g_pc, 0x136429c8ULL);
+        if (cm && readable(0x137d5e80ULL, 8))
+            call_pe(cm, 0x137d5e80ULL);
+        if (pawn && g_pc && fast_ok(g_pc + 0x33f8, 8)) {
+            uint64_t mc = frd64(g_pc + 0x33f8);
+            uint64_t wm = plausible(mc) && fast_ok(mc + 0x350, 8) ? frd64(mc + 0x350) : 0;
+            if (plausible(wm) && fast_ok(wm + 0x50, 48)) {
+                double *bp = (double *)(wm + 0x50), *bo = (double *)(wm + 0x68);
+                double mx = bp[0] + bo[0], my = bp[1] + bo[1], mz = bp[2] + bo[2] + 350.0;
+                if (in_world(mx, my, mz)) {
+                    fly_gravity(pawn, 1); fly_noclip(pawn, 1);
+                    teleport_pawn(pawn, mx, my, mz);
+                    logf_("marker: teleported to %.0f %.0f %.0f", mx, my, mz);
+                }
+            }
+        }
+    }
+    else if (sp == 54) {
+        uint64_t ksl = find_object_by_text("KismetSystemLibrary", "Class");
+        if (plausible(ksl) && readable(0x11a1bd40ULL, 8)) {
+            uint8_t ap[16] __attribute__((aligned(16))); memset(ap, 0, sizeof ap);
+            *(uint64_t *)ap = g_pc;
+            call_pe2(ksl, 0x11a1bd40ULL, ap); // ShowPlatformSpecificAchievementsScreen
+            logf_("server: achievements screen triggered");
+        }
+    }
+    else if (sp == 55 || sp == 56) {
+        cam_cache_read();
+        double f[3]; cam_forward(f);
+        uint64_t best_obj = 0; double best_dot = 0.85;
+        Ent *sets[4] = { g_veh, g_cann, g_drops, g_loot };
+        int cnts[4] = { g_nveh, g_ncann, g_ndrop, g_nloot };
+        for (int s = 0; s < 4; s++) {
+            for (int i = 0; i < cnts[s]; i++) {
+                double dx = sets[s][i].x - g_cam_loc[0], dy = sets[s][i].y - g_cam_loc[1], dz = sets[s][i].z - g_cam_loc[2];
+                double d = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
+                if (d < 50.0 || d > 25000.0) continue;
+                double dot = (dx*f[0] + dy*f[1] + dz*f[2]) / d;
+                if (dot > best_dot) { best_dot = dot; best_obj = sets[s][i].obj; }
+            }
+        }
+        for (int i = 0; i < g_ncont; i++) {
+            double dx = g_cont[i].x - g_cam_loc[0], dy = g_cont[i].y - g_cam_loc[1], dz = g_cont[i].z - g_cam_loc[2];
+            double d = __builtin_sqrt(dx*dx + dy*dy + dz*dz);
+            if (d < 50.0 || d > 25000.0) continue;
+            double dot = (dx*f[0] + dy*f[1] + dz*f[2]) / d;
+            if (dot > best_dot) { best_dot = dot; best_obj = g_cont[i].obj; }
+        }
+        if (plausible(best_obj) && actor_alive(best_obj)) {
+            if (sp == 55 && readable(0x117af008ULL, 8) && fn_matches(0x117af008ULL, best_obj)) {
+                call_pe(best_obj, 0x117af008ULL); // K2_DestroyActor
+                logf_("world: destroyed aimed actor %lx", best_obj);
+            } else if (sp == 56 && g_fn_hide && fn_matches(g_fn_hide, best_obj)) {
+                call_pe_u8(best_obj, g_fn_hide, 1);
+                logf_("world: hid aimed actor %lx", best_obj);
+            }
+        } else {
+            logf_("world: no target under crosshair");
+        }
+    }
+    else if (sp == 57) {
+        if (g_fn_exec && g_pc && !cfg_nocvars) {
+            const char *cmd = CONSOLE_CMDS[g_console_sel % N_CONSOLE_CMDS];
+            exec_cmd(g_pc, cmd);
+            logf_("console: executed '%s'", cmd);
+        }
+    }
+    else if (sp == 58) {
+        if (g_fn_exec && g_pc && !cfg_nocvars) {
+            char b1[48], b2[48];
+            snprintf(b1, sizeof b1, "r.ScreenPercentage %d", g_gfx_res);
+            snprintf(b2, sizeof b2, "r.ViewDistanceScale %.2f", (double)g_gfx_view / 100.0);
+            exec_cmd(g_pc, b1); exec_cmd(g_pc, b2);
+            logf_("gfx: applied %s | %s", b1, b2);
+        }
+    }
+    else if (sp == 59) {
+        if (g_tauto) logf_("tour: already running");
+        else do_chests_start(5);
+    }
+    else if (sp == 60) {
+        level_walk_now(1, 80);
+    }
     else if (sp == 18) do_goto_cannon();
 }
 
@@ -7422,15 +9211,14 @@ static void pe_hook(void *self, void *fn, void *params) {
     if (pn == 1 || pn == 5000 || pn == 10000 || pn == 15000 || pn == 19999)
         logf_("pe: %d calls (self %lx fn %lx gt %lx)", pn, (uint64_t)self, (uint64_t)fn, g_gt);
     uint64_t me = (uint64_t)scePthreadSelf(); thread_vote(me);
-    if ((uint64_t)fn == 0x11c0cb18ULL && g_umg_w && (uint64_t)self == g_umg_w && params && !g_in_draw) {
-        ((pe_t)g_stub)(self, fn, params);
-        if (ui_wanted() || ui_mark()) {
-            g_in_draw = 1;
-            umg_paint_draw(params);
-            g_in_draw = 0;
+    if ((uint64_t)fn == 0x1183e070ULL && !g_ingame) {
+        static uint64_t ep_t0 = 0; static int ep_n = 0;
+        uint64_t nt = now_ms();
+        if (nt - ep_t0 > 250) { ep_t0 = nt; ep_n = 1; } else ep_n++;
+        if (ep_n >= 2) {
+            g_endplay_ms = nt;
+            if (g_umg_w) { g_umg_w = 0; g_umg_pc = 0; g_umg_paint_ms = 0; }
         }
-        ph(PH_PE);
-        return;
     }
     if (!g_in_draw && ui_wanted() && plausible((uint64_t)self) && ui_canvas_self((uint64_t)self)) {
         uint64_t t = now_ms();
@@ -7479,12 +9267,13 @@ static void pe_hook(void *self, void *fn, void *params) {
         }
         else if (seatlock_block((uint64_t)self, (uint64_t)fn)) { }   // seat lock: the ejection never reaches the game
         else {
-            if (g_silent && g_fn_suc && (uint64_t)fn == g_fn_suc && (uint64_t)self == g_pc && params)
+            if (silent_enabled() && g_fn_suc && (uint64_t)fn == g_fn_suc && (uint64_t)self == g_pc && params)
                 aim_spoof_camera((uint8_t *)params);
-            if (g_silent && g_fn_lw_dmg && (uint64_t)fn == g_fn_lw_dmg && params)
+            if (silent_enabled() && g_fn_lw_dmg && (uint64_t)fn == g_fn_lw_dmg && params)
                 aim_lw_pre((uint8_t *)params);
             ((pe_t)g_stub)(self, fn, params);         // the engine produces the real value first
             aim_shot_post((uint64_t)fn, (uint8_t *)params, (uint64_t)self);
+            aim_projectile_tp_pe((uint64_t)self);
         }
         if (g_fn_hitnotify && (uint64_t)fn == g_fn_hitnotify && params) esp_on_hit((uint64_t)self, (uint8_t *)params);
         if (g_fn_dmg && (uint64_t)fn == g_fn_dmg && params) esp_on_damage((uint8_t *)params);
@@ -7593,7 +9382,12 @@ static int32_t pad_rs_common(int32_t h, OrbisPadData *d, int32_t ext) {
     int32_t r = p_rs_impl ? p_rs_impl(h, d, ext) : -1;
     if (r == 0 && d) {
         if (tapout_active()) { pad_neutral(d); g_pad_neutralised++; }
-        else pad_inject_apply(d);
+        else {
+            pad_inject_apply(d);
+            if ((d->buttons & ORBIS_PAD_BUTTON_R2) || d->analogButtons.r2 > 0x30) {
+                g_pad_r2 = 1; g_pad_r2_until = now_ms() + 200;
+            }
+        }
     }
     return r;
 }
@@ -7603,7 +9397,12 @@ static int32_t pad_rd_common(int32_t h, OrbisPadData *d, int32_t n, int32_t ext)
         int32_t k = (n > 0 && n <= ORBIS_PAD_MAX_DATA_NUM) ? n : 1;
         for (int32_t i = 0; i < k; i++) {
             if (tapout_active()) pad_neutral(d + i);
-            else pad_inject_apply(d + i);
+            else {
+                pad_inject_apply(d + i);
+                if ((d[i].buttons & ORBIS_PAD_BUTTON_R2) || d[i].analogButtons.r2 > 0x30) {
+                    g_pad_r2 = 1; g_pad_r2_until = now_ms() + 200;
+                }
+            }
         }
         if (tapout_active()) g_pad_neutralised++;
     }
@@ -7756,22 +9555,37 @@ static int pad_init(void) {
 //                  LEFT/RIGHT adjust values or toggle, CROSS toggles/runs, CIRCLE closes ----
 static void menu_activate(const MenuItem *it, int dir) {
     switch (it->act) {
-    // COMBAT
-    case ACT_AIM:         request(find_fn("aim")); break;
+    // 1. AIM
+    case ACT_AIM:
+        if (g_aim_mode == 1) request(find_fn("silent"));
+        request(find_fn("aim"));
+        break;
+    case ACT_AIM_MODE:
+        g_aim_mode = !g_aim_mode;
+        if (g_aim) { g_silent = g_aim_mode ? 1 : 0; }
+        break;
     case ACT_AIM_KEY:     g_aim_key = (g_aim_key + AIM_KEYS + (dir < 0 ? -1 : 1)) % AIM_KEYS; break;
-    case ACT_SILENT:      request(find_fn("silent")); break;
-    case ACT_SILENT_MODE: request(find_fn("silentmode")); break;
-    case ACT_AIM_PART:    g_menu_dir = dir; request(find_fn("aimpart")); break;
-    case ACT_SILENT_PART: g_menu_dir = dir; request(find_fn("silentpart")); break;
-    case ACT_AIM_FOV:     g_menu_dir = dir; request(find_fn("aimfov")); break;
-    case ACT_SILENT_FOV:  g_menu_dir = dir; request(find_fn("silentfov")); break;
+    case ACT_AIM_PART:    g_menu_dir = dir; request(find_fn("aimpart")); request(find_fn("silentpart")); break;
     case ACT_AIM_SMOOTH:  g_menu_dir = dir; request(find_fn("aimsmooth")); break;
+    case ACT_AIM_BONE_OFF:
+        g_aim_bone_off += (dir < 0 ? -2 : 2);
+        if (g_aim_bone_off < -20) g_aim_bone_off = 20;
+        if (g_aim_bone_off > 20) g_aim_bone_off = -20;
+        break;
     case ACT_AIM_VIS:     g_aim_vis = !g_aim_vis; break;
+    case ACT_AIM_PRIO:    g_aim_prio = !g_aim_prio; break;
     case ACT_TEAM_CHK:    g_team_check = !g_team_check; break;
     case ACT_SKIP_BOT:    g_aim_skip_bot = !g_aim_skip_bot; break;
     case ACT_SKIP_DBNO:   g_aim_skip_dbno = !g_aim_skip_dbno; break;
     case ACT_TRIG:        g_triggerbot = !g_triggerbot; break;
     case ACT_TRIG_MODE:   g_trig_mode = !g_trig_mode; break;
+
+    // 2. AIM FOV
+    case ACT_AIM_FOV:     g_menu_dir = dir; request(find_fn("aimfov")); break;
+    case ACT_SILENT_FOV:  g_menu_dir = dir; request(find_fn("silentfov")); break;
+    case ACT_FOV_CIRCLE:  g_fov_circle = (g_fov_circle + 3 + (dir < 0 ? -1 : 1)) % 3; break;
+    case ACT_FOV_THICK:   g_fov_thick = 1 + ((g_fov_thick - 1 + 5 + (dir < 0 ? -1 : 1)) % 5); break;
+    case ACT_FOV_COL:     g_fov_col = (g_fov_col + 7 + (dir < 0 ? -1 : 1)) % 7; break;
     case ACT_SPINBOT:     g_spinbot = !g_spinbot; break;
     case ACT_SPIN_SPD: {
         static const int ss[] = { 360, 720, 1080, 1800, 3600 };
@@ -7779,49 +9593,111 @@ static void menu_activate(const MenuItem *it, int dir) {
         g_spinbot_spd = ss[k];
     } break;
 
-    // WEAPON
-    case ACT_NO_RECOIL:   g_no_recoil = !g_no_recoil; break;
-    case ACT_NO_SPREAD:   g_no_spread = !g_no_spread; break;
-    case ACT_AUTOFIRE:    g_autofire = !g_autofire; break;
-    case ACT_ADS_AIR:     g_ads_air = !g_ads_air; break;
-
-    // VISUALS
+    // 3. PLAYER ESP
     case ACT_ESP_PLR:     request(find_fn("pesp")); break;
     case ACT_ESP_BOX:     g_esp_box = (g_esp_box + 3 + (dir < 0 ? -1 : 1)) % 3; break;
-    case ACT_ESP_FILL:    g_esp_fill = !g_esp_fill; break;
-    case ACT_RAINBOW:     g_rainbow = !g_rainbow; break;
-    case ACT_ESP_THICK:   g_esp_thick = 1 + ((g_esp_thick - 1 + 4 + (dir < 0 ? -1 : 1)) % 4); break;
-    case ACT_ESP_HP:      request(find_fn("hpbar")); break;
     case ACT_ESP_SKEL:    request(find_fn("skel")); break;
     case ACT_ESP_HEAD:    g_esp_head = !g_esp_head; break;
-    case ACT_ESP_SNAP:    g_esp_snap = (g_esp_snap + 4 + (dir < 0 ? -1 : 1)) % 4; break;
+    case ACT_ESP_NAME:    g_esp_name = !g_esp_name; break;
+    case ACT_ESP_DIST_LBL:g_esp_dist_lbl = !g_esp_dist_lbl; break;
+    case ACT_ESP_HP:      request(find_fn("hpbar")); break;
     case ACT_ESP_WPN:     g_esp_wpn = !g_esp_wpn; break;
     case ACT_ESP_KILLS:   g_esp_kills = !g_esp_kills; break;
+    case ACT_ARROW_ESP:   g_arrow_esp = !g_arrow_esp; break;
+    case ACT_ESP_SNAP:    g_esp_snap = (g_esp_snap + 4 + (dir < 0 ? -1 : 1)) % 4; break;
+    case ACT_CLEAN_LBL:   g_clean_lbl = !g_clean_lbl; break;
+
+    // 4. ESP STYLE
+    case ACT_VIS_COL:     g_vis_col = (g_vis_col + 8 + (dir < 0 ? -1 : 1)) % 8; break;
+    case ACT_NVIS_COL:    g_nvis_col = (g_nvis_col + 8 + (dir < 0 ? -1 : 1)) % 8; break;
+    case ACT_RAINBOW:     g_rainbow = !g_rainbow; break;
+    case ACT_ESP_THICK:   g_esp_thick = 1 + ((g_esp_thick - 1 + 5 + (dir < 0 ? -1 : 1)) % 5); break;
+    case ACT_SNAP_THK:    g_snap_thk = 1 + ((g_snap_thk - 1 + 4 + (dir < 0 ? -1 : 1)) % 4); break;
+    case ACT_ESP_CHAMS:   g_esp_chams = (g_esp_chams + 4 + (dir < 0 ? -1 : 1)) % 4; if (!g_esp_chams) chams_clear_all(); break;
+    case ACT_RGB_CHAMS:   g_rgb_chams = !g_rgb_chams; break;
+    case ACT_ESP_FILL:    g_esp_fill = !g_esp_fill; break;
+
+    // 5. ESP RANGE
     case ACT_ESP_DIST: {
-        static const int ds[] = { 50, 100, 150, 200, 300, 450, 600 };
-        int k = 4; for (int i = 0; i < 7; i++) if (g_esp_plr_dist == ds[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
+        static const int ds[] = { 0, 50, 100, 150, 200, 300, 500, 1000, 2000 };
+        int k = 5; for (int i = 0; i < 9; i++) if (g_esp_plr_dist == ds[i]) { k = (i + 9 + (dir < 0 ? -1 : 1)) % 9; break; }
         g_esp_plr_dist = ds[k];
     } break;
-    case ACT_CAM_FOV:     g_menu_dir = dir; request(find_fn("fov")); break;
-    case ACT_FPS_BOOST:   g_fps_boost = (g_fps_boost + 3 + (dir < 0 ? -1 : 1)) % 3; request(find_fn("fpsboost")); break;
-    case ACT_FPS_SHAD:    g_fps_shadows = !g_fps_shadows; request(find_fn("fpsboost")); break;
-    case ACT_FPS_FOL:     g_fps_foliage = !g_fps_foliage; request(find_fn("fpsboost")); break;
-    case ACT_FPS_UNLOCK:  g_fps_unlock = (g_fps_unlock + 3 + (dir < 0 ? -1 : 1)) % 3; request(find_fn("fpsunlock")); break;
-
-    // WORLD
-    case ACT_ESP_CHEST:   request(find_fn("chestesp")); break;
-    case ACT_ESP_AMMO:    request(find_fn("ammosp")); break;
-    case ACT_ESP_DROP:    request(find_fn("dropesp")); break;
-    case ACT_ESP_LOOT:    request(find_fn("lootesp")); break;
-    case ACT_ESP_VEH:     request(find_fn("vesp")); break;
-    case ACT_ESP_CANNON:  request(find_fn("esp")); break;
-    case ACT_WORLD_DIST: {
-        static const int ws[] = { 50, 100, 150, 200, 300, 500, 800 };
-        int k = 4; for (int i = 0; i < 7; i++) if (g_esp_world_dist == ws[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
-        g_esp_world_dist = ws[k];
+    case ACT_SKEL_DIST: {
+        static const int sd[] = { 0, 30, 60, 100, 160, 250, 400, 750, 1000 };
+        int k = 4; for (int i = 0; i < 9; i++) if (g_skel_dist == sd[i]) { k = (i + 9 + (dir < 0 ? -1 : 1)) % 9; break; }
+        g_skel_dist = sd[k];
+    } break;
+    case ACT_NAME_DIST: {
+        static const int nd[] = { 0, 50, 100, 200, 300, 500, 1000, 1500 };
+        int k = 4; for (int i = 0; i < 8; i++) if (g_name_dist == nd[i]) { k = (i + 8 + (dir < 0 ? -1 : 1)) % 8; break; }
+        g_name_dist = nd[k];
+    } break;
+    case ACT_WPN_DIST: {
+        static const int wd[] = { 0, 30, 60, 120, 200, 350, 600, 1000 };
+        int k = 4; for (int i = 0; i < 8; i++) if (g_wpn_dist == wd[i]) { k = (i + 8 + (dir < 0 ? -1 : 1)) % 8; break; }
+        g_wpn_dist = wd[k];
+    } break;
+    case ACT_ARROW_DIST: {
+        static const int ad[] = { 0, 50, 100, 200, 300, 500, 1000 };
+        int k = 4; for (int i = 0; i < 7; i++) if (g_arrow_dist == ad[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
+        g_arrow_dist = ad[k];
+    } break;
+    case ACT_SIMP_DIST: {
+        static const int sm[] = { 0, 50, 100, 150, 250, 400, 600, 800 };
+        int k = 0; for (int i = 0; i < 8; i++) if (g_simp_dist == sm[i]) { k = (i + 8 + (dir < 0 ? -1 : 1)) % 8; break; }
+        g_simp_dist = sm[k];
     } break;
 
-    // PLAYER
+    // 6. LOOT
+    case ACT_ESP_LOOT:    request(find_fn("lootesp")); break;
+    case ACT_LOOT_DIST: {
+        static const int ld_[] = { 30, 60, 100, 150, 250, 350, 500 };
+        int k = 3; for (int i = 0; i < 7; i++) if (g_loot_dist == ld_[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
+        g_loot_dist = ld_[k];
+    } break;
+    case ACT_ESP_AMMO:    request(find_fn("ammosp")); break;
+    case ACT_LOOT_HEAL:   g_loot_heal = !g_loot_heal; break;
+    case ACT_LOOT_WPN:    g_loot_wpn = !g_loot_wpn; break;
+    case ACT_LOOT_RAR:    g_loot_min_rar = (g_loot_min_rar + 5 + (dir < 0 ? -1 : 1)) % 5; break;
+    case ACT_AUTOPICK:    g_autopick = !g_autopick; if (g_autopick) g_cann_scan = 0; break;
+    case ACT_AUTOPICK_R:
+        g_autopick_r += (dir < 0 ? -40 : 40);
+        if (g_autopick_r < 160) g_autopick_r = 500;
+        if (g_autopick_r > 500) g_autopick_r = 160;
+        break;
+    case ACT_ESP_CHEST:   request(find_fn("chestesp")); break;
+    case ACT_ESP_DROP:    request(find_fn("dropesp")); break;
+    case ACT_AURA:        request(find_fn("aura")); break;
+
+    // 7. PICKAXE
+    case ACT_PK_MOD:      g_pk_mod = !g_pk_mod; break;
+    case ACT_PK_MULT:
+        g_pk_mult += (dir < 0 ? -5 : 5);
+        if (g_pk_mult < 10) g_pk_mult = 50;
+        if (g_pk_mult > 50) g_pk_mult = 10;
+        break;
+    case ACT_AUTOPK:      g_autopk = !g_autopk; break;
+
+    // 8. CROSSHAIR
+    case ACT_CROSSHAIR:   g_crosshair = (g_crosshair + 4 + (dir < 0 ? -1 : 1)) % 4; break;
+    case ACT_CH_SZ:       g_ch_sz += (dir < 0 ? -2 : 2); if (g_ch_sz < 4) g_ch_sz = 24; if (g_ch_sz > 24) g_ch_sz = 4; break;
+    case ACT_CH_GAP:      g_ch_gap += (dir < 0 ? -1 : 1); if (g_ch_gap < 0) g_ch_gap = 12; if (g_ch_gap > 12) g_ch_gap = 0; break;
+    case ACT_CH_THK:      g_ch_thk = 1 + ((g_ch_thk - 1 + 4 + (dir < 0 ? -1 : 1)) % 4); break;
+    case ACT_CH_COL:      g_ch_col = (g_ch_col + 7 + (dir < 0 ? -1 : 1)) % 7; break;
+    case ACT_HITMARKER:   g_hitmarker = !g_hitmarker; break;
+    case ACT_DMG_NUMS:    g_dmg_nums = !g_dmg_nums; break;
+
+    // 9. PLAYER
+    case ACT_INST_REVIVE: g_inst_revive = !g_inst_revive; break;
+    case ACT_CAM_FOV:     g_menu_dir = dir; request(find_fn("fov")); break;
+    case ACT_AUTODOOR:    g_autodoor = !g_autodoor; if (g_autodoor) g_cann_scan = 0; break;
+    case ACT_PLAYER_FLY:  g_player_fly = !g_player_fly; break;
+    case ACT_FLY_SPD: {
+        static const int fs[] = { 1000, 1500, 2500, 4000, 6000 };
+        int k = 2; for (int i = 0; i < 5; i++) if (g_fly_spd == fs[i]) { k = (i + 5 + (dir < 0 ? -1 : 1)) % 5; break; }
+        g_fly_spd = fs[k];
+    } break;
     case ACT_SIZE_MULT: {
         static const int sz[] = { 35, 50, 75, 100, 150, 200, 300 };
         int k = 3; for (int i = 0; i < 7; i++) if (g_size_pct == sz[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
@@ -7834,15 +9710,14 @@ static void menu_activate(const MenuItem *it, int dir) {
         int k = 0; for (int i = 0; i < 6; i++) if (g_turn_pct == tp[i]) { k = (i + 6 + (dir < 0 ? -1 : 1)) % 6; break; }
         g_turn_pct = tp[k];
     } break;
-    case ACT_FREECAM:     request(find_fn("freecam")); break;
-    case ACT_SKIN_SEL:
-        if (g_skin_count > 0) g_skin_sel = (g_skin_sel + g_skin_count + (dir < 0 ? -1 : 1)) % g_skin_count;
-        else request(find_fn("skinapply"));
-        break;
-    case ACT_SKIN_APPLY:  request(find_fn("skinapply")); break;
-    case ACT_SKIN_RESET:  request(find_fn("skinreset")); break;
 
-    // HUD
+    // 10. INTERFACE
+    case ACT_MENU_SCALE:  g_menu_scale += (dir < 0 ? -5 : 5); if (g_menu_scale < 70) g_menu_scale = 130; if (g_menu_scale > 130) g_menu_scale = 70; break;
+    case ACT_TEXT_SCALE:  g_text_scale += (dir < 0 ? -5 : 5); if (g_text_scale < 80) g_text_scale = 140; if (g_text_scale > 140) g_text_scale = 80; break;
+    case ACT_MENU_POS:    g_menu_pos = (g_menu_pos + 4 + (dir < 0 ? -1 : 1)) % 4; break;
+    case ACT_MENU_BG_OP:  g_menu_bg_op += (dir < 0 ? -5 : 5); if (g_menu_bg_op < 55) g_menu_bg_op = 100; if (g_menu_bg_op > 100) g_menu_bg_op = 55; break;
+    case ACT_FPS_SHOW:    g_fps_show = !g_fps_show; break;
+    case ACT_MENU_THEME:  g_theme = (g_theme + MENU_THEMES + (dir < 0 ? -1 : 1)) % MENU_THEMES; break;
     case ACT_WM_ON:       g_wm_on = !g_wm_on; break;
     case ACT_WM_X:        g_wm_x = (g_wm_x + 105 + (dir < 0 ? -5 : 5)) % 105; if (g_wm_x > 100) g_wm_x = 100; break;
     case ACT_WM_Y:        g_wm_y = (g_wm_y + 105 + (dir < 0 ? -5 : 5)) % 105; if (g_wm_y > 100) g_wm_y = 100; break;
@@ -7852,44 +9727,87 @@ static void menu_activate(const MenuItem *it, int dir) {
     case ACT_ENEMY_HUD:   g_enemy_hud = !g_enemy_hud; break;
     case ACT_EH_X:        g_eh_x = (g_eh_x + 105 + (dir < 0 ? -5 : 5)) % 105; if (g_eh_x > 100) g_eh_x = 100; break;
     case ACT_EH_Y:        g_eh_y = (g_eh_y + 105 + (dir < 0 ? -5 : 5)) % 105; if (g_eh_y > 100) g_eh_y = 100; break;
-    case ACT_MENU_X:      g_menu_x = (g_menu_x + 105 + (dir < 0 ? -5 : 5)) % 105; if (g_menu_x > 100) g_menu_x = 100; break;
-    case ACT_MENU_Y:      g_menu_y = (g_menu_y + 105 + (dir < 0 ? -5 : 5)) % 105; if (g_menu_y > 100) g_menu_y = 100; break;
-    case ACT_HITMARKER:   g_hitmarker = !g_hitmarker; break;
-    case ACT_FOV_CIRCLE:  g_fov_circle = !g_fov_circle; break;
-    case ACT_CROSSHAIR:   g_crosshair = (g_crosshair + 3 + (dir < 0 ? -1 : 1)) % 3; break;
+    case ACT_MENU_X:      g_menu_pos = 0; g_menu_x = (g_menu_x + 105 + (dir < 0 ? -5 : 5)) % 105; if (g_menu_x > 100) g_menu_x = 100; break;
+    case ACT_MENU_Y:      g_menu_pos = 0; g_menu_y = (g_menu_y + 105 + (dir < 0 ? -5 : 5)) % 105; if (g_menu_y > 100) g_menu_y = 100; break;
     case ACT_STREAMER:    g_streamer = !g_streamer; break;
 
-    // CHESTS
-    case ACT_AURA:        request(find_fn("aura")); break;
-    case ACT_AURA_R: {
-        static const double rs[] = { 150.0, 250.0, 320.0, 500.0, 750.0, 1000.0, 1500.0 };
-        int k = 2;
-        for (int i = 0; i < 7; i++) if (g_aura_r == rs[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
-        g_aura_r = rs[k];
-    } break;
+    // 11. ADVANCED ENTRY + 10 TOOLS
+    case ACT_OPEN_ADV:    g_adv_mode = 1; g_adv_tab = 0; g_msel = 0; g_mscroll = 0; g_menu_lvl = 0; break;
+    case ACT_WPN_RATE:    g_wpn_rate += (dir < 0 ? -25 : 25); if (g_wpn_rate < 100) g_wpn_rate = 300; if (g_wpn_rate > 300) g_wpn_rate = 100; break;
+    case ACT_NO_RECOIL:   g_no_recoil = !g_no_recoil; break;
+    case ACT_NO_OVERHEAT: g_no_overheat = !g_no_overheat; break;
+    case ACT_NO_SPREAD:   g_no_spread = !g_no_spread; break;
+    case ACT_AUTOFIRE:    g_autofire = !g_autofire; break;
+    case ACT_ADS_AIR:     g_ads_air = !g_ads_air; break;
+
+    case ACT_VEH_FLY:         g_veh_fly = !g_veh_fly; break;
+    case ACT_FLY_VEH_MARKER:  g_marker_fly = !g_marker_fly; break;
+    case ACT_MARKER_SPD:      g_marker_spd += (dir < 0 ? -500 : 500); if (g_marker_spd < 1500) g_marker_spd = 8000; if (g_marker_spd > 8000) g_marker_spd = 1500; break;
+    case ACT_WARP_VEH_MARKER:
+    case ACT_TP_FOOT_MARKER:  request(find_fn("tpmarker")); break;
+    case ACT_GOTO_CANNON:     request(find_fn("gotocannon")); break;
+    case ACT_CANNON_REQ:      request(find_fn("cannon")); break;
+    case ACT_KICK_GUARD:      request(find_fn("kickguard")); break;
+    case ACT_WATER_GUARD:     request(find_fn("waterguard")); break;
+    case ACT_SEAT_LOCK:       request(find_fn("seatlock")); break;
+
+    case ACT_MOVE_STYLE:
+        g_move_style = (g_move_style + 3 + (dir < 0 ? -1 : 1)) % 3;
+        request(find_fn(g_move_style == 0 ? "walk" : (g_move_style == 1 ? "fly" : "ghostmove")));
+        break;
+    case ACT_HOLD_MOVE:   g_hold_move = !g_hold_move; break;
+    case ACT_DESTROY_TGT: request(find_fn("destroytgt")); break;
+    case ACT_HIDE_TGT:    request(find_fn("hidetgt")); break;
     case ACT_TOUR:        request(find_fn("tour")); break;
     case ACT_TOUR_MODE:   request(find_fn("instant")); break;
     case ACT_CHEST_SPD: {
         static const uint64_t spd[] = { 100, 200, 500, 1000, 1500, 2000, 2500 };
-        int k = 1;
-        for (int i = 0; i < 7; i++) if (g_tstep == spd[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
+        int k = 1; for (int i = 0; i < 7; i++) if (g_tstep == spd[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
         g_tstep = spd[k];
     } break;
     case ACT_TP_CHEST:    request(find_fn("tpchest")); break;
-    case ACT_RESET_VIS:   request(find_fn("reset")); break;
-    case ACT_KICK_GUARD:  request(find_fn("kickguard")); break;
+    case ACT_AURA_R: {
+        static const double rs[] = { 150.0, 250.0, 320.0, 500.0, 750.0, 1000.0, 1500.0 };
+        int k = 2; for (int i = 0; i < 7; i++) if (g_aura_r == rs[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
+        g_aura_r = rs[k];
+    } break;
 
-    // MISC
-    case ACT_MENU_THEME:  g_theme = (g_theme + MENU_THEMES + (dir < 0 ? -1 : 1)) % MENU_THEMES; break;
-    case ACT_STOP_ALL:
-        g_size_pct = 100; g_self_hidden = 0; g_fast_build = 0; g_turn_pct = 100;
-        g_no_recoil = 0; g_no_spread = 0; g_autofire = 0; g_ads_air = 0;
-        g_triggerbot = 0; g_spinbot = 0; g_fov_chg = 0; g_fov_applied = 0;
-        if (g_fps_unlock) { g_fps_unlock = 0; request(find_fn("fpsunlock")); }
-        request(find_fn("stop"));
-        break;
+    case ACT_FPS_BOOST:   g_fps_boost = (g_fps_boost + 3 + (dir < 0 ? -1 : 1)) % 3; request(find_fn("fpsboost")); break;
+    case ACT_GFX_RES:     g_gfx_res += (dir < 0 ? -5 : 5); if (g_gfx_res < 50) g_gfx_res = 100; if (g_gfx_res > 100) g_gfx_res = 50; break;
+    case ACT_GFX_VIEW:    g_gfx_view += (dir < 0 ? -10 : 10); if (g_gfx_view < 50) g_gfx_view = 150; if (g_gfx_view > 150) g_gfx_view = 50; break;
+    case ACT_GFX_APPLY:   request(find_fn("gfxcustom")); break;
+    case ACT_FPS_UNLOCK:  g_fps_unlock = (g_fps_unlock + 3 + (dir < 0 ? -1 : 1)) % 3; request(find_fn("fpsunlock")); break;
+    case ACT_FPS_SHAD:    g_fps_shadows = !g_fps_shadows; request(find_fn("fpsboost")); break;
+    case ACT_FPS_FOL:     g_fps_foliage = !g_fps_foliage; request(find_fn("fpsboost")); break;
 
-    // CONFIG
+    case ACT_ESP_FILTER:  g_esp_filter = (g_esp_filter + 5 + (dir < 0 ? -1 : 1)) % 5; break;
+    case ACT_STENCIL_ID:  g_stencil_id = 1 + ((g_stencil_id - 1 + 7 + (dir < 0 ? -1 : 1)) % 7); break;
+    case ACT_SHOW_OPENED: g_show_opened = !g_show_opened; break;
+    case ACT_WORLD_DIST: {
+        static const int ws[] = { 50, 100, 150, 200, 300, 500, 800 };
+        int k = 4; for (int i = 0; i < 7; i++) if (g_esp_world_dist == ws[i]) { k = (i + 7 + (dir < 0 ? -1 : 1)) % 7; break; }
+        g_esp_world_dist = ws[k];
+    } break;
+    case ACT_ESP_VEH:     request(find_fn("vesp")); break;
+    case ACT_ESP_CANNON:  request(find_fn("esp")); break;
+
+    case ACT_CON_SEL:     g_console_sel = (g_console_sel + N_CONSOLE_CMDS + (dir < 0 ? -1 : 1)) % N_CONSOLE_CMDS; break;
+    case ACT_CON_RUN:     request(find_fn("conexec")); break;
+
+    case ACT_TROPHIES:    request(find_fn("trophies")); break;
+    case ACT_THANK_BUS:   request(find_fn("thankbus")); break;
+    case ACT_GIVE_MATS:   request(find_fn("givemats")); break;
+    case ACT_FULL_KIT:    request(find_fn("fullkit")); break;
+    case ACT_GOOD_WPNS:   request(find_fn("goodweapons")); break;
+    case ACT_TP_ZONE:     request(find_fn("tpzone")); break;
+    case ACT_FORCE_REVIVE:request(find_fn("revive")); break;
+    case ACT_GOD_MODE:    request(find_fn("god")); break;
+    case ACT_INF_AMMO:    request(find_fn("ammo")); break;
+    case ACT_INF_MATS:    request(find_fn("buildmats")); break;
+
+    case ACT_FREECAM:     request(find_fn("freecam")); break;
+    case ACT_RESPAWN:     request(find_fn("respawn")); break;
+    case ACT_CLEAR_FOG:   request(find_fn("clearfog")); break;
     case ACT_CFG_SAVE:
         if (settings_save()) Notify(TEX_ICON_SYSTEM, "#Get Smackd: Config Saved!");
         else Notify(TEX_ICON_SYSTEM, "#Get Smackd: Config Save Failed");
@@ -7898,48 +9816,100 @@ static void menu_activate(const MenuItem *it, int dir) {
         settings_load(0);
         Notify(TEX_ICON_SYSTEM, "#Get Smackd: Config Loaded!");
         break;
-    case ACT_CFG_AUTOLOAD:
-        g_cfg_autoload = !g_cfg_autoload;
-        break;
+    case ACT_CFG_AUTOLOAD: g_cfg_autoload = !g_cfg_autoload; break;
     case ACT_CFG_RESET:
         settings_reset_defaults();
         Notify(TEX_ICON_SYSTEM, "#Get Smackd: Defaults Restored");
         break;
+    case ACT_STOP_ALL:
+        g_size_pct = 100; g_player_fly = 0; g_veh_fly = 0; g_marker_fly = 0; g_self_hidden = 0;
+        g_fast_build = 0; g_turn_pct = 100; g_no_recoil = 0; g_no_spread = 0; g_autofire = 0;
+        g_ads_air = 0; g_triggerbot = 0; g_spinbot = 0; g_fov_chg = 0; g_fov_applied = 0;
+        g_pk_mod = 0; g_autopk = 0; g_wpn_rate = 100; g_autodoor = 0; g_autopick = 0; g_inst_revive = 0;
+        g_hold_move = 0; g_esp_chams = 0; chams_clear_all();
+        if (g_fps_unlock) { g_fps_unlock = 0; request(find_fn("fpsunlock")); }
+        request(find_fn("stop"));
+        break;
+
+    case ACT_SKIN_SEL:
+        if (g_skin_count > 0) g_skin_sel = (g_skin_sel + g_skin_count + (dir < 0 ? -1 : 1)) % g_skin_count;
+        else request(find_fn("skinapply"));
+        break;
+    case ACT_SKIN_APPLY:  request(find_fn("skinapply")); break;
+    case ACT_SKIN_RESET:  request(find_fn("skinreset")); break;
+    case ACT_BIG_HEAD:    request(find_fn("bighead")); break;
+
+    case ACT_TOWER:       request(find_fn("tower")); break;
+    case ACT_TOWER_H:
+        g_tower_h += (dir < 0 ? -150 : 150);
+        if (g_tower_h < 300) g_tower_h = 3000;
+        if (g_tower_h > 3000) g_tower_h = 300;
+        break;
+    case ACT_RESET_VIS:   request(find_fn("reset")); break;
+    case ACT_SCAN_NOW:    request(find_fn("scannow")); break;
+    case ACT_TOUR5:       request(find_fn("tour5")); break;
     }
 }
 
 static void menu_key(uint32_t nav_pulse, uint32_t buttons) {
-    if (g_mtab < 0 || g_mtab >= MENU_TABS) g_mtab = 0;
-    int count = MENU_TAB_COUNTS[g_mtab];
+    int tab_cnt = g_adv_mode ? ADV_TABS : MENU_TABS;
+    int *cur_tab = g_adv_mode ? &g_adv_tab : &g_mtab;
+    if (*cur_tab < 0 || *cur_tab >= tab_cnt) *cur_tab = 0;
+    const MenuItem *items = g_adv_mode ? ADV_TAB_LISTS[*cur_tab] : MENU_TAB_LISTS[*cur_tab];
+    int count = g_adv_mode ? ADV_TAB_COUNTS[*cur_tab] : MENU_TAB_COUNTS[*cur_tab];
     if (g_msel < 0 || g_msel >= count) g_msel = 0;
 
-    // Never switch tabs when Square is held (R1+Square is the menu open/close combo)
+    // L1/R1 always quick-cycle tabs in the current rail
     if (!(buttons & ORBIS_PAD_BUTTON_SQUARE)) {
         if (nav_pulse & ORBIS_PAD_BUTTON_L1) {
-            g_mtab = (g_mtab + MENU_TABS - 1) % MENU_TABS;
-            g_mscroll = 0;
-            if (g_msel >= MENU_TAB_COUNTS[g_mtab]) g_msel = MENU_TAB_COUNTS[g_mtab] - 1;
+            *cur_tab = (*cur_tab + tab_cnt - 1) % tab_cnt;
+            g_mscroll = 0; g_msel = 0;
             return;
         }
         if (nav_pulse & ORBIS_PAD_BUTTON_R1) {
-            g_mtab = (g_mtab + 1) % MENU_TABS;
-            g_mscroll = 0;
-            if (g_msel >= MENU_TAB_COUNTS[g_mtab]) g_msel = MENU_TAB_COUNTS[g_mtab] - 1;
+            *cur_tab = (*cur_tab + 1) % tab_cnt;
+            g_mscroll = 0; g_msel = 0;
             return;
         }
     }
+
+    if (g_menu_lvl == 0) { // Rail focused (Tabs 1/11 or Tools 1/10)
+        if (nav_pulse & ORBIS_PAD_BUTTON_UP) {
+            *cur_tab = (*cur_tab + tab_cnt - 1) % tab_cnt;
+            g_mscroll = 0; g_msel = 0;
+        } else if (nav_pulse & ORBIS_PAD_BUTTON_DOWN) {
+            *cur_tab = (*cur_tab + 1) % tab_cnt;
+            g_mscroll = 0; g_msel = 0;
+        } else if (nav_pulse & (ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_RIGHT)) {
+            if (!g_adv_mode && *cur_tab == 10) {
+                g_adv_mode = 1; g_adv_tab = 0; g_mscroll = 0; g_msel = 0;
+            } else {
+                g_menu_lvl = 1; g_mscroll = 0; g_msel = 0;
+            }
+        } else if (nav_pulse & ORBIS_PAD_BUTTON_CIRCLE) {
+            if (g_adv_mode) {
+                g_adv_mode = 0; g_mtab = 10; g_mscroll = 0; g_msel = 0;
+            } else {
+                g_menu = 0; g_tapout_until = now_ms() + 350;
+                logf_("menu: closed (%u neutralised reads)", g_pad_neutralised);
+            }
+        }
+        return;
+    }
+
+    // Settings focused
     if (nav_pulse & ORBIS_PAD_BUTTON_UP) {
         g_msel = (g_msel + count - 1) % count;
     } else if (nav_pulse & ORBIS_PAD_BUTTON_DOWN) {
         g_msel = (g_msel + 1) % count;
     } else if (nav_pulse & ORBIS_PAD_BUTTON_CIRCLE) {
-        g_menu = 0; g_tapout_until = now_ms() + 350; logf_("menu: closed (%u neutralised reads)", g_pad_neutralised);
+        g_menu_lvl = 0;
     } else if (nav_pulse & ORBIS_PAD_BUTTON_LEFT) {
-        menu_activate(&MENU_TAB_LISTS[g_mtab][g_msel], -1);
+        menu_activate(&items[g_msel], -1);
     } else if (nav_pulse & ORBIS_PAD_BUTTON_RIGHT) {
-        menu_activate(&MENU_TAB_LISTS[g_mtab][g_msel], 1);
+        menu_activate(&items[g_msel], 1);
     } else if (nav_pulse & ORBIS_PAD_BUTTON_CROSS) {
-        menu_activate(&MENU_TAB_LISTS[g_mtab][g_msel], 1);
+        menu_activate(&items[g_msel], 1);
     }
 }
 static void pad_tick(void) {
@@ -7950,9 +9920,14 @@ static void pad_tick(void) {
     g_pad_buttons = d.buttons;
     g_pad_l2 = ((d.buttons & ORBIS_PAD_BUTTON_L2) || d.analogButtons.l2 > 0x30) ? 1 : 0;
     g_pad_r2 = ((d.buttons & ORBIS_PAD_BUTTON_R2) || d.analogButtons.r2 > 0x30) ? 1 : 0;
-    if (g_pad_r2) g_pad_r2_until = now_ms() + 120;
+    g_pad_lx = ((float)d.leftStick.x - 128.0f) / 128.0f;
+    g_pad_ly = ((float)d.leftStick.y - 128.0f) / 128.0f;
+    g_pad_cross = (d.buttons & ORBIS_PAD_BUTTON_CROSS) ? 1 : 0;
+    g_pad_l3 = (d.buttons & ORBIS_PAD_BUTTON_L3) ? 1 : 0;
+    if (g_pad_r2) g_pad_r2_until = now_ms() + 200;
     static int pn = 0;
-    if (pn % 75 == 0 && g_ingame) crash_snapshot("live", 0);
+    if ((pn % 75 == 0 && g_ingame) || (pn % 300 == 0 && !g_ingame && g_hud_hooked))
+        crash_snapshot(g_ingame ? "live" : "lobby", 0);
     if (++pn % 150 == 0) {
         int phe = g_phase;
         if (phe < 0 || phe > PH_STUB) phe = 0;
@@ -7982,17 +9957,27 @@ static void pad_tick(void) {
     uint32_t edge = d.buttons & ~pfull; pfull = d.buttons;
     if (edge & ORBIS_PAD_BUTTON_SQUARE) g_pad_sq_ms = now_ms();
 
-    uint32_t mask = 0; for (size_t i = 0; i < NFNS; i++) mask |= FNS[i].pad_combo;
+    uint32_t mask = 0; for (size_t i = 0; i < NFNS; i++) if (FNS[i].sp != 14) mask |= FNS[i].pad_combo;
     uint32_t b = d.buttons & mask;                         // exact match: L1+R1+R3 must not also fire L1+R1
     int menu_toggled = 0;
     for (size_t i = 0; i < NFNS; i++) {
+        if (FNS[i].sp == 14) continue;
         uint32_t c = FNS[i].pad_combo;
-        if (c && b == c && prev != c && (!g_menu || FNS[i].sp == 14)) {
+        if (c && b == c && prev != c && !g_menu) {
             request(&FNS[i]);
-            if (FNS[i].sp == 14) menu_toggled = 1;
         }
     }
     prev = b;
+    {
+        static int prev_open = 0;
+        int open_hit = 0;
+        if (g_open_bind == 0)      open_hit = ((d.buttons & ORBIS_PAD_BUTTON_OPTIONS) && (d.buttons & (ORBIS_PAD_BUTTON_TOUCH_PAD | 0x80000000u))) ? 1 : 0;
+        else if (g_open_bind == 1) open_hit = (d.buttons & ORBIS_PAD_BUTTON_TOUCH_PAD) ? 1 : 0;
+        else if (g_open_bind == 2) open_hit = ((d.buttons & (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_SQUARE)) == (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_SQUARE)) ? 1 : 0;
+        else if (g_open_bind == 3) open_hit = ((d.buttons & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_OPTIONS)) == (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_OPTIONS)) ? 1 : 0;
+        if (open_hit && !prev_open) { request(find_fn("menu")); menu_toggled = 1; }
+        prev_open = open_hit;
+    }
 
     if (g_menu && !menu_toggled) {
         const uint32_t rep_mask = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN |
@@ -8014,7 +9999,8 @@ static void pad_tick(void) {
         if (pulse) {
             static int en = 0;
             if (en < 30) { logf_("menu: key pulse %x (buttons %x)", pulse, d.buttons); en++; }
-            menu_key(pulse, d.buttons);
+            if (im_ue_ready()) im_ue_menu_key(pulse, d.buttons);
+            else menu_key(pulse, d.buttons);
         }
     } else {
         rep_btn = 0;
