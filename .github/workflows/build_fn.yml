@@ -1,0 +1,45 @@
+name: Build fn_chests v149
+on:
+  push:
+    branches: [ci/build-fn-chests]
+env:
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
+  OO_PS4_TOOLCHAIN: ${{ github.workspace }}/.oo-cache/openorbis
+jobs:
+  build_fn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.3.1
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 make cmake g++ curl git ca-certificates zlib1g zlib1g-dev dotnet-sdk-8.0
+          for t in clang clang++ ld.lld llvm-ar llvm-ranlib llvm-strip; do
+            sudo ln -sf "$(command -v ${t}-18)" "/usr/local/bin/${t}"
+          done
+      - name: Cache OpenOrbis
+        uses: actions/cache@v4.3.0
+        with:
+          path: .oo-cache/openorbis
+          key: oo-v054-3c7cd5bb-mbedtls2288-curl7881-${{ hashFiles('tools/ci/setup_toolchain.sh', 'tools/ci/openorbis.cmake') }}
+      - name: Cache GoldHEN SDK
+        uses: actions/cache@v4.3.0
+        with:
+          path: .oo-cache/goldhen-sdk
+          key: ghsdk-bcea3c7ef-${{ hashFiles('tools/ci/setup_goldhen_sdk.sh') }}
+      - name: Setup OpenOrbis + GoldHEN SDK
+        run: |
+          bash tools/ci/setup_toolchain.sh
+          bash tools/ci/setup_goldhen_sdk.sh
+      - name: Build fn_chests.sprx
+        run: |
+          cd fn_chests_src
+          sh build.sh
+          python3 -c "import struct; d=open('build/fn_chests.elf','rb').read(); phoff=struct.unpack('<Q',d[32:40])[0]; phent=struct.unpack('<H',d[54:56])[0]; phnum=struct.unpack('<H',d[56:58])[0]; loads=[struct.unpack('<IIQQQQQQ',d[phoff+i*phent:phoff+(i+1)*phent]) for i in range(phnum) if struct.unpack('<I',d[phoff+i*phent:phoff+i*phent+4])[0]==1]; print('LOAD PH vaddrs:', [hex(x[3]) for x in loads]); assert loads and loads[0][3]==0"
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: fn_chests
+          path: |
+            fn_chests_src/build/fn_chests.sprx
+            fn_chests_src/build/fn_chests.elf
