@@ -23,6 +23,7 @@ attr_public uint32_t    g_pluginVersion = 0x00020000;
 #define LOG_FILE    "/data/GoldHEN/GetSmackd2/log.txt"
 #define CFG_FILE    "/data/GoldHEN/GetSmackd2/config.cfg"
 #define START_DELAY_MS 22000ULL
+#define PAD_POLL_MS    16u
 
 // ---- Verified CUSA07022 v05.31 Addresses ----
 #define A_PROCESSEVENT       0x00f925a0ULL
@@ -141,6 +142,7 @@ static volatile int g_pad_l2 = 0, g_pad_r2 = 0, g_pad_cross = 0, g_pad_l3 = 0;
 static volatile float g_pad_lx = 0.0f, g_pad_ly = 0.0f;
 static volatile uint64_t g_pad_r2_until = 0, g_tapout_until = 0;
 static volatile uint32_t g_pad_neutralised = 0;
+static int32_t (*p_gethandle)(OrbisUserServiceUserId, int32_t, int32_t) = 0;
 static int32_t (*p_readstate)(int32_t, OrbisPadData *) = 0;
 static int32_t (*p_readstate_ext)(int32_t, uint32_t, OrbisPadData *) = 0;
 static int32_t (*p_rs_impl)(int32_t, OrbisPadData *, int32_t) = 0;
@@ -1258,14 +1260,15 @@ static void pad_init_and_tick(void) {
             for (size_t i = 0; i < n; i++) {
                 OrbisKernelModuleInfo mi; memset(&mi, 0, sizeof mi); mi.size = sizeof mi;
                 if (sceKernelGetModuleInfo(mods[i], &mi) == 0 && strstri(mi.name, "libScePad")) {
-                    void *p = 0;
+                    void *p = 0, *pg = 0;
                     if (sceKernelDlsym(mods[i], "scePadReadState", &p) == 0) p_readstate = (int32_t (*)(int32_t, OrbisPadData *))p;
+                    if (sceKernelDlsym(mods[i], "scePadGetHandle", &pg) == 0) p_gethandle = (int32_t (*)(OrbisUserServiceUserId, int32_t, int32_t))pg;
                     break;
                 }
             }
         }
         OrbisUserServiceUserId uid = 0;
-        if (sceUserServiceGetInitialUser(&uid) == 0) g_pad = scePadGetHandle(uid, 0, 0);
+        if (p_gethandle && sceUserServiceGetInitialUser(&uid) == 0) g_pad = p_gethandle(uid, 0, 0);
         if (g_pad < 0 || !p_readstate) return;
     }
 

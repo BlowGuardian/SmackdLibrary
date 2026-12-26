@@ -744,7 +744,7 @@ static void DrawMainMenu(int sw, int sh, const ThemeCols& tc) {
         bool act = (g_ui.active_tab == t);
         ImVec2 bp = ImGui::GetCursorScreenPos();
         if (act) {
-            ImGui::GetWindowDrawList()->AddRectFilled(bp, ImVec2(bp.x + side_w - 16.f, bp.y + 32.f), tc.u_p1 & 0x38ffffff | 0x28000000, 8.0f);
+            ImGui::GetWindowDrawList()->AddRectFilled(bp, ImVec2(bp.x + side_w - 16.f, bp.y + 32.f), (tc.u_p1 & 0x00ffffffu) | 0x38000000u, 8.0f);
             ImGui::GetWindowDrawList()->AddRectFilled(bp, ImVec2(bp.x + 4.0f, bp.y + 32.f), tc.u_p1, 4.0f);
         }
         if (ImGui::Selectable(TABS[t], act, 0, ImVec2(0, 32.0f))) g_ui.active_tab = t;
