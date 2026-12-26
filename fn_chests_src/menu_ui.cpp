@@ -167,6 +167,8 @@ static uint8_t* encode_png_rgba(const uint8_t* rgba, int w, int h, size_t* out_s
 
 static bool     g_im_init = false;
 static uint64_t g_font_tex = 0;
+static ImFont*  g_font_main = nullptr;
+static ImFont*  g_font_pill = nullptr;
 static int      g_tex_tries = 0;
 static int      g_tex_cool = 0;
 static WdbState g_ui;
@@ -217,7 +219,9 @@ static void try_create_font_texture(uint64_t world_ctx) {
         g_font_tex = params.ret;
         *(volatile uint32_t*)(g_font_tex + 0x08) |= 0x80u;
         io.Fonts->SetTexID((ImTextureID)(uintptr_t)g_font_tex);
-        wdb_log("GetSmackd2: ImGui font atlas texture ready");
+        char lmsg[96];
+        snprintf(lmsg, sizeof lmsg, "GetSmackd2: ImGui font atlas ready (%dx%d)", w, h);
+        wdb_log(lmsg);
     }
 }
 
@@ -302,13 +306,18 @@ static void render_draw_data(uint64_t canvas, ImDrawData* dd) {
             }
 
             if (tri_cnt > 0) {
-                struct {
-                    uint64_t tex;
-                    FCanvasUVTri* data;
-                    int32_t num;
-                    int32_t max;
-                } kp = { use_tex ? tex : 0ULL, g_tri_buf, tri_cnt, tri_cnt };
-                wdb_call_pe2(canvas, A_FN_K2_DRAWTRI, &kp);
+                for (int off = 0; off < tri_cnt; ) {
+                    int batch = tri_cnt - off;
+                    if (batch > 512) batch = 512;
+                    struct {
+                        uint64_t tex;
+                        FCanvasUVTri* data;
+                        int32_t num;
+                        int32_t max;
+                    } kp = { use_tex ? tex : 0ULL, g_tri_buf + off, batch, batch };
+                    wdb_call_pe2(canvas, A_FN_K2_DRAWTRI, &kp);
+                    off += batch;
+                }
             }
         }
     }
@@ -363,24 +372,24 @@ static bool UiToggle(const char* label, int* v, const ThemeCols& tc) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     float avail = ImGui::GetContentRegionAvail().x;
     ImGui::PushID(label);
-    bool pressed = ImGui::InvisibleButton("##tog", ImVec2(avail, 25.0f));
+    bool pressed = ImGui::InvisibleButton("##tog", ImVec2(avail, 28.0f));
     bool hov = ImGui::IsItemHovered() || ImGui::IsItemFocused();
     if (pressed) *v = !(*v);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (hov) {
-        dl->AddRectFilled(p, ImVec2(p.x + avail, p.y + 25.0f), IM_COL32(255, 62, 166, 26), 7.0f);
-        dl->AddRect(p, ImVec2(p.x + avail, p.y + 25.0f), tc.u_p1, 7.0f, 0, 1.1f);
+        dl->AddRectFilled(p, ImVec2(p.x + avail, p.y + 28.0f), IM_COL32(255, 62, 166, 26), 7.0f);
+        dl->AddRect(p, ImVec2(p.x + avail, p.y + 28.0f), tc.u_p1, 7.0f, 0, 1.1f);
     }
     dl->AddText(ImVec2(p.x + 8.0f, p.y + 5.0f), *v ? IM_COL32(255, 255, 255, 255) : IM_COL32(185, 198, 222, 255), label);
 
     bool b = (*v != 0);
-    float w = 38.0f, h = 19.0f;
-    float sx = p.x + avail - w - 6.0f, sy = p.y + 3.0f;
+    float w = 42.0f, h = 21.0f;
+    float sx = p.x + avail - w - 6.0f, sy = p.y + 3.5f;
     dl->AddRectFilled(ImVec2(sx, sy), ImVec2(sx + w, sy + h), b ? tc.u_p1 : IM_COL32(34, 42, 64, 240), h * 0.5f);
     dl->AddRect(ImVec2(sx, sy), ImVec2(sx + w, sy + h), hov ? IM_COL32(255, 255, 255, 220) : tc.u_border, h * 0.5f, 0, 1.1f);
-    float kx = b ? (sx + w - 9.5f) : (sx + 9.5f);
-    dl->AddCircleFilled(ImVec2(kx, sy + h * 0.5f), 6.5f, IM_COL32(255, 255, 255, 255), 16);
+    float kx = b ? (sx + w - 10.5f) : (sx + 10.5f);
+    dl->AddCircleFilled(ImVec2(kx, sy + h * 0.5f), 7.0f, IM_COL32(255, 255, 255, 255), 16);
     ImGui::PopID();
     return pressed;
 }
@@ -390,7 +399,7 @@ static bool UiCombo(const char* label, int* v, const char* const* items, int n_i
     ImVec2 p = ImGui::GetCursorScreenPos();
     float avail = ImGui::GetContentRegionAvail().x;
     ImGui::PushID(label);
-    bool clicked = ImGui::InvisibleButton("##cmb", ImVec2(avail, 25.0f));
+    bool clicked = ImGui::InvisibleButton("##cmb", ImVec2(avail, 28.0f));
     bool foc = ImGui::IsItemHovered() || ImGui::IsItemFocused();
     int step = clicked ? 1 : 0;
     if (foc) {
@@ -404,12 +413,12 @@ static bool UiCombo(const char* label, int* v, const char* const* items, int n_i
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (foc) {
-        dl->AddRectFilled(p, ImVec2(p.x + avail, p.y + 25.0f), IM_COL32(56, 168, 255, 26), 7.0f);
-        dl->AddRect(p, ImVec2(p.x + avail, p.y + 25.0f), tc.u_p1, 7.0f, 0, 1.1f);
+        dl->AddRectFilled(p, ImVec2(p.x + avail, p.y + 28.0f), IM_COL32(56, 168, 255, 26), 7.0f);
+        dl->AddRect(p, ImVec2(p.x + avail, p.y + 28.0f), tc.u_p1, 7.0f, 0, 1.1f);
     }
     dl->AddText(ImVec2(p.x + 8.0f, p.y + 5.0f), IM_COL32(225, 232, 245, 255), label);
 
-    float bw = 130.0f, bx = p.x + avail - bw - 6.0f, by = p.y + 2.0f, bh = 21.0f;
+    float bw = 152.0f, bx = p.x + avail - bw - 6.0f, by = p.y + 2.0f, bh = 24.0f;
     dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(24, 34, 58, 245), 7.0f);
     dl->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), foc ? tc.u_p2 : tc.u_border, 7.0f, 0, 1.0f);
     char txt[40]; snprintf(txt, sizeof txt, "< %s >", items[cur]);
@@ -423,7 +432,7 @@ static bool UiIntSlider(const char* label, int* v, int vmin, int vmax, int step_
     ImVec2 p = ImGui::GetCursorScreenPos();
     float avail = ImGui::GetContentRegionAvail().x;
     ImGui::PushID(label);
-    bool clicked = ImGui::InvisibleButton("##sld", ImVec2(avail, 28.0f));
+    bool clicked = ImGui::InvisibleButton("##sld", ImVec2(avail, 31.0f));
     bool foc = ImGui::IsItemHovered() || ImGui::IsItemFocused();
     int old = *v;
     if (clicked) { *v += step_val; if (*v > vmax) *v = vmin; }
@@ -442,20 +451,20 @@ static bool UiIntSlider(const char* label, int* v, int vmin, int vmax, int step_
     if (*v < vmin) *v = vmin; if (*v > vmax) *v = vmax;
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    if (foc) dl->AddRectFilled(p, ImVec2(p.x + avail, p.y + 28.0f), IM_COL32(255, 62, 166, 22), 7.0f);
+    if (foc) dl->AddRectFilled(p, ImVec2(p.x + avail, p.y + 31.0f), IM_COL32(255, 62, 166, 22), 7.0f);
     dl->AddText(ImVec2(p.x + 8.0f, p.y + 2.0f), IM_COL32(225, 232, 245, 255), label);
 
     char vbuf[32]; snprintf(vbuf, sizeof vbuf, fmt, *v);
     ImVec2 vs = ImGui::CalcTextSize(vbuf);
     dl->AddText(ImVec2(p.x + avail - vs.x - 8.0f, p.y + 2.0f), tc.u_p1, vbuf);
 
-    float tx0 = p.x + 8.0f, tx1 = p.x + avail - 8.0f, ty = p.y + 21.0f;
+    float tx0 = p.x + 8.0f, tx1 = p.x + avail - 8.0f, ty = p.y + 23.0f;
     float frac = (vmax > vmin) ? (float)(*v - vmin) / (float)(vmax - vmin) : 0.0f;
     dl->AddRectFilled(ImVec2(tx0, ty - 2.5f), ImVec2(tx1, ty + 2.5f), IM_COL32(28, 36, 56, 255), 3.0f);
     float fx = tx0 + (tx1 - tx0) * frac;
     if (fx > tx0 + 2.0f)
         dl->AddRectFilledMultiColor(ImVec2(tx0, ty - 2.5f), ImVec2(fx, ty + 2.5f), tc.u_p1, tc.u_p2, tc.u_p2, tc.u_p1);
-    dl->AddCircleFilled(ImVec2(fx, ty), foc ? 5.8f : 4.5f, IM_COL32(255, 255, 255, 255), 16);
+    dl->AddCircleFilled(ImVec2(fx, ty), foc ? 6.0f : 4.8f, IM_COL32(255, 255, 255, 255), 16);
     ImGui::PopID();
     return *v != old;
 }
@@ -484,7 +493,7 @@ static void EndCard() {
     ImGui::PopStyleColor(2);
 }
 
-// ---- Top-Middle Rounded Watermark Pill (#GetSmackd | 2.0 | FPS) + Crosshair + Open Radar ----
+// ---- Top-Middle Rounded Watermark Pill (#GetSmackd | 2.1 | FPS) + Crosshair + Open Radar ----
 static void DrawHudOverlays(int sw, int sh, const ThemeCols& tc, ImU32 rb,
                             const WdbPlr* plrs, int nplr,
                             const WdbWorldItem* witems, int nw) {
@@ -494,17 +503,23 @@ static void DrawHudOverlays(int sw, int sh, const ThemeCols& tc, ImU32 rb,
     // 1. Always-On Top-Center Rounded Watermark Pill: #GetSmackd | Version | FPS
     if (g_ui.wm_on) {
         char buf[80];
-        const char* ver = g_ui.version_str ? g_ui.version_str : "2.0";
+        const char* ver = g_ui.version_str ? g_ui.version_str : "2.1";
         if (g_ui.fps_show) snprintf(buf, sizeof buf, "#GetSmackd  |  %s  |  %d FPS", ver, g_ui.live_fps);
         else               snprintf(buf, sizeof buf, "#GetSmackd  |  %s", ver);
-        ImVec2 ts = ImGui::CalcTextSize(buf);
-        float pw = ts.x + 36.0f * S, ph = 28.0f * S;
+        ImFont* pf = g_font_pill ? g_font_pill : ImGui::GetFont();
+        float pfsz = pf ? pf->FontSize : 26.0f;
+        ImVec2 ts = pf ? pf->CalcTextSizeA(pfsz, FLT_MAX, 0.0f, buf) : ImGui::CalcTextSize(buf);
+        float pad_x = 24.0f * S;
+        float pw = ts.x + pad_x * 2.0f;
+        float ph = (pfsz + 12.0f) * S; if (ph < 38.0f * S) ph = 38.0f * S;
         float px = ((float)sw - pw) * 0.5f, py = 10.0f * S;
         float rr = ph * 0.5f;
-        fg->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), IM_COL32(10, 14, 24, 232), rr);
-        fg->AddRectFilledMultiColor(ImVec2(px + rr, py), ImVec2(px + pw - rr, py + 2.6f * S), tc.u_p1, tc.u_p2, tc.u_p2, tc.u_p1);
-        fg->AddRect(ImVec2(px, py), ImVec2(px + pw, py + ph), tc.u_border, rr, 0, 1.3f);
-        fg->AddText(ImVec2(px + 18.0f * S, py + (ph - ts.y) * 0.5f), IM_COL32(255, 255, 255, 255), buf);
+        fg->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), IM_COL32(8, 12, 22, 242), rr);
+        fg->AddRectFilledMultiColor(ImVec2(px + rr, py), ImVec2(px + pw - rr, py + 3.0f * S), tc.u_p1, tc.u_p2, tc.u_p2, tc.u_p1);
+        fg->AddRect(ImVec2(px, py), ImVec2(px + pw, py + ph), tc.u_border, rr, 0, 1.5f);
+        ImVec2 tpos(px + pad_x, py + (ph - ts.y) * 0.5f);
+        fg->AddText(pf, pfsz, ImVec2(tpos.x + 1.5f, tpos.y + 1.5f), IM_COL32(0, 0, 0, 245), buf);
+        fg->AddText(pf, pfsz, tpos, IM_COL32(255, 255, 255, 255), buf);
     }
 
     // 2. Open Radar (Live Rounded Minimap Widget)
@@ -547,15 +562,17 @@ static void DrawHudOverlays(int sw, int sh, const ThemeCols& tc, ImU32 rb,
         }
     }
 
-    // 3. FOV Circle / Square & Crosshair (Standard / Circle / Nazi)
+    // 3. Round FOV Circle & Crosshair
     if (g_ui.ingame && !g_ui.menu_open) {
         float cx = sw * 0.5f, cy = sh * 0.5f;
         double k = g_ui.cb_k > 100.0 ? g_ui.cb_k : (sw * 0.5) / tan((g_ui.cam_fov > 15.0 ? g_ui.cam_fov : 80.0) * 0.5 * 0.0174532925);
         float r = (g_ui.aim_fov >= 179) ? (sh * 0.44f) : (float)(tan(g_ui.aim_fov * 0.0174532925) * k);
         if (r < 8.0f) r = 8.0f; if (r > sh * 0.85f) r = sh * 0.85f;
         ImU32 fc = g_ui.rgb_esp ? rb : tc.u_p1;
-        if (g_ui.show_fov_circle) fg->AddCircle(ImVec2(cx, cy), r, fc, 48, 1.6f * S);
-        if (g_ui.show_fov_square) fg->AddRect(ImVec2(cx - r, cy - r), ImVec2(cx + r, cy + r), tc.u_p2, 6.0f, 0, 1.6f * S);
+        if (g_ui.show_fov_circle) {
+            fg->AddCircle(ImVec2(cx, cy), r, IM_COL32(0, 0, 0, 180), 64, 3.6f * S);
+            fg->AddCircle(ImVec2(cx, cy), r, fc, 64, 2.0f * S);
+        }
 
         if (g_ui.crosshair) {
             ImU32 cc = IM_COL32(g_ui.esp_r, g_ui.esp_g, g_ui.esp_b, 255);
@@ -571,9 +588,9 @@ static void DrawHudOverlays(int sw, int sh, const ThemeCols& tc, ImU32 rb,
                 fg->AddLine(ImVec2(cx, cy - gp - sz), ImVec2(cx, cy - gp), cc, tk);
                 fg->AddLine(ImVec2(cx, cy + gp), ImVec2(cx, cy + gp + sz), cc, tk);
             } else if (g_ui.crosshair == 2) { // Circle
-                if (g_ui.crosshair_outline) fg->AddCircle(ImVec2(cx, cy), 6.0f * S, IM_COL32(0,0,0,220), 24, tk + 2.0f);
-                fg->AddCircle(ImVec2(cx, cy), 6.0f * S, cc, 24, tk);
-            } else if (g_ui.crosshair == 3) { // Nazi crosshair (from wedoitbetterfn)
+                if (g_ui.crosshair_outline) fg->AddCircle(ImVec2(cx, cy), 6.0f * S, IM_COL32(0,0,0,220), 32, tk + 2.0f);
+                fg->AddCircle(ImVec2(cx, cy), 6.0f * S, cc, 32, tk);
+            } else if (g_ui.crosshair == 3) { // Rotating Spin Crosshair
                 static float ang = 0.0f; ang += 0.03f; if (ang > 6.28318f) ang -= 6.28318f;
                 float arm = 9.0f * S;
                 for (int k4 = 0; k4 < 4; k4++) {
@@ -710,14 +727,14 @@ static void DrawMainMenu(int sw, int sh, const ThemeCols& tc) {
     static const char* const BONES[10]   = { "HEAD", "NECK", "CHEST", "PELVIS", "R-ARM", "L-ARM", "R-LEG", "L-LEG", "RANDOM", "CLOSEST" };
     static const char* const BOXS[5]     = { "OFF", "2D BOX", "3D BOX", "CORNERS", "FULL BOX" };
     static const char* const FONTS[5]    = { "DEFAULT", "SMOOTH", "PIXEL", "RAJDHANI", "TAJAWAL" };
-    static const char* const XHAIRS[4]   = { "OFF", "CROSS", "CIRCLE", "NAZI" };
-    static const char* const BINDS[4]    = { "SHARE+OPTS", "TOUCHPAD", "R1+SQUARE", "L1+OPTS" };
+    static const char* const XHAIRS[4]   = { "OFF", "CROSS", "CIRCLE", "SPIN" };
+    static const char* const BINDS[4]    = { "MULTI-COMBO", "TOUCHPAD", "R1+SQUARE", "L1+OPTS" };
     static const char* const THEMES[5]   = { "#GETSMACKD", "CYBER", "CRIMSON", "EMERALD", "VIOLET" };
 
     float sc = (float)g_ui.menu_scale / 100.0f; if (sc < 0.75f) sc = 0.75f; if (sc > 1.25f) sc = 1.25f;
-    float mw = 820.0f * sc, mh = 510.0f * sc;
+    float mw = 960.0f * sc, mh = 620.0f * sc;
     ImGui::SetNextWindowSize(ImVec2(mw, mh), ImGuiCond_Always);
-    ImGui::SetNextWindowPos(ImVec2((sw - mw) * 0.5f, (sh - mh) * 0.5f), ImGuiCond_Once);
+    ImGui::SetNextWindowPos(ImVec2((sw - mw) * 0.5f, (sh - mh) * 0.5f), ImGuiCond_FirstUseEver);
 
     ImGui::PushStyleColor(ImGuiCol_WindowBg, tc.bg);
     ImGui::PushStyleColor(ImGuiCol_Border, tc.border);
@@ -729,25 +746,25 @@ static void DrawMainMenu(int sw, int sh, const ThemeCols& tc) {
     ImVec2 wp = ImGui::GetWindowPos();
     ImGui::GetWindowDrawList()->AddRectFilledMultiColor(ImVec2(wp.x + 16.f, wp.y), ImVec2(wp.x + mw - 16.f, wp.y + 3.5f), tc.u_p1, tc.u_p2, tc.u_p2, tc.u_p1);
 
-    ImGui::TextColored(tc.p1, "#GetSmackd 2.0");
+    ImGui::TextColored(tc.p1, "#GetSmackd 2.1");
     ImGui::SameLine(); ImGui::TextDisabled("|");
     ImGui::SameLine(); ImGui::TextColored(tc.p2, "PS4 14.05");
-    ImGui::SameLine(mw - 310.0f);
+    ImGui::SameLine(mw - 380.0f);
     ImGui::TextColored(g_ui.ingame ? ImVec4(0.30f, 0.96f, 0.55f, 1.f) : tc.p2,
                        "%s | %d FPS | Chests:%u Clover:%u",
                        g_ui.ingame ? "IN-GAME" : "LOBBY", g_ui.live_fps, g_ui.chests_opened, g_ui.clover_rewards);
     ImGui::Separator();
 
-    float side_w = 148.0f, content_h = ImGui::GetContentRegionAvail().y - 26.0f;
+    float side_w = 166.0f, content_h = ImGui::GetContentRegionAvail().y - 30.0f;
     ImGui::BeginChild("##Tabs", ImVec2(side_w, content_h), ImGuiChildFlags_Borders);
     for (int t = 0; t < 5; t++) {
         bool act = (g_ui.active_tab == t);
         ImVec2 bp = ImGui::GetCursorScreenPos();
         if (act) {
-            ImGui::GetWindowDrawList()->AddRectFilled(bp, ImVec2(bp.x + side_w - 16.f, bp.y + 32.f), (tc.u_p1 & 0x00ffffffu) | 0x38000000u, 8.0f);
-            ImGui::GetWindowDrawList()->AddRectFilled(bp, ImVec2(bp.x + 4.0f, bp.y + 32.f), tc.u_p1, 4.0f);
+            ImGui::GetWindowDrawList()->AddRectFilled(bp, ImVec2(bp.x + side_w - 16.f, bp.y + 36.f), (tc.u_p1 & 0x00ffffffu) | 0x38000000u, 8.0f);
+            ImGui::GetWindowDrawList()->AddRectFilled(bp, ImVec2(bp.x + 4.0f, bp.y + 36.f), tc.u_p1, 4.0f);
         }
-        if (ImGui::Selectable(TABS[t], act, 0, ImVec2(0, 32.0f))) g_ui.active_tab = t;
+        if (ImGui::Selectable(TABS[t], act, 0, ImVec2(0, 36.0f))) g_ui.active_tab = t;
     }
     ImGui::EndChild();
     ImGui::SameLine();
@@ -769,7 +786,6 @@ static void DrawMainMenu(int sw, int sh, const ThemeCols& tc) {
         UiIntSlider("Smoothing", &g_ui.smoothing, 0, 10, 1, "%d", tc);
         UiIntSlider("Aim FOV", &g_ui.aim_fov, 1, 180, 5, "%d deg", tc);
         UiToggle("Show FOV Circle", &g_ui.show_fov_circle, tc);
-        UiToggle("Show FOV Square", &g_ui.show_fov_square, tc);
         EndCard();
     } else if (g_ui.active_tab == 1) { // VISUALS
         BeginCard("PLAYER ESP", col_w, content_h, tc);
@@ -922,6 +938,12 @@ int wdb_ui_render(uint64_t canvas) {
         io.IniFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+        ImFontConfig cfg_m;
+        cfg_m.SizePixels = 18.0f; cfg_m.OversampleH = 1; cfg_m.OversampleV = 1; cfg_m.PixelSnapH = true;
+        g_font_main = io.Fonts->AddFontDefault(&cfg_m);
+        ImFontConfig cfg_p;
+        cfg_p.SizePixels = 26.0f; cfg_p.OversampleH = 1; cfg_p.OversampleV = 1; cfg_p.PixelSnapH = true;
+        g_font_pill = io.Fonts->AddFontDefault(&cfg_p);
         ImGuiStyle& st = ImGui::GetStyle();
         st.WindowRounding   = 12.0f;
         st.ChildRounding    = 10.0f;
@@ -930,15 +952,18 @@ int wdb_ui_render(uint64_t canvas) {
         st.PopupRounding    = 8.0f;
         st.WindowBorderSize = 1.4f;
         st.ChildBorderSize  = 1.0f;
-        st.ItemSpacing      = ImVec2(8.0f, 6.0f);
+        st.ItemSpacing      = ImVec2(8.0f, 7.0f);
         st.FramePadding     = ImVec2(8.0f, 5.0f);
-        wdb_log("GetSmackd2: Dear ImGui 1.91.9b context ready");
+        wdb_log("GetSmackd2: Dear ImGui 1.91.9b context ready (18px/26px)");
     }
 
     try_create_font_texture(wdb_get_pc());
     if (!g_font_tex) return 0;
 
     wdb_pull(&g_ui);
+    uint32_t pending_pulse = wdb_pop_menu_pulse();
+    if (pending_pulse && g_ui.menu_open) wdb_ui_menu_key(pending_pulse, (uint32_t)g_ui.pad_buttons);
+
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)sw, (float)sh);
     io.DeltaTime = 1.0f / 60.0f;
@@ -959,13 +984,20 @@ int wdb_ui_render(uint64_t canvas) {
 
     DrawEspLayer(sw, sh, tc, rb, s_plrs, nplr, s_world, nw);
     DrawHudOverlays(sw, sh, tc, rb, s_plrs, nplr, s_world, nw);
+    static int s_logged_menu = 0;
     if (g_ui.menu_open) {
+        if (!s_logged_menu) { wdb_log("GetSmackd2: drawing first MainMenu frame"); wdb_crash_snap("first_menu_begin"); }
         DrawMainMenu(sw, sh, tc);
         wdb_push(&g_ui);
     }
 
     ImGui::Render();
     render_draw_data(canvas, ImGui::GetDrawData());
+    if (g_ui.menu_open && !s_logged_menu) {
+        s_logged_menu = 1;
+        wdb_log("GetSmackd2: first MainMenu frame completed!");
+        wdb_crash_snap("first_menu_ok");
+    }
     return 1;
 }
 

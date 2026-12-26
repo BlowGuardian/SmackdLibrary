@@ -45,7 +45,7 @@ typedef struct {
 
     // Navigation & UI
     int menu_open, active_tab, pad_buttons;
-    int open_bind;          // 0=Share+Options, 1=Touchpad, 2=R1+Square, 3=L1+Options
+    int open_bind;          // 0=Multi (Touch+Opts / R1+Sq / L1+Opts), 1=Touchpad, 2=R1+Square, 3=L1+Options
     int theme;              // 0=#GetSmackd 2.0, 1=Cyber, 2=Crimson, 3=Emerald, 4=Violet
     int menu_scale, menu_bg_op;
     int wm_on, fps_show, open_radar, radar_size;
@@ -64,7 +64,6 @@ typedef struct {
     int smoothing;          // 0..10
     int aim_fov;            // 1..180 deg
     int show_fov_circle;
-    int show_fov_square;
 
     // Tab 2: VISUALS
     int esp_enabled;
@@ -142,8 +141,10 @@ int  wdb_project(double wx, double wy, double wz, int sw, int sh, double *sx, do
 
 // ImGui UI entrypoints provided by menu_ui.cpp
 int  wdb_ui_render(uint64_t canvas);
+uint32_t wdb_pop_menu_pulse(void);
 void wdb_ui_menu_key(uint32_t pulse, uint32_t buttons);
 int  wdb_ui_ready(void);
+void wdb_crash_snap(const char *tag);
 
 #ifdef __cplusplus
 }

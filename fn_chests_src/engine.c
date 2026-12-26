@@ -17,10 +17,12 @@ attr_public const char *g_pluginDesc    = "#GetSmackd 2.0 (Fortnite PS4)";
 attr_public const char *g_pluginAuth    = "#GetSmackd";
 attr_public uint32_t    g_pluginVersion = 0x00020000;
 
-#define BUILD_VER   "2.0"
-#define BUILD_TAG   "GETSMACKD-2.0 (CUSA07022 v05.31 Reconstructed + Organized Tabs + Rounded Pill)"
+#define BUILD_VER   "2.1"
+#define BUILD_TAG   "GETSMACKD-2.1 (CUSA07022 v05.31 Reconstructed + CrashLogs + CrispPill + RoundFOV)"
 #define BASE_DIR    "/data/GoldHEN/GetSmackd2"
 #define LOG_FILE    "/data/GoldHEN/GetSmackd2/log.txt"
+#define CRASH_FILE  "/data/GoldHEN/GetSmackd2/crash.txt"
+#define BOOT_FILE   "/data/GoldHEN/GetSmackd2/boot.txt"
 #define CFG_FILE    "/data/GoldHEN/GetSmackd2/config.cfg"
 #define START_DELAY_MS 22000ULL
 #define PAD_POLL_MS    16u
@@ -104,13 +106,26 @@ typedef void (*gvp_t)(void *, double *, double *);
 
 static volatile int g_hooked = 0, g_rendering = 0, g_busy = 0;
 static volatile uint64_t g_gt = 0;
-static uint64_t g_eng = 0, g_pc = 0, g_hud = 0, g_hud_vt = 0, g_hud_orig = 0, g_hud_slot = 0;
+static uint64_t g_eng = 0, g_pc = 0;
+typedef struct { uint64_t vt, slot, orig; } HudPatch;
+static HudPatch g_hpat[8];
 static uint64_t g_hud_cls = 0, g_ps_cls = 0, g_veh_cls = 0, g_actor_cls = 0, g_interact = 0;
 static uint64_t g_cfn_text = 0, g_cfn_line = 0, g_cfn_project = 0, g_font = 0, g_esp_cv = 0;
 static int g_super_off = 0x40;
 static int g_ingame = 0, g_live_fps = 0;
 static uint32_t g_chests_opened = 0, g_clover_rewards = 0;
 static uint64_t g_world_cur = 0;
+
+// ---- Signal-Free Flight Recorder & Crash Snapshot ----
+enum { PH_IDLE=0, PH_TICK, PH_PLR, PH_WORLD, PH_AIM, PH_MODS, PH_HUD, PH_UI, PH_MENU, PH_PAD, PH_STUB };
+static const char *const PH_NAMES[11] = { "IDLE", "TICK", "PLR", "WORLD", "AIM", "MODS", "HUD", "UI", "MENU", "PAD", "STUB" };
+static volatile int g_phase = PH_IDLE;
+static volatile const char *g_subphase = "init";
+static volatile uint64_t g_phase_since = 0;
+#define PE_RING 8
+static struct { uint64_t fn, self; } g_pe_ring[PE_RING];
+static volatile uint32_t g_pe_ri = 0;
+static volatile uint32_t g_pending_pulse = 0;
 
 // Mod State
 static WdbState g_cfg = {
@@ -145,7 +160,10 @@ static volatile uint32_t g_pad_neutralised = 0;
 static int32_t (*p_gethandle)(OrbisUserServiceUserId, int32_t, int32_t) = 0;
 static int32_t (*p_readstate)(int32_t, OrbisPadData *) = 0;
 static int32_t (*p_readstate_ext)(int32_t, uint32_t, OrbisPadData *) = 0;
-static int32_t (*p_rs_impl)(int32_t, OrbisPadData *, int32_t) = 0;
+static int32_t (*p_read_export)(int32_t, OrbisPadData *, int32_t) = 0;
+static int32_t (*p_read_ext)(int32_t, uint32_t, OrbisPadData *, int32_t) = 0;
+static int32_t (*volatile p_rs_impl)(int32_t, OrbisPadData *, int32_t) = 0;
+static int32_t (*volatile p_rd_impl)(int32_t, OrbisPadData *, int32_t, int32_t) = 0;
 static int g_pad_hooked = 0;
 static uint32_t g_fn_sp_l = 0, g_fn_sp_r = 0;
 static int g_supported_title = 0;
@@ -188,6 +206,70 @@ static void logf_(const char *fmt, ...) {
     buf[n++] = '\n'; buf[n] = 0;
     int fd = sceKernelOpen(LOG_FILE, 0x0001 | 0x0200 | 0x0008, 0666);
     if (fd >= 0) { sceKernelWrite(fd, buf, (size_t)n); sceKernelClose(fd); }
+}
+
+static inline void phase_set(int ph, const char *sub) {
+    g_phase = ph; g_subphase = sub; g_phase_since = now_ms();
+}
+static int c_app(char *dst, int pos, int cap, const char *s) {
+    if (!s) return pos;
+    while (*s && pos < cap - 1) dst[pos++] = *s++;
+    dst[pos] = 0; return pos;
+}
+static int c_hex(char *dst, int pos, int cap, uint64_t v) {
+    static const char H[] = "0123456789abcdef";
+    pos = c_app(dst, pos, cap, "0x");
+    int started = 0;
+    for (int sh = 60; sh >= 0; sh -= 4) {
+        int d = (int)((v >> sh) & 0xf);
+        if (d || started || sh == 0) { started = 1; if (pos < cap - 1) dst[pos++] = H[d]; }
+    }
+    return pos;
+}
+static int c_dec(char *dst, int pos, int cap, int64_t v) {
+    char tmp[24]; int tn = 0;
+    if (v < 0) { if (pos < cap - 1) dst[pos++] = '-'; v = -v; }
+    if (v == 0) tmp[tn++] = '0';
+    while (v > 0 && tn < (int)sizeof tmp) { tmp[tn++] = (char)('0' + (v % 10)); v /= 10; }
+    while (tn > 0 && pos < cap - 1) dst[pos++] = tmp[--tn];
+    return pos;
+}
+static void crash_snapshot(const char *tag, int also_log) {
+    static char buf[1024];
+    int p = 0, cap = (int)sizeof buf;
+    p = c_app(buf, p, cap, "==== FLIGHT "); p = c_app(buf, p, cap, BUILD_TAG);
+    p = c_app(buf, p, cap, " ====\ntag="); p = c_app(buf, p, cap, tag ? tag : "tick");
+    int phv = g_phase; if (phv < 0 || phv > PH_STUB) phv = 0;
+    const char *sp = (const char *)g_subphase; if (!sp) sp = "?";
+    p = c_app(buf, p, cap, " phase="); p = c_app(buf, p, cap, PH_NAMES[phv]);
+    p = c_app(buf, p, cap, " sub="); p = c_app(buf, p, cap, sp);
+    p = c_app(buf, p, cap, " ms="); p = c_dec(buf, p, cap, (int64_t)now_ms());
+    p = c_app(buf, p, cap, "\ningame="); p = c_dec(buf, p, cap, g_ingame);
+    p = c_app(buf, p, cap, " menu="); p = c_dec(buf, p, cap, g_cfg.menu_open);
+    p = c_app(buf, p, cap, " pad_hook="); p = c_dec(buf, p, cap, g_pad_hooked);
+    p = c_app(buf, p, cap, " pad_neut="); p = c_dec(buf, p, cap, (int64_t)g_pad_neutralised);
+    p = c_app(buf, p, cap, " plr="); p = c_dec(buf, p, cap, g_nplr);
+    p = c_app(buf, p, cap, " pc="); p = c_hex(buf, p, cap, g_pc);
+    p = c_app(buf, p, cap, "\npe_ring:");
+    uint32_t ri = g_pe_ri;
+    for (int k = 0; k < PE_RING; k++) {
+        uint32_t slot = (ri - PE_RING + (uint32_t)k) & (PE_RING - 1);
+        p = c_app(buf, p, cap, "\n  ["); p = c_dec(buf, p, cap, k);
+        p = c_app(buf, p, cap, "] fn="); p = c_hex(buf, p, cap, g_pe_ring[slot].fn);
+        p = c_app(buf, p, cap, " self="); p = c_hex(buf, p, cap, g_pe_ring[slot].self);
+    }
+    if (p < cap - 1) buf[p++] = '\n';
+    int fd = sceKernelOpen(CRASH_FILE, 0x0001 | 0x0200 | 0x0400, 0666);
+    if (fd >= 0) { sceKernelWrite(fd, buf, (size_t)p); sceKernelClose(fd); }
+    if (also_log) {
+        int lfd = sceKernelOpen(LOG_FILE, 0x0001 | 0x0200 | 0x0008, 0666);
+        if (lfd >= 0) { sceKernelWrite(lfd, buf, (size_t)p); sceKernelClose(lfd); }
+    }
+}
+void wdb_crash_snap(const char *tag) { crash_snapshot(tag, 1); }
+static void boot_mark(char c) {
+    int fd = sceKernelOpen(BOOT_FILE, 0x0001 | 0x0200 | 0x0400, 0666);
+    if (fd >= 0) { sceKernelWrite(fd, &c, 1); sceKernelClose(fd); }
 }
 
 static void call_pe2(uint64_t obj, uint64_t fn, void *params) {
@@ -1125,11 +1207,23 @@ void wdb_cfg_reset(void) {
 }
 
 // ---- HUD PostRender + Canvas + Input Hooks ----
+static uint64_t hud_orig_of(uint64_t vt) {
+    for (int i = 0; i < 8; i++) if (g_hpat[i].vt == vt && g_hpat[i].orig) return g_hpat[i].orig;
+    for (int i = 0; i < 8; i++) if (g_hpat[i].orig) return g_hpat[i].orig;
+    return 0;
+}
+static int hud_has_vt(uint64_t vt) {
+    for (int i = 0; i < 8; i++) if (g_hpat[i].vt == vt) return 1;
+    return 0;
+}
 static void hud_render_hook(void *self) {
     if (!plausible((uint64_t)self)) return;
-    if (g_hud_orig && readable(g_hud_orig, 8)) ((hud_render_t)g_hud_orig)(self);
+    uint64_t vt = frd64((uint64_t)self);
+    uint64_t orig = hud_orig_of(vt);
+    phase_set(PH_HUD, "hud_orig");
+    if (orig && readable(orig, 8)) ((hud_render_t)orig)(self);
     uint64_t cv = frd64((uint64_t)self + HUD_CANVAS);
-    if (!plausible(cv) || !obj_is_class(cv, "canvas")) return;
+    if (!plausible(cv) || !obj_is_class(cv, "canvas")) { phase_set(PH_IDLE, "hud_nocv"); return; }
 
     static uint64_t fps_t0 = 0; static int fps_c = 0;
     uint64_t now = now_ms(); fps_c++;
@@ -1137,37 +1231,54 @@ static void hud_render_hook(void *self) {
     else if (now - fps_t0 >= 500) { g_live_fps = (int)((fps_c * 1000ULL) / (now - fps_t0)); fps_c = 0; fps_t0 = now; }
 
     int sw, sh; wdb_get_cv_size(cv, &sw, &sh);
-    if (g_ingame) esp_prepare_cam(cv, sw, sh);
+    if (g_ingame) { phase_set(PH_HUD, "esp_cam"); esp_prepare_cam(cv, sw, sh); }
+    static int first_hud = 0;
+    if (!first_hud) { first_hud = 1; logf_("GetSmackd2: first HUD PostRender (%dx%d)", sw, sh); crash_snapshot("first_hud", 0); }
+    phase_set(PH_UI, g_cfg.menu_open ? "ui_menu" : "ui_hud");
     g_rendering = 1;
     wdb_ui_render(cv);
     g_rendering = 0;
+    phase_set(PH_IDLE, "hud_done");
 }
+
+static void pad_install_tapout(void);
 
 static void toggle_menu(const char *src) {
     g_cfg.menu_open = !g_cfg.menu_open;
     if (!g_cfg.menu_open) g_tapout_until = now_ms() + 350;
     logf_("GetSmackd2: menu %s (%s)", g_cfg.menu_open ? "OPEN" : "CLOSE", src);
+    crash_snapshot(g_cfg.menu_open ? "menu_open" : "menu_close", 0);
 }
 
 static void poll_share_options_gt(void) {
-    static int was_down = 0;
-    if (!g_pc || g_cfg.open_bind != 0 || !readable(A_FN_ISKEYDOWN, 8) || !fn_matches(A_FN_ISKEYDOWN, g_pc)) { was_down = 0; return; }
-    if (!g_fn_sp_l) g_fn_sp_l = find_fname_index("Gamepad_Special_Left");
-    if (!g_fn_sp_r) g_fn_sp_r = find_fname_index("Gamepad_Special_Right");
+    static int was_down = 0, s_sp_tries = 0;
+    static uint64_t s_last_poll = 0, s_last_find = 0;
+    if (!g_pc || g_cfg.open_bind != 0) { was_down = 0; return; }
+    uint64_t t = now_ms();
+    if (t - s_last_poll < 30) return;
+    s_last_poll = t;
+    if (!readable(A_FN_ISKEYDOWN, 8) || !fn_matches(A_FN_ISKEYDOWN, g_pc)) { was_down = 0; return; }
+    if ((!g_fn_sp_l || !g_fn_sp_r) && s_sp_tries < 3 && (t - s_last_find >= 2000)) {
+        s_sp_tries++; s_last_find = t;
+        if (!g_fn_sp_l) g_fn_sp_l = find_fname_index("Gamepad_Special_Left");
+        if (!g_fn_sp_r) g_fn_sp_r = find_fname_index("Gamepad_Special_Right");
+    }
     if (!g_fn_sp_l || !g_fn_sp_r) return;
     uint8_t p1[0x20] __attribute__((aligned(16))); memset(p1, 0, sizeof p1); *(uint32_t *)p1 = g_fn_sp_l;
     call_pe2(g_pc, A_FN_ISKEYDOWN, p1);
     uint8_t p2[0x20] __attribute__((aligned(16))); memset(p2, 0, sizeof p2); *(uint32_t *)p2 = g_fn_sp_r;
     call_pe2(g_pc, A_FN_ISKEYDOWN, p2);
     int down = (p1[0x18] && p2[0x18]) ? 1 : 0;
-    if (down && !was_down) toggle_menu("Share+Options");
+    if (down && !was_down) toggle_menu("Special_LR");
     was_down = down;
 }
 
 static void game_tick(void) {
     static uint64_t slow_t = 0;
     uint64_t t = now_ms();
+    phase_set(PH_TICK, "poll_keys");
     poll_share_options_gt();
+    if (g_cfg.menu_open && !g_pad_hooked) { phase_set(PH_PAD, "tapout_gt"); pad_install_tapout(); }
 
     uint64_t pw = pawn_fast();
     uint64_t lvl = g_pc ? frd64(g_pc + OBJ_OUTER) : 0;
@@ -1176,10 +1287,12 @@ static void game_tick(void) {
     if (now_ig != g_ingame) {
         g_ingame = now_ig; g_nplr = 0; g_nchests = 0; g_nvehs = 0; g_silent_ok = 0;
         logf_("GetSmackd2: state -> %s (pc=%lx w=%lx)", g_ingame ? "IN-GAME" : "LOBBY", g_pc, w);
+        crash_snapshot(g_ingame ? "enter_game" : "enter_lobby", 0);
     }
 
     if (t - slow_t > 2000) {
         slow_t = t;
+        phase_set(PH_TICK, "resolve_pc");
         if (resolve_pc()) {
             resolve_runtime_assets();
             for (int i = 0; i < 3; i++) {
@@ -1187,11 +1300,14 @@ static void game_tick(void) {
                 uint64_t h = frd64(g_pc + HOFF[i]);
                 if (plausible(h) && g_hud_cls && is_sub_of(frd64(h + OBJ_CLASS), g_hud_cls)) {
                     uint64_t vt = frd64(h);
-                    if (vt != g_hud_vt && readable(vt + HUD_RENDER_SLOT, 8)) {
+                    if (!hud_has_vt(vt) && readable(vt + HUD_RENDER_SLOT, 8)) {
                         uint64_t cur = frd64(vt + HUD_RENDER_SLOT);
-                        if (cur != (uint64_t)&hud_render_hook && patch_qword(vt + HUD_RENDER_SLOT, (uint64_t)&hud_render_hook, &g_hud_orig)) {
-                            g_hud = h; g_hud_vt = vt; g_hud_slot = vt + HUD_RENDER_SLOT;
-                            logf_("GetSmackd2: hooked AHUD::PostRender vt=%lx", vt);
+                        uint64_t orig = 0;
+                        if (cur != (uint64_t)&hud_render_hook && patch_qword(vt + HUD_RENDER_SLOT, (uint64_t)&hud_render_hook, &orig)) {
+                            for (int s = 0; s < 8; s++) {
+                                if (!g_hpat[s].vt) { g_hpat[s].vt = vt; g_hpat[s].slot = vt + HUD_RENDER_SLOT; g_hpat[s].orig = orig; break; }
+                            }
+                            logf_("GetSmackd2: hooked AHUD::PostRender vt=%lx orig=%lx", vt, orig);
                         }
                     }
                     break;
@@ -1208,11 +1324,12 @@ static void game_tick(void) {
         }
     }
 
-    if (!g_ingame) return;
-    refresh_players();
-    refresh_world();
-    aim_tick();
-    mods_tick();
+    if (!g_ingame) { phase_set(PH_IDLE, "lobby"); return; }
+    phase_set(PH_PLR, "refresh_players");   refresh_players();
+    phase_set(PH_WORLD, "refresh_world");   refresh_world();
+    phase_set(PH_AIM, "aim_tick");          aim_tick();
+    phase_set(PH_MODS, "mods_tick");        mods_tick();
+    phase_set(PH_IDLE, "tick_done");
 }
 
 static void pe_hook(void *self, void *fn, void *params) {
@@ -1226,6 +1343,7 @@ static void pe_hook(void *self, void *fn, void *params) {
         g_gt = tid[b]; memset(tid, 0, sizeof tid); memset(tcnt, 0, sizeof tcnt); tcalls = 0;
     }
     if (g_gt && me == g_gt && __atomic_exchange_n(&g_busy, 1, __ATOMIC_ACQ_REL) == 0) {
+        g_pe_ring[g_pe_ri++ & (PE_RING - 1)] = (typeof(g_pe_ring[0])){ (uint64_t)fn, (uint64_t)self };
         game_tick();
         __atomic_store_n(&g_busy, 0, __ATOMIC_RELEASE);
     }
@@ -1235,22 +1353,108 @@ static void pe_hook(void *self, void *fn, void *params) {
     ((pe_fn_t)g_pe_stub)(self, fn, params);
     if (g_gt && me == g_gt) projectile_tp_pe((uint64_t)self);
 
-    // Track Clover Event Rewards (BPS_Event_PrizeEarned)
+    // Track Clover Event Rewards (BPS_Event_PrizeEarned) with safe 1-time cached NamePool lookup
     if (g_ingame && plausible((uint64_t)fn)) {
-        static uint32_t s_prize_fn = 0;
-        if (!s_prize_fn) s_prize_fn = find_fname_index("BPS_Event_PrizeEarned");
+        static uint32_t s_prize_fn = 0; static int s_prize_tries = 0; static uint64_t s_prize_t = 0;
+        if (!s_prize_fn && s_prize_tries < 2) {
+            uint64_t t = now_ms();
+            if (t - s_prize_t >= 5000) { s_prize_t = t; s_prize_tries++; s_prize_fn = find_fname_index("BPS_Event_PrizeEarned"); }
+        }
         if (s_prize_fn && (uint32_t)frd64((uint64_t)fn + OBJ_NAME) == s_prize_fn) g_clover_rewards++;
     }
 }
 
-// ---- libScePad Reader + Tapout ----
-static int32_t pad_rs_hook(int32_t h, OrbisPadData *d, int32_t a) {
-    int32_t r = p_rs_impl ? p_rs_impl(h, d, a) : -1;
-    if (r == 0 && d && (g_cfg.menu_open || now_ms() < g_tapout_until)) {
-        d->buttons &= 0x00000000u; d->leftStick.x = 128; d->leftStick.y = 128; d->rightStick.x = 128; d->rightStick.y = 128;
+// ---- libScePad Reader + Safe 16-byte Stub Tapout ----
+static int tapout_active(void) { return g_cfg.menu_open || (g_tapout_until && now_ms() < g_tapout_until); }
+static void pad_neutral(OrbisPadData *d) {
+    d->buttons = 0;
+    d->leftStick.x = 128; d->leftStick.y = 128;
+    d->rightStick.x = 128; d->rightStick.y = 128;
+    d->analogButtons.l2 = 0; d->analogButtons.r2 = 0;
+    d->touch.fingers = 0;
+}
+static int32_t pad_rs_common(int32_t h, OrbisPadData *d, int32_t ext) {
+    int32_t r = p_rs_impl ? p_rs_impl(h, d, ext) : -1;
+    if (r == 0 && d && tapout_active()) { pad_neutral(d); g_pad_neutralised++; }
+    return r;
+}
+static int32_t pad_rd_common(int32_t h, OrbisPadData *d, int32_t n, int32_t ext) {
+    int32_t r = p_rd_impl ? p_rd_impl(h, d, n, ext) : -1;
+    if (r >= 0 && d && tapout_active()) {
+        int32_t k = (n > 0 && n <= ORBIS_PAD_MAX_DATA_NUM) ? n : 1;
+        for (int32_t i = 0; i < k; i++) pad_neutral(d + i);
         g_pad_neutralised++;
     }
     return r;
+}
+static int32_t pad_rs_hook(int32_t h, OrbisPadData *d) { return pad_rs_common(h, d, 0); }
+static int32_t pad_rsx_hook(int32_t h, OrbisPadData *d) { return pad_rs_common(h, d, 1); }
+static int32_t pad_rd_hook(int32_t h, OrbisPadData *d, int32_t n) { return pad_rd_common(h, d, n, 0); }
+static int32_t pad_rdx_hook(int32_t h, OrbisPadData *d, int32_t n) { return pad_rd_common(h, d, n, 1); }
+
+typedef struct { uint64_t impl; int kind, ext; } pad_stub_t;
+static int pad_parse_stub(uint64_t addr, pad_stub_t *out) {
+    if (!addr || !readable(addr, 16)) return 0;
+    const uint8_t *p = (const uint8_t *)addr;
+    int kind, ext; uint64_t at;
+    if (p[0] == 0x31 && p[1] == 0xd2) { kind = 0; ext = 0; at = addr + 2; }
+    else if (p[0] == 0x31 && p[1] == 0xc9) { kind = 1; ext = 0; at = addr + 2; }
+    else if (p[0] == 0xba && p[1] == 1 && p[2] == 0 && p[3] == 0 && p[4] == 0) { kind = 0; ext = 1; at = addr + 5; }
+    else if (p[0] == 0xb9 && p[1] == 1 && p[2] == 0 && p[3] == 0 && p[4] == 0) { kind = 1; ext = 1; at = addr + 5; }
+    else return 0;
+    if (!readable(at, 5) || *(const uint8_t *)at != 0xe9) return 0;
+    int32_t rel; memcpy(&rel, (const void *)(at + 1), 4);
+    uint64_t impl = at + 5 + (int64_t)rel;
+    if (!readable(impl, 16)) return 0;
+    out->impl = impl; out->kind = kind; out->ext = ext;
+    return 1;
+}
+static int pad_write_stub(uint64_t addr, void *hook) {
+    if (addr & 7) return 0;
+    const uint8_t *p = (const uint8_t *)addr;
+    int jmp_end = (p[0] == 0x31) ? 7 : 10;
+    if (jmp_end <= 8) {
+        if (!patch_qword(addr + 8, (uint64_t)hook, 0)) return 0;
+        if (!patch_qword(addr, 0x90900000000225ffULL, 0)) return 0;
+    } else {
+        uint8_t patch[16]; memset(patch, 0x90, sizeof patch);
+        patch[0] = 0xff; patch[1] = 0x25; memcpy(patch + 6, &hook, 8);
+        if (!patch_bytes(addr, patch, sizeof patch)) return 0;
+    }
+    return 1;
+}
+static void pad_install_tapout(void) {
+    if (g_pad_hooked || !p_readstate) return;
+    g_pad_hooked = 1;
+    uint64_t cand[12]; int nc = 0;
+    uint64_t rs0 = (uint64_t)p_readstate, rd0 = (uint64_t)p_read_export;
+    for (int i = 0; i < 4; i++) cand[nc++] = rs0 + (uint64_t)i * 0x10;
+    if (rd0) for (int i = 0; i < 4; i++) cand[nc++] = rd0 + (uint64_t)i * 0x10;
+    if (p_readstate_ext) cand[nc++] = (uint64_t)p_readstate_ext;
+    if (p_read_ext) cand[nc++] = (uint64_t)p_read_ext;
+
+    uint64_t impl_state = 0, impl_count = 0;
+    pad_stub_t s;
+    if (pad_parse_stub(rs0, &s)) { if (s.kind == 0) impl_state = s.impl; else impl_count = s.impl; }
+    if (rd0 && pad_parse_stub(rd0, &s)) { if (s.kind == 0) impl_state = s.impl; else impl_count = s.impl; }
+    if (!impl_state && !impl_count) { logf_("tapout: no 16-byte pad stub found (rs=%p)", p_readstate); return; }
+
+    int n = 0;
+    for (int i = 0; i < nc; i++) {
+        int dup = 0; for (int j = 0; j < i; j++) if (cand[j] == cand[i]) dup = 1;
+        if (dup || !pad_parse_stub(cand[i], &s)) continue;
+        if (s.impl != (s.kind == 0 ? impl_state : impl_count)) continue;
+        if (s.kind == 0) p_rs_impl = (int32_t (*)(int32_t, OrbisPadData *, int32_t))s.impl;
+        else             p_rd_impl = (int32_t (*)(int32_t, OrbisPadData *, int32_t, int32_t))s.impl;
+        void *hook = (s.kind == 0) ? (s.ext ? (void *)&pad_rsx_hook : (void *)&pad_rs_hook)
+                                   : (s.ext ? (void *)&pad_rdx_hook : (void *)&pad_rd_hook);
+        if (pad_write_stub(cand[i], hook)) n++;
+    }
+    logf_("tapout: %d stubs patched (rs=%lx rd=%lx)", n, (uint64_t)p_rs_impl, (uint64_t)p_rd_impl);
+}
+
+uint32_t wdb_pop_menu_pulse(void) {
+    return __atomic_exchange_n(&g_pending_pulse, 0, __ATOMIC_ACQ_REL);
 }
 
 static void pad_init_and_tick(void) {
@@ -1260,9 +1464,12 @@ static void pad_init_and_tick(void) {
             for (size_t i = 0; i < n; i++) {
                 OrbisKernelModuleInfo mi; memset(&mi, 0, sizeof mi); mi.size = sizeof mi;
                 if (sceKernelGetModuleInfo(mods[i], &mi) == 0 && strstri(mi.name, "libScePad")) {
-                    void *p = 0, *pg = 0;
+                    void *p = 0, *pg = 0, *prd = 0, *prse = 0, *prde = 0;
                     if (sceKernelDlsym(mods[i], "scePadReadState", &p) == 0) p_readstate = (int32_t (*)(int32_t, OrbisPadData *))p;
                     if (sceKernelDlsym(mods[i], "scePadGetHandle", &pg) == 0) p_gethandle = (int32_t (*)(OrbisUserServiceUserId, int32_t, int32_t))pg;
+                    if (sceKernelDlsym(mods[i], "scePadRead", &prd) == 0) p_read_export = (int32_t (*)(int32_t, OrbisPadData *, int32_t))prd;
+                    if (sceKernelDlsym(mods[i], "scePadReadStateExt", &prse) == 0) p_readstate_ext = (int32_t (*)(int32_t, uint32_t, OrbisPadData *))prse;
+                    if (sceKernelDlsym(mods[i], "scePadReadExt", &prde) == 0) p_read_ext = (int32_t (*)(int32_t, uint32_t, OrbisPadData *, int32_t))prde;
                     break;
                 }
             }
@@ -1270,6 +1477,7 @@ static void pad_init_and_tick(void) {
         OrbisUserServiceUserId uid = 0;
         if (p_gethandle && sceUserServiceGetInitialUser(&uid) == 0) g_pad = p_gethandle(uid, 0, 0);
         if (g_pad < 0 || !p_readstate) return;
+        logf_("GetSmackd2: pad handle=%d rs=%p", g_pad, p_readstate);
     }
 
     OrbisPadData d; memset(&d, 0, sizeof d);
@@ -1289,41 +1497,34 @@ static void pad_init_and_tick(void) {
     static int prev_open = 0;
     uint32_t edge = d.buttons & ~prev_btn; prev_btn = d.buttons;
 
+    // Default Multi-Bind: R1+Square OR L1+Options OR Touchpad+Options OR Intercept(Share)+Options
+    int combo_r1sq = ((d.buttons & (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_SQUARE)) == (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_SQUARE));
+    int combo_l1op = ((d.buttons & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_OPTIONS)) == (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_OPTIONS));
+    int combo_tpop = ((d.buttons & ORBIS_PAD_BUTTON_OPTIONS) && (d.buttons & (ORBIS_PAD_BUTTON_TOUCH_PAD | 0x80000000u)));
     int open_hit = 0;
-    if (g_cfg.open_bind == 0)      open_hit = ((d.buttons & ORBIS_PAD_BUTTON_OPTIONS) && (d.buttons & (ORBIS_PAD_BUTTON_TOUCH_PAD | 0x80000000u))) ? 1 : 0;
+    if (g_cfg.open_bind == 0)      open_hit = (combo_r1sq || combo_l1op || combo_tpop) ? 1 : 0;
     else if (g_cfg.open_bind == 1) open_hit = (d.buttons & ORBIS_PAD_BUTTON_TOUCH_PAD) ? 1 : 0;
-    else if (g_cfg.open_bind == 2) open_hit = ((d.buttons & (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_SQUARE)) == (ORBIS_PAD_BUTTON_R1 | ORBIS_PAD_BUTTON_SQUARE)) ? 1 : 0;
-    else if (g_cfg.open_bind == 3) open_hit = ((d.buttons & (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_OPTIONS)) == (ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_OPTIONS)) ? 1 : 0;
+    else if (g_cfg.open_bind == 2) open_hit = combo_r1sq ? 1 : 0;
+    else if (g_cfg.open_bind == 3) open_hit = combo_l1op ? 1 : 0;
+
     int toggled = 0;
-    if (open_hit && !prev_open) { toggle_menu("PadCombo"); toggled = 1; }
+    if (open_hit && !prev_open) { toggle_menu(combo_r1sq ? "R1+Sq" : (combo_l1op ? "L1+Opts" : "PadCombo")); toggled = 1; }
     prev_open = open_hit;
 
     if (g_cfg.menu_open && !toggled) {
-        if (!g_pad_hooked && p_readstate) {
-            g_pad_hooked = 1;
-            uint64_t stub = (uint64_t)p_readstate;
-            if (readable(stub, 16) && *(volatile uint16_t *)stub == 0x25ff) {
-                uint64_t impl = *(volatile uint64_t *)(stub + 6);
-                if (plausible(impl)) {
-                    p_rs_impl = (int32_t (*)(int32_t, OrbisPadData *, int32_t))impl;
-                    uint8_t jmp[14] = { 0xff, 0x25, 0,0,0,0 }; uint64_t dst = (uint64_t)&pad_rs_hook;
-                    memcpy(jmp + 6, &dst, 8);
-                    patch_bytes(stub, jmp, 14);
-                }
-            }
-        }
         const uint32_t rmask = ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT | ORBIS_PAD_BUTTON_RIGHT;
         uint32_t pulse = edge, held = d.buttons & rmask; uint64_t now = now_ms();
         if (edge & rmask) { rep_btn = edge & rmask; rep_next = now + 260; }
         else if (held & rep_btn) { if (now >= rep_next) { pulse |= rep_btn; rep_next = now + 75; } }
         else rep_btn = 0;
-        if (pulse && wdb_ui_ready()) wdb_ui_menu_key(pulse, d.buttons);
+        if (pulse) __atomic_fetch_or(&g_pending_pulse, pulse, __ATOMIC_RELAXED);
     } else rep_btn = 0;
 }
 
 static void *worker_thread(void *arg) {
     (void)arg;
     uint64_t start = now_ms() + START_DELAY_MS;
+    static uint64_t last_stall = 0;
     for (;;) {
         sceKernelUsleep(PAD_POLL_MS * 1000);
         if (!g_hooked && now_ms() >= start) {
@@ -1334,8 +1535,14 @@ static void *worker_thread(void *arg) {
                 if (g_pe_stub) {
                     g_hooked = 1;
                     logf_("GetSmackd2: ProcessEvent detour ok (%p)", g_pe_stub);
+                    crash_snapshot("hooked", 0);
                 }
             }
+        }
+        int ph = g_phase;
+        if (ph != PH_IDLE && g_phase_since && now_ms() - g_phase_since > 1200 && now_ms() - last_stall > 3000) {
+            last_stall = now_ms();
+            crash_snapshot("watchdog_stall", 1);
         }
         pad_init_and_tick();
     }
@@ -1345,22 +1552,25 @@ static void *worker_thread(void *arg) {
 int32_t attr_public plugin_load(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
     sceKernelMkdir(BASE_DIR, 0777);
+    boot_mark('A');
     struct proc_info pi;
     if (sys_sdk_proc_info(&pi) != 0) return 0;
     g_supported_title = (!strcmp(pi.titleid, "CUSA07022") || !strcmp(pi.titleid, "CUSA07669") || !strcmp(pi.titleid, "CUSA07822"));
-    logf_("==== #GetSmackd 2.0 (%s v%s) ====", pi.titleid, pi.version);
+    logf_("==== #GetSmackd %s (%s v%s) ====", BUILD_VER, pi.titleid, pi.version);
+    crash_snapshot("boot", 0);
     if (!g_supported_title) { logf_("Title %s unsupported", pi.titleid); return 0; }
 
     wdb_cfg_load();
-    Notify(TEX_ICON_SYSTEM, "#GetSmackd 2.0 Loaded! Share+Options = Menu");
+    Notify(TEX_ICON_SYSTEM, "#GetSmackd 2.1 Loaded! R1+Square or L1+Options = Menu");
     OrbisPthread t1;
     scePthreadCreate(&t1, NULL, worker_thread, NULL, "getsmackd2_w");
+    boot_mark('F');
     return 0;
 }
 
 int32_t attr_public plugin_unload(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
-    if (g_hud_slot && g_hud_orig) patch_qword(g_hud_slot, g_hud_orig, 0);
+    for (int i = 0; i < 8; i++) if (g_hpat[i].slot && g_hpat[i].orig) patch_qword(g_hpat[i].slot, g_hpat[i].orig, 0);
     if (g_pc && g_gvp_orig) {
         uint64_t vt = frd64(g_pc);
         if (plausible(vt)) patch_qword(vt + 0x7e8, (uint64_t)g_gvp_orig, 0);
