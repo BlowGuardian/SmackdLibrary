@@ -12,6 +12,7 @@ struct Paths {
     std::string homeDir = "/data/SmackdModLoader";
     std::string modsDir = "/data/SmackdModLoader/mods";
     std::string goldhenDir = "/data/GoldHEN";
+    std::string userDownload = "/user/download";
     std::string userAppmeta = "/user/appmeta";
     std::string privAppmeta = "/system_data/priv/appmeta";
 
@@ -84,6 +85,11 @@ bool SetModEnabled(const Paths& paths, const std::string& titleId,
 
 // Recursively copies a folder (files only, symlinks skipped). Used for the bundled #Get Smackd menu.
 bool CopyDirectoryTree(const std::string& src, const std::string& dst);
+
+// Deletes Fortnite HWID tracking download0*.dat files under /user/download/<TID>/
+// across all Fortnite regions (US/EU/JP + activeTitleId).
+bool UnbanFortniteHwid(const Paths& paths, const std::string& activeTitleId,
+                       std::string& outDetails, std::string& outErr);
 
 // Decompresses and extracts a .tar.gz archive into dstDir (blocks path traversal and symlinks).
 bool ExtractTarGz(const std::string& targzBytes, const std::string& dstDir, std::string& outErr);

@@ -378,6 +378,7 @@ bool RewritePluginsIni(const Paths& paths, const std::string& titleId,
     } else if (IsFortniteTitleId(titleId)) {
         targetIds.insert("CUSA07022");
         targetIds.insert("CUSA07669");
+        targetIds.insert("CUSA07822");
     }
 
     std::vector<IniBlock> out;
@@ -583,8 +584,8 @@ bool IsGtaTitleId(const std::string& s) {
 }
 
 bool IsFortniteTitleId(const std::string& s) {
-    // Fortnite US / EU title IDs.
-    return s == "CUSA07022" || s == "CUSA07669";
+    // Fortnite US / EU / JP title IDs.
+    return s == "CUSA07022" || s == "CUSA07669" || s == "CUSA07822";
 }
 
 bool IsPluginFileName(const std::string& s) {
@@ -670,7 +671,7 @@ std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
             }
         }
     } else if (IsFortniteTitleId(titleId)) {
-        for (const char* tid : {"CUSA07022", "CUSA07669"}) {
+        for (const char* tid : {"CUSA07022", "CUSA07669", "CUSA07822"}) {
             const std::string extra = paths.modsDir + "/" + tid;
             if (titleId != tid && std::find(dirs.begin(), dirs.end(), extra) == dirs.end()) {
                 dirs.push_back(extra);
@@ -939,6 +940,52 @@ bool ModMatchesFilter(const ModEntry& mod, ModFilter filter) {
 
 bool CopyDirectoryTree(const std::string& src, const std::string& dst) {
     return CopyDirMerge(src, dst);
+}
+
+bool UnbanFortniteHwid(const Paths& paths, const std::string& activeTitleId,
+                       std::string& outDetails, std::string& outErr) {
+    outDetails.clear();
+    outErr.clear();
+
+    std::vector<std::string> tids = {"CUSA07022", "CUSA07669", "CUSA07822"};
+    if (IsValidTitleId(activeTitleId) &&
+        std::find(tids.begin(), tids.end(), activeTitleId) == tids.end()) {
+        tids.push_back(activeTitleId);
+    }
+
+    static const char* const kFiles[] = {
+        "download0.dat",
+        "download0_info.dat",
+        "download0_infomation.dat",
+        "download0_information.dat",
+    };
+
+    std::vector<std::string> deleted;
+    for (const std::string& tid : tids) {
+        const std::string dir = paths.userDownload + "/" + tid;
+        for (const char* fname : kFiles) {
+            const std::string full = dir + "/" + fname;
+            if (!FileExists(full)) continue;
+            if (std::remove(full.c_str()) != 0) {
+                outErr = "Failed to delete " + full;
+                LogMessage(LogLevel::Warn, "Fortnite HWID unban failed: %s", outErr.c_str());
+                return false;
+            }
+            LogMessage(LogLevel::Info, "Fortnite HWID unban: deleted %s", full.c_str());
+            deleted.push_back(tid + "/" + fname);
+        }
+    }
+
+    if (deleted.empty()) {
+        outDetails = "No download0*.dat files found in " + paths.userDownload + " (already clean).";
+    } else {
+        outDetails = "Deleted " + std::to_string(deleted.size()) + " file(s): ";
+        for (size_t i = 0; i < deleted.size(); ++i) {
+            if (i > 0) outDetails += ", ";
+            outDetails += deleted[i];
+        }
+    }
+    return true;
 }
 
 namespace {

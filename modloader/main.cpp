@@ -89,7 +89,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.27";
+constexpr const char* kAppVersion = "01.28";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -134,6 +134,9 @@ struct Ui {
     std::string updMsg;
     bool updDismissed = false;
     uint32_t syncGenSeen = 0;
+    bool unbanModalOpen = false;
+    bool unbanModalOk = false;
+    std::string unbanDetails;
 };
 
 // ---- App update check and in-app PKG download ----
@@ -764,6 +767,50 @@ void DrawUpdateModal(Canvas& c, const Ui& ui) {
     }
 }
 
+void DrawUnbanModal(Canvas& c, const Ui& ui) {
+    c.FillRect(0, 0, 1920, 1080, pal::kBg0, 240);
+    const int x = 360;
+    const int y = 260;
+    const int w = 1200;
+    const int h = 520;
+    c.FillRoundedRect(x, y, w, h, 18, pal::kBg1, 255);
+    c.StrokeRoundedRect(x, y, w, h, 18, 2, ui.unbanModalOk ? pal::kOk : pal::kErr);
+    const int tx = x + 48;
+    const int tw = w - 96;
+    int ty = y + 72;
+
+    if (ui.unbanModalOk) {
+        c.DrawText("BOOM Unbanned!  ·  Fortnite HWID Clean", tx, ty, 36, pal::kOk, tw);
+        ty += 64;
+        const std::vector<std::string> msgLines = WrapLines(
+            c,
+            "You Have Been Un HWID Banned. Please Make A New Playstation Account "
+            "(dont worry activate you psn account as primary playstation and your new account will have PS Plus ! <3",
+            tw, 24, 5);
+        for (const auto& line : msgLines) {
+            c.DrawText(line, tx, ty, 24, pal::kText, tw);
+            ty += 38;
+        }
+        ty += 22;
+        const std::vector<std::string> detLines = WrapLines(c, ui.unbanDetails, tw, 18, 3);
+        for (const auto& line : detLines) {
+            c.DrawText(line, tx, ty, 18, pal::kSub, tw);
+            ty += 28;
+        }
+    } else {
+        c.DrawText("FORTNITE UNBAN FAILED", tx, ty, 36, pal::kErr, tw);
+        ty += 68;
+        const std::vector<std::string> errLines = WrapLines(
+            c, ui.unbanDetails.empty() ? std::string("Could not delete download0 files.") : ui.unbanDetails,
+            tw, 22, 4);
+        for (const auto& line : errLines) {
+            c.DrawText(line, tx, ty, 22, pal::kText, tw);
+            ty += 34;
+        }
+    }
+    c.DrawText("Cross or Circle: Close", tx, y + h - 42, 24, pal::kCyan, tw);
+}
+
 void DrawUi(Canvas& c, const Ui& ui) {
     c.Clear(pal::kBg0);
 
@@ -843,13 +890,27 @@ void DrawUi(Canvas& c, const Ui& ui) {
 
     if (!ui.games.empty()) {
         const ml::GameEntry& g = ui.games[static_cast<size_t>(ui.gameSel)];
-        c.DrawText(g.name, kRightX + 28, kPanelTop + 46, 30, pal::kText, kRightW - 56);
+        const bool isFortnite = ml::IsFortniteTitleId(g.titleId);
+        const int headerMaxW = isFortnite ? (kRightW - 310) : (kRightW - 56);
+        c.DrawText(g.name, kRightX + 28, kPanelTop + 46, 30, pal::kText, headerMaxW);
 
         const std::string ver = g.version.empty() ? std::string("?") : g.version;
         std::string meta = g.titleId + "  ·  version " + ver + "  ·  " +
                            std::to_string(ui.mods.size()) + (ui.mods.size() == 1 ? " mod" : " mods");
         if (g.enabledCount > 0) meta += "  ·  " + std::to_string(g.enabledCount) + " on";
-        c.DrawText(meta, kRightX + 28, kPanelTop + 76, 17, pal::kSub, kRightW - 56);
+        c.DrawText(meta, kRightX + 28, kPanelTop + 76, 17, pal::kSub, headerMaxW);
+
+        if (isFortnite) {
+            const int btnW = 246;
+            const int btnH = 42;
+            const int btnX = kRightX + kRightW - 28 - btnW;
+            const int btnY = kPanelTop + 22;
+            c.FillRoundedRect(btnX, btnY, btnW, btnH, 10, pal::kPink, 255);
+            c.StrokeRoundedRect(btnX, btnY, btnW, btnH, 10, 1, pal::kPinkSoft);
+            const char* lbl = "R2: HWID UNBAN";
+            const int lw = c.MeasureText(lbl, 18);
+            c.DrawText(lbl, btnX + (btnW - lw) / 2, btnY + 28, 18, pal::kDarkText, btnW);
+        }
 
         // Filter tabs: ALL / STORY ONLY / ONLINE / TOOLS
         int tabX = kRightX + 28;
@@ -988,15 +1049,27 @@ void DrawUi(Canvas& c, const Ui& ui) {
         c.DrawText(ui.status, 64, 996, 20, ui.statusColor, 1792);
     }
     c.FillRect(48, 1012, 1824, 1, pal::kBorder);
-    c.DrawText("D-pad: Move   Cross: Open / Toggle   Square: Start game   Triangle: Refresh   L1 / R1: Filter   Circle: Back / Exit",
-               64, 1046, 18, pal::kMuted, 1800);
+    const bool isFortniteFooter = !ui.games.empty() && ml::IsFortniteTitleId(ui.games[static_cast<size_t>(ui.gameSel)].titleId);
+    const std::string footerText = std::string("D-pad: Move   Cross: Open / Toggle   Square: Start game   Triangle: Refresh   L1 / R1: Filter") +
+                                   (isFortniteFooter ? "   R2: HWID Unban" : "") +
+                                   "   Circle: Back / Exit";
+    c.DrawText(footerText, 64, 1046, 18, pal::kMuted, 1800);
 
-    if (!ui.updDismissed && (ui.updAvailable || ui.updDownloading || ui.updDone || ui.updFailed)) {
+    if (ui.unbanModalOpen) {
+        DrawUnbanModal(c, ui);
+    } else if (!ui.updDismissed && (ui.updAvailable || ui.updDownloading || ui.updDone || ui.updFailed)) {
         DrawUpdateModal(c, ui);
     }
 }
 
 bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton button) {
+    if (ui.unbanModalOpen) {
+        if (button == PadButton::Cross || button == PadButton::Circle) {
+            ui.unbanModalOpen = false;
+        }
+        return true;
+    }
+
     // Update popup takes all input while it is open.
     if (!ui.updDismissed && (ui.updAvailable || ui.updDownloading || ui.updDone || ui.updFailed)) {
         if (ui.updDownloading) return true;
@@ -1109,6 +1182,19 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
         } else {
             SetStatus(ui, "ERROR: " + err, pal::kErr);
         }
+        return true;
+    }
+    if (button == PadButton::R2) {
+        if (ui.games.empty()) return true;
+        const ml::GameEntry g = ui.games[static_cast<size_t>(ui.gameSel)];
+        if (!ml::IsFortniteTitleId(g.titleId)) return true;
+        std::string details, err;
+        const bool ok = ml::UnbanFortniteHwid(ui.paths, g.titleId, details, err);
+        ui.unbanModalOpen = true;
+        ui.unbanModalOk = ok;
+        ui.unbanDetails = ok ? details : err;
+        SetStatus(ui, ok ? "BOOM Unbanned! Create a new PlayStation account and set Primary PS4." : ("ERROR: " + err),
+                  ok ? pal::kOk : pal::kErr);
         return true;
     }
     return true;
@@ -1311,7 +1397,7 @@ int RunModLoader(const SystemAssets& assets) {
         static const PadButton kOrder[] = {
             PadButton::Cross, PadButton::Square, PadButton::Triangle, PadButton::Circle,
             PadButton::Options, PadButton::Left, PadButton::Right, PadButton::Up, PadButton::Down,
-            PadButton::L1, PadButton::R1
+            PadButton::L1, PadButton::R1, PadButton::L2, PadButton::R2
         };
         for (PadButton b : kOrder) {
             if ((edge & static_cast<uint32_t>(b)) == 0) continue;
@@ -1334,7 +1420,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.27 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.28 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

@@ -734,6 +734,30 @@ int main() {
             CHECK(ReadWholeFile(sp.homeDir + "/fps_enabled.txt", fpsFlag));
             CHECK(fpsFlag == "0\n");
         }
+
+        // Fortnite HWID unban must delete download0*.dat across all regions without touching other games.
+        sp.userDownload = base + "/user_download";
+        CHECK(EnsureDirectoryTree(sp.userDownload + "/CUSA07022"));
+        CHECK(EnsureDirectoryTree(sp.userDownload + "/CUSA07669"));
+        CHECK(EnsureDirectoryTree(sp.userDownload + "/CUSA07822"));
+        CHECK(EnsureDirectoryTree(sp.userDownload + "/CUSA00419"));
+        Write(sp.userDownload + "/CUSA07022/download0.dat", "us-0");
+        Write(sp.userDownload + "/CUSA07022/download0_info.dat", "us-info");
+        Write(sp.userDownload + "/CUSA07669/download0.dat", "eu-0");
+        Write(sp.userDownload + "/CUSA07669/download0_infomation.dat", "eu-info");
+        Write(sp.userDownload + "/CUSA07822/download0_information.dat", "jp-info");
+        Write(sp.userDownload + "/CUSA00419/download0.dat", "keep-gta");
+        std::string uDetails, uErr;
+        CHECK(ml::UnbanFortniteHwid(sp, "CUSA07022", uDetails, uErr));
+        CHECK(uDetails.find("Deleted 5 file(s)") != std::string::npos);
+        CHECK(!FileExists(sp.userDownload + "/CUSA07022/download0.dat"));
+        CHECK(!FileExists(sp.userDownload + "/CUSA07022/download0_info.dat"));
+        CHECK(!FileExists(sp.userDownload + "/CUSA07669/download0.dat"));
+        CHECK(!FileExists(sp.userDownload + "/CUSA07669/download0_infomation.dat"));
+        CHECK(!FileExists(sp.userDownload + "/CUSA07822/download0_information.dat"));
+        CHECK(FileExists(sp.userDownload + "/CUSA00419/download0.dat"));
+        // Idempotent second call succeeds cleanly.
+        CHECK(ml::UnbanFortniteHwid(sp, "CUSA07022", uDetails, uErr));
     }
 
     const int cleanupRc = std::system(cleanup.c_str());
