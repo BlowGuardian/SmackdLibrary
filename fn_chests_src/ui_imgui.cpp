@@ -249,7 +249,7 @@ static void render_draw_data(uint64_t canvas, ImDrawData* dd) {
         g_tri_buf = nb; g_tri_cap = new_cap;
     }
 
-    ImVec2 white_uv = ImGui::GetFont()->TexUvWhitePixel;
+    ImVec2 white_uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
     float dw = dd->DisplaySize.x, dh = dd->DisplaySize.y;
 
     for (int n = 0; n < dd->CmdListsCount; n++) {
