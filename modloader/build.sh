@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.24"
+VERSION="01.25"
 TITLE="Smackd Mod Loader"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -105,6 +105,20 @@ if [ -f "$NOTIFY_PRX" ]; then
     EXTRA_FILES+=(assets/notify/SmackdNotify.prx)
 else
     echo "NOTE: smackdnotify/build/SmackdNotify.prx not found; PKG will not bundle the notify helper"
+fi
+
+# Bundle the SmackdFPSUnlock universal plugin ([default] section for all PS4 games).
+FPS_DST="$STAGE/assets/mods/default/SmackdFPSUnlock"
+FPS_PRX="$ROOT/smackdfpsunlock/build/SmackdFPSUnlock.prx"
+if [ -f "$FPS_PRX" ]; then
+    echo "== Bundling SmackdFPSUnlock.prx global FPS unlocker =="
+    mkdir -p "$FPS_DST"
+    cp "$FPS_PRX" "$FPS_DST/SmackdFPSUnlock.prx"
+    cp "$ROOT/modloader/bundled/default/SmackdFPSUnlock/meta.ini" "$FPS_DST/meta.ini"
+    cp "$ROOT/modloader/bundled/default/SmackdFPSUnlock/controls.txt" "$FPS_DST/controls.txt"
+    EXTRA_FILES+=(assets/mods/default/SmackdFPSUnlock/SmackdFPSUnlock.prx assets/mods/default/SmackdFPSUnlock/meta.ini assets/mods/default/SmackdFPSUnlock/controls.txt)
+else
+    echo "NOTE: smackdfpsunlock/build/SmackdFPSUnlock.prx not found; PKG will not bundle FPS unlocker"
 fi
 
 # Pack checksum manifest (sha256 per plugin file name). Used to refuse old/broken menu files.

@@ -89,7 +89,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.24";
+constexpr const char* kAppVersion = "01.25";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -468,6 +468,17 @@ void RefreshGames(Ui& ui) {
         keepTid = ui.games[static_cast<size_t>(ui.gameSel)].titleId;
     }
     ui.games = ml::ScanGames(ui.paths);
+    // Global [default] GoldHEN plugin entry (applies to every PS4 game launched on the console).
+    ml::GameEntry globalEntry;
+    globalEntry.titleId = "default";
+    globalEntry.name = "All Games (FPS Unlocker)";
+    globalEntry.version = "Global";
+    const auto gmods = ml::ScanMods(ui.paths, globalEntry.titleId);
+    globalEntry.modCount = static_cast<int>(gmods.size());
+    for (const auto& gm : gmods) {
+        if (gm.enabled) ++globalEntry.enabledCount;
+    }
+    ui.games.insert(ui.games.begin(), std::move(globalEntry));
     int sel = 0;
     if (!keepTid.empty()) {
         for (int i = 0; i < static_cast<int>(ui.games.size()); ++i) {
@@ -570,13 +581,14 @@ void ToggleSelected(Ui& ui) {
     // The SmackdNotify toast helper is opt-in: create the empty file
     // /data/SmackdModLoader/use_notify to add it. GoldHEN 2.4b19/b19.2 can fail to load
     // a GTA V menu plus a second plugin; GoldHEN 2.4b19.3+ fixes that.
-    const bool useNotify = FileExists(ui.paths.homeDir + "/use_notify");
-    // Pass the helper path even when it is off, so old SmackdNotify lines are always cleaned.
-    const std::string helperPath = ui.paths.pluginsDir() + "/" + kNotifyPluginName;
+    const bool isGlobal = ml::IsGlobalTitleId(tid);
+    const bool useNotify = !isGlobal && FileExists(ui.paths.homeDir + "/use_notify");
+    // Pass the helper path even when it is off, so old SmackdNotify lines are always cleaned from game sections.
+    const std::string helperPath = isGlobal ? std::string() : (ui.paths.pluginsDir() + "/" + kNotifyPluginName);
 
     std::string err;
-    // One menu at a time: turning a menu ON turns the other menus OFF.
-    if (!ml::SetModEnabled(ui.paths, tid, ui.mods, cur.id, want, err, true, helperPath, useNotify)) {
+    // Per-game menus are exclusive (one menu ON at a time); global [default] plugins toggle independently.
+    if (!ml::SetModEnabled(ui.paths, tid, ui.mods, cur.id, want, err, !isGlobal, helperPath, useNotify)) {
         SetStatus(ui, "ERROR: " + err, pal::kErr);
         ui.mods = ml::ScanMods(ui.paths, tid);
         RebuildVisible(ui, keepId);
@@ -584,7 +596,7 @@ void ToggleSelected(Ui& ui) {
         return;
     }
 
-    if (want) {
+    if (want && !isGlobal) {
         // SmackdNotify.prx reads this at GTA start and shows the PS4 notification.
         WriteWholeFile(ui.paths.homeDir + "/notify.txt", cur.name + "\n" + cur.pluginName + "\n");
     }
@@ -594,7 +606,11 @@ void ToggleSelected(Ui& ui) {
     UpdateGameCounts(ui);
 
     if (want) {
-        SetStatus(ui, cur.name + " is ON. Other menus turned OFF. Close the game fully and start it again.", pal::kOk);
+        if (isGlobal) {
+            SetStatus(ui, cur.name + " is ON for ALL PS4 games ([default]). Restart any running game.", pal::kOk);
+        } else {
+            SetStatus(ui, cur.name + " is ON. Other menus turned OFF. Close the game fully and start it again.", pal::kOk);
+        }
     } else {
         SetStatus(ui, cur.name + " is OFF. plugins.ini saved. Close the game fully and start it again.", pal::kWarn);
     }
@@ -1079,6 +1095,10 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
     if (button == PadButton::Square) {
         if (ui.games.empty()) return true;
         const ml::GameEntry g = ui.games[static_cast<size_t>(ui.gameSel)];
+        if (ml::IsGlobalTitleId(g.titleId)) {
+            SetStatus(ui, "Select FPS Unlocker on the right and press Cross to toggle it for ALL games.", pal::kWarn);
+            return true;
+        }
         SetStatus(ui, "Starting " + g.name + " (" + g.titleId + ") ...", pal::kCyan);
         DrawUi(canvas, ui);
         display.PresentPixels(canvas.Pixels());
@@ -1102,6 +1122,9 @@ struct BundledData {
     std::string getSmackdMeta;
     std::string getSmackdControls;
     std::string notifyPrx;
+    std::string fpsUnlockPrx;
+    std::string fpsUnlockMeta;
+    std::string fpsUnlockControls;
 };
 BundledData gBundled;
 
@@ -1111,6 +1134,9 @@ void PreloadBundledData() {
     ReadWholeFile("/app0/assets/mods/default/GetSmackd/meta.ini", gBundled.getSmackdMeta);
     ReadWholeFile("/app0/assets/mods/default/GetSmackd/controls.txt", gBundled.getSmackdControls);
     ReadWholeFile("/app0/assets/notify/SmackdNotify.prx", gBundled.notifyPrx);
+    ReadWholeFile("/app0/assets/mods/default/SmackdFPSUnlock/SmackdFPSUnlock.prx", gBundled.fpsUnlockPrx);
+    ReadWholeFile("/app0/assets/mods/default/SmackdFPSUnlock/meta.ini", gBundled.fpsUnlockMeta);
+    ReadWholeFile("/app0/assets/mods/default/SmackdFPSUnlock/controls.txt", gBundled.fpsUnlockControls);
 }
 
 // Writes the preloaded PKG files into /data (called after the sandbox escape).
@@ -1162,6 +1188,25 @@ void InstallBundledMenu(const ml::Paths& paths) {
         LogMessage(LogLevel::Info, "Refreshed bundled #Get Smackd menu in %s (%zu bytes)", dst.c_str(), gBundled.getSmackdPrx.size());
     } else {
         LogMessage(LogLevel::Warn, "Could not install bundled #Get Smackd menu to %s", dst.c_str());
+    }
+
+    // Install bundled universal PS4 FPS Unlocker under mods/default/SmackdFPSUnlock/
+    if (!gBundled.fpsUnlockPrx.empty()) {
+        const std::string fdst = paths.modsDir + "/default/SmackdFPSUnlock";
+        if (EnsureDirectoryTree(fdst)) {
+            ::chmod(fdst.c_str(), 0777);
+            const std::string fprx = fdst + "/SmackdFPSUnlock.prx";
+            if (WriteWholeFile(fprx, gBundled.fpsUnlockPrx)) ::chmod(fprx.c_str(), 0777);
+            if (!gBundled.fpsUnlockMeta.empty()) {
+                const std::string fm = fdst + "/meta.ini";
+                if (WriteWholeFile(fm, gBundled.fpsUnlockMeta)) ::chmod(fm.c_str(), 0666);
+            }
+            if (!gBundled.fpsUnlockControls.empty()) {
+                const std::string fc = fdst + "/controls.txt";
+                if (WriteWholeFile(fc, gBundled.fpsUnlockControls)) ::chmod(fc.c_str(), 0666);
+            }
+            LogMessage(LogLevel::Info, "Refreshed bundled SmackdFPSUnlock.prx in %s (%zu bytes)", fdst.c_str(), gBundled.fpsUnlockPrx.size());
+        }
     }
 }
 #endif
@@ -1271,7 +1316,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.24 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.25 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

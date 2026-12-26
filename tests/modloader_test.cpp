@@ -661,6 +661,23 @@ int main() {
             CHECK(fnIni.find(sp.pluginsDir() + "/fn_chests.sprx") != std::string::npos);
             CHECK(FileExists(sp.dataRoot + "/FnCfg/cfg.ini"));
         }
+
+        // Global [default] mods (FPS Unlocker for all games) scan & toggle without wiping game sections.
+        const std::string fpsDir = sp.modsDir + "/default/SmackdFPSUnlock";
+        CHECK(EnsureDirectoryTree(fpsDir));
+        Write(fpsDir + "/SmackdFPSUnlock.prx", "PRX-FPSUNLOCK");
+        Write(fpsDir + "/meta.ini", "name=PS4 FPS Unlocker\nmode=tool\n");
+        auto defMods = ml::ScanMods(sp, "default");
+        CHECK(defMods.size() == 1);
+        if (defMods.size() == 1) {
+            std::string derr;
+            CHECK(ml::SetModEnabled(sp, "default", defMods, "SmackdFPSUnlock", true, derr, false));
+            std::string defIni;
+            CHECK(ReadWholeFile(sp.pluginsIni(), defIni));
+            CHECK(defIni.find("[default]") != std::string::npos);
+            CHECK(defIni.find(sp.pluginsDir() + "/SmackdFPSUnlock.prx") != std::string::npos);
+            CHECK(defIni.find("[CUSA07022]") != std::string::npos);
+        }
     }
 
     const int cleanupRc = std::system(cleanup.c_str());

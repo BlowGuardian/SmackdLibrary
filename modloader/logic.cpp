@@ -573,6 +573,10 @@ bool IsGameTitleId(const std::string& s) {
     return StartsWith(s, "CUSA") || StartsWith(s, "PC");
 }
 
+bool IsGlobalTitleId(const std::string& s) {
+    return s == "default";
+}
+
 bool IsGtaTitleId(const std::string& s) {
     // GTA V US / EU / JP disc and digital title IDs.
     return s == "CUSA00419" || s == "CUSA00411" || s == "CUSA00880";
@@ -654,7 +658,7 @@ std::vector<GameEntry> ScanGames(const Paths& paths) {
 
 std::vector<ModEntry> ScanMods(const Paths& paths, const std::string& titleId) {
     std::vector<ModEntry> out;
-    if (!IsValidTitleId(titleId)) return out;
+    if (!IsValidTitleId(titleId) && !IsGlobalTitleId(titleId)) return out;
 
     std::vector<std::string> dirs;
     dirs.push_back(paths.modsDir + "/" + titleId);

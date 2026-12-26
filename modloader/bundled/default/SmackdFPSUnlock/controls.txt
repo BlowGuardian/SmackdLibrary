@@ -1,0 +1,4 @@
+Toggle ON here to unlock FPS across EVERY PS4 game automatically!
+Writes /data/GoldHEN/plugins/SmackdFPSUnlock.prx under [default] in plugins.ini.
+Hooks libSceVideoOut (forces flip rate 0 + unlocks VSync).
+Close any running game fully and relaunch it after toggling ON or OFF.

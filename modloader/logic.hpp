@@ -56,6 +56,7 @@ bool ModMatchesFilter(const ModEntry& mod, ModFilter filter);
 std::string Trim(const std::string& s);
 bool IsValidTitleId(const std::string& s);
 bool IsGameTitleId(const std::string& s);
+bool IsGlobalTitleId(const std::string& s);
 bool IsGtaTitleId(const std::string& s);
 bool IsFortniteTitleId(const std::string& s);
 bool IsPluginFileName(const std::string& s);
