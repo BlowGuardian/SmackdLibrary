@@ -125,19 +125,32 @@ static void *resolve_detour_target(void *fn, const char *sym)
 
 static void *find_videoout_sym(const char *sym)
 {
+    static int logged_mods = 0;
     OrbisKernelModule mods[256];
     size_t count = 0;
     if (sceKernelGetModuleList(mods, 256, &count) == 0) {
+        if (!logged_mods) {
+            logged_mods = 1;
+            char mb[96];
+            snprintf(mb, sizeof(mb), "module_list count=%zu", count);
+            log_line(mb);
+        }
         for (size_t i = 0; i < count && i < 256; ++i) {
             void *addr = NULL;
             if (sceKernelDlsym(mods[i], sym, &addr) == 0 && addr != NULL)
                 return addr;
         }
     }
-    OrbisKernelModule h = sceKernelLoadStartModule("/system/common/lib/libSceVideoOut.sprx", 0, NULL, 0, NULL, NULL);
-    if (h >= 0) {
+    static OrbisKernelModule vo_mod = -1;
+    if (vo_mod < 0) {
+        vo_mod = sceKernelLoadStartModule("libSceVideoOut.sprx", 0, NULL, 0, NULL, NULL);
+        char lb[96];
+        snprintf(lb, sizeof(lb), "LoadStartModule(libSceVideoOut.sprx) = 0x%X", (unsigned)vo_mod);
+        log_line(lb);
+    }
+    if (vo_mod >= 0) {
         void *addr = NULL;
-        if (sceKernelDlsym(h, sym, &addr) == 0 && addr != NULL)
+        if (sceKernelDlsym(vo_mod, sym, &addr) == 0 && addr != NULL)
             return addr;
     }
     return NULL;
@@ -145,8 +158,16 @@ static void *find_videoout_sym(const char *sym)
 
 static int try_install_hooks(void)
 {
+    static int logged_bytes = 0;
     if (!g_hooked_fliprate) {
         void *raw = find_videoout_sym("sceVideoOutSetFlipRate");
+        if (raw && !logged_bytes) {
+            const uint8_t *b = (const uint8_t *)raw;
+            char hb[128];
+            snprintf(hb, sizeof(hb), "SetFlipRate@%p: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+                     raw, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+            log_line(hb);
+        }
         void *tgt = resolve_detour_target(raw, "sceVideoOutSetFlipRate");
         if (tgt) {
             Detour_Construct(&g_det_fliprate, DetourMode_x64);
@@ -162,6 +183,14 @@ static int try_install_hooks(void)
     }
     if (!g_hooked_submit) {
         void *raw = find_videoout_sym("sceVideoOutSubmitFlip");
+        if (raw && !logged_bytes) {
+            const uint8_t *b = (const uint8_t *)raw;
+            char hb[128];
+            snprintf(hb, sizeof(hb), "SubmitFlip@%p: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+                     raw, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+            log_line(hb);
+        }
+        logged_bytes = 1;
         void *tgt = resolve_detour_target(raw, "sceVideoOutSubmitFlip");
         if (tgt) {
             Detour_Construct(&g_det_submit, DetourMode_x64);
