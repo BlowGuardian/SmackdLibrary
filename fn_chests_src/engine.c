@@ -112,7 +112,7 @@ static HudPatch g_hpat[8];
 static uint64_t g_hud_cls = 0, g_ps_cls = 0, g_veh_cls = 0, g_actor_cls = 0, g_interact = 0;
 static uint64_t g_cfn_text = 0, g_cfn_line = 0, g_cfn_project = 0, g_font = 0, g_esp_cv = 0;
 static int g_super_off = 0x40;
-static int g_ingame = 0, g_live_fps = 0;
+static int g_ingame = 0, g_live_fps = 0, g_nplr = 0;
 static uint32_t g_chests_opened = 0, g_clover_rewards = 0;
 static uint64_t g_world_cur = 0;
 
@@ -517,7 +517,7 @@ typedef struct {
     uint8_t team;
     char name[28], wpn_nm[24];
 } WPlr;
-static WPlr g_plrs[MAX_PLR]; static int g_nplr = 0;
+static WPlr g_plrs[MAX_PLR];
 static WEnt g_chests[MAX_WORLD_ENT]; static int g_nchests = 0;
 static WEnt g_vehs[MAX_WORLD_ENT];   static int g_nvehs = 0;
 static uint64_t g_vis_chests[512];   static int g_nvis_chests = 0;
