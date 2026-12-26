@@ -682,6 +682,9 @@ int main() {
         const ml::SyncProgress pOffline = ml::SyncModsFromGitHub(sp, installed, offlineTr);
         CHECK(pOffline.removedCount == 0);
         CHECK(FileExists(sp.modsDir + "/CUSA07022/fn_chests/fn_chests.sprx"));
+        CHECK(FileExists(keepDef + "/LocalTool.prx"));
+        std::remove((keepDef + "/LocalTool.prx").c_str());
+        rmdir(keepDef.c_str());
 
         // ScanMods on EU Fortnite CUSA07669 must see fn_chests synced under CUSA07022 and write both regions.
         auto fnMods = ml::ScanMods(sp, "CUSA07669");
