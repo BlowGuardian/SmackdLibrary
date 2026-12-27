@@ -540,7 +540,9 @@ bool LaunchGame(const std::string& titleId, std::string& outErr) {
     LogMessage(LogLevel::Warn, "sceLncUtilLaunchApp(%s) failed: 0x%08X",
                titleId.c_str(), static_cast<unsigned>(lncRc));
 
-    const int32_t sysRc = sceSystemServiceLaunchApp(titleId.c_str(), nullptr, &param);
+    using FnSysLaunch = int32_t (*)(const char*, const char**, LncAppParam*);
+    auto sysLaunch = reinterpret_cast<FnSysLaunch>(&sceSystemServiceLaunchApp);
+    const int32_t sysRc = sysLaunch(titleId.c_str(), nullptr, &param);
     if (sysRc >= 0) {
         LogMessage(LogLevel::Info, "sceSystemServiceLaunchApp(%s) -> 0x%08X",
                    titleId.c_str(), static_cast<unsigned>(sysRc));

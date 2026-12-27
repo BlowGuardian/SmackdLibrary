@@ -453,7 +453,9 @@ bool InstallerLaunchTitle(const std::string& titleId, std::string& outError) {
     if (lncRc >= 0) return true;
     LogMessage(LogLevel::Warn, "sceLncUtilLaunchApp(%s) -> %s", titleId.c_str(), FormatHexCode(lncRc).c_str());
 
-    const int32_t sysRc = sceSystemServiceLaunchApp(titleId.c_str(), nullptr, &param);
+    using FnSysLaunch = int32_t (*)(const char*, const char**, LncAppParam*);
+    auto sysLaunch = reinterpret_cast<FnSysLaunch>(&sceSystemServiceLaunchApp);
+    const int32_t sysRc = sysLaunch(titleId.c_str(), nullptr, &param);
     if (sysRc >= 0) return true;
     outError = "Launch failed (" + FormatHexCode(lncRc) + ")";
     return false;
