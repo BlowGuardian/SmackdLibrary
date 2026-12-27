@@ -14,6 +14,7 @@
 #include <orbis/SystemService.h>
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
+extern "C" int32_t sceLncUtilInitialize(void);
 #endif
 
 namespace smkd {
@@ -76,7 +77,6 @@ using FnBgftProgress = int (*)(int, BgftTaskProgress*);
 using FnBgftReg = int (*)(BgftDownloadParam*, int*);
 using FnBgftRegEx = int (*)(BgftDownloadParamEx*, int*);
 using FnAppFreeSize = int (*)(const char*, uint64_t*);
-using FnAppLaunch = int (*)(const char*);
 using FnAppUninstall = int (*)(const char*);
 using FnAppTitleFromPkg = int (*)(const char*, char*, int*);
 
@@ -92,7 +92,6 @@ FnVoid g_appInit = nullptr;
 FnVoid g_appTerm = nullptr;
 FnAppFreeSize g_appFreeSize = nullptr;
 FnAppFreeSize g_appGetSize = nullptr;
-FnAppLaunch g_appLaunch = nullptr;
 FnAppUninstall g_appUninstall = nullptr;
 FnAppTitleFromPkg g_appTitleFromPkg = nullptr;
 
@@ -129,7 +128,6 @@ bool InstallerInit() {
         ResolveSym(appMod, "sceAppInstUtilTerminate", g_appTerm);
         ResolveSym(appMod, "sceAppInstUtilGetFreeSize", g_appFreeSize);
         ResolveSym(appMod, "sceAppInstUtilAppGetSize", g_appGetSize);
-        ResolveSym(appMod, "sceAppInstUtilLaunchApp", g_appLaunch);
         ResolveSym(appMod, "sceAppInstUtilAppUnInstall", g_appUninstall);
         ResolveSym(appMod, "sceAppInstUtilGetTitleIdFromPkg", g_appTitleFromPkg);
         if (g_appInit) {
@@ -432,31 +430,32 @@ InstallPollInfo InstallerPollTask(int taskId) {
 
 bool InstallerLaunchTitle(const std::string& titleId, std::string& outError) {
 #ifdef __ORBIS__
-    if (g_appLaunch) {
-        int rc = g_appLaunch(titleId.c_str());
-        if (rc == 0) return true;
-        LogMessage(LogLevel::Warn, "sceAppInstUtilLaunchApp(%s) -> %s", titleId.c_str(), FormatHexCode(rc).c_str());
-    }
-    // Fallback to sceLncUtilLaunchApp
     sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE);
-    int userId = -1;
-    sceUserServiceGetForegroundUser(&userId);
-    using FnLncInit = int (*)(void);
-    using FnLncLaunch = int (*)(const char*, const char*, void*);
-    int sysMod = static_cast<int>(sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, nullptr, 0, nullptr, nullptr));
-    FnLncInit lncInit = nullptr;
-    FnLncLaunch lncLaunch = nullptr;
-    ResolveSym(sysMod, "sceLncUtilInitialize", lncInit);
-    ResolveSym(sysMod, "sceLncUtilLaunchApp", lncLaunch);
-    if (lncInit) lncInit();
-    if (lncLaunch && userId >= 0) {
-        struct { uint32_t size; int32_t userId; uint32_t flag; } param{12, userId, 1};
-        int rc = lncLaunch(titleId.c_str(), nullptr, &param);
-        if (rc == 0) return true;
-        outError = "Launch failed (" + FormatHexCode(rc) + ")";
-        return false;
+    const int32_t initRc = sceLncUtilInitialize();
+    if (initRc < 0 && static_cast<uint32_t>(initRc) != 0x80940018u) {
+        LogMessage(LogLevel::Warn, "sceLncUtilInitialize -> %s", FormatHexCode(initRc).c_str());
     }
-    outError = "Launch API unavailable";
+    int32_t userId = -1;
+    if (sceUserServiceGetForegroundUser(&userId) < 0 || userId < 0) {
+        if (sceUserServiceGetInitialUser(&userId) < 0 || userId < 0) {
+            outError = "No active PS4 user signed in";
+            return false;
+        }
+    }
+    LncAppParam param{};
+    param.size = sizeof(LncAppParam);
+    param.user_id = static_cast<uint32_t>(userId);
+    param.app_opt = 0;
+    param.crash_report = 0;
+    param.LaunchAppCheck_flag = LaunchApp_SkipSystemUpdate;
+
+    const int32_t lncRc = sceLncUtilLaunchApp(titleId.c_str(), nullptr, &param);
+    if (lncRc >= 0) return true;
+    LogMessage(LogLevel::Warn, "sceLncUtilLaunchApp(%s) -> %s", titleId.c_str(), FormatHexCode(lncRc).c_str());
+
+    const int32_t sysRc = sceSystemServiceLaunchApp(titleId.c_str(), nullptr, &param);
+    if (sysRc >= 0) return true;
+    outError = "Launch failed (" + FormatHexCode(lncRc) + ")";
     return false;
 #else
     (void)titleId;

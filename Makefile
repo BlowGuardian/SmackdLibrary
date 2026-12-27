@@ -32,7 +32,7 @@ WRAPS       := --wrap=malloc --wrap=free --wrap=calloc --wrap=realloc --wrap=pos
                --wrap=fopen --wrap=fdopen --wrap=fclose --wrap=fflush --wrap=__cxa_atexit
 LIBS        := -ljbc -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz \
                -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService \
-               -lSceSystemService -lSceNet -lSceNetCtl -lSceCommonDialog -lSceImeDialog \
+               -lSceLncUtil -lSceSystemService -lSceNet -lSceNetCtl -lSceCommonDialog -lSceImeDialog \
                -lc -lkernel -lc++ -lSceLibcInternal
 LDFLAGS     := $(WRAPS) -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr \
                -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o

@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.28"
+VERSION="01.29"
 TITLE="Smackd Mod Loader"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -64,7 +64,7 @@ ld.lld "$OBJ/main.o" "$OBJ/logic.o" "$OBJ/update.o" "$OBJ/sync.o" "$OBJ/installe
     -m elf_x86_64 -pie --script "$TC/link.x" --eh-frame-hdr \
     -L"$TC/lib" \
     -ljbc -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz \
-    -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceSystemService \
+    -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceLncUtil -lSceSystemService \
     -lSceNet -lSceNetCtl \
     -lc -lkernel -lc++ -lSceLibcInternal \
     "$TC/lib/crt1.o"
