@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <dirent.h>
 #include <functional>
@@ -58,6 +59,42 @@ constexpr uint32_t kDarkText = 0x140A1Eu;
 constexpr uint32_t kTool     = 0x7C88ADu;
 } // namespace pal
 
+// ---- animation toolkit (time = seconds since app start) ----
+namespace anim {
+uint64_t gNowUs = 0;
+double Now() { return static_cast<double>(gNowUs) / 1000000.0; }
+double Since(uint64_t startUs) { return gNowUs > startUs ? static_cast<double>(gNowUs - startUs) / 1000000.0 : 0.0; }
+float Clamp01(float t) { return t < 0.f ? 0.f : (t > 1.f ? 1.f : t); }
+float EaseOut(float t) { t = Clamp01(t); const float u = 1.f - t; return 1.f - u * u * u; }
+float Pulse(double t, double period) {
+    const double p = std::fmod(t, period) / period;
+    return static_cast<float>(0.5 - 0.5 * std::cos(p * 6.283185307179586));
+}
+uint32_t Mix(uint32_t a, uint32_t b, float f) {
+    f = Clamp01(f);
+    const int ar = static_cast<int>((a >> 16) & 0xFFu), ag = static_cast<int>((a >> 8) & 0xFFu), ab = static_cast<int>(a & 0xFFu);
+    const int br = static_cast<int>((b >> 16) & 0xFFu), bg = static_cast<int>((b >> 8) & 0xFFu), bb = static_cast<int>(b & 0xFFu);
+    const int r = std::clamp(static_cast<int>(ar + (br - ar) * f), 0, 255);
+    const int g = std::clamp(static_cast<int>(ag + (bg - ag) * f), 0, 255);
+    const int bl = std::clamp(static_cast<int>(ab + (bb - ab) * f), 0, 255);
+    return (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(bl);
+}
+uint8_t A8(float a) { return static_cast<uint8_t>(Clamp01(a) * 255.f + 0.5f); }
+} // namespace anim
+
+// Draw wrapper with a shared vertical offset + opacity, used for slide / fade animations.
+struct Pen {
+    Canvas& c;
+    int dy = 0;
+    uint8_t op = 255;
+    uint8_t S(uint8_t a) const { return static_cast<uint8_t>((static_cast<unsigned>(a) * static_cast<unsigned>(op)) / 255u); }
+    void Rect(int x, int y, int w, int h, uint32_t col, uint8_t a = 255) const { c.FillRect(x, y + dy, w, h, col, S(a)); }
+    void RR(int x, int y, int w, int h, int r, uint32_t col, uint8_t a = 255) const { c.FillRoundedRect(x, y + dy, w, h, r, col, S(a)); }
+    void SR(int x, int y, int w, int h, int r, int th, uint32_t col, uint8_t a = 255) const { c.StrokeRoundedRect(x, y + dy, w, h, r, th, col, S(a)); }
+    void Text(const std::string& s, int x, int base, int px, uint32_t col, int maxW = Canvas::Width, uint8_t a = 255) const { c.DrawText(s, x, base + dy, px, col, maxW, S(a)); }
+    int Tw(const std::string& s, int px) const { return c.MeasureText(s, px); }
+};
+
 constexpr int kPanelTop = 140;
 constexpr int kPanelH = 816;
 constexpr int kLeftX = 48;
@@ -90,7 +127,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.29";
+constexpr const char* kAppVersion = "01.30";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -135,9 +172,15 @@ struct Ui {
     std::string updMsg;
     bool updDismissed = false;
     uint32_t syncGenSeen = 0;
+    bool syncing = false;
     bool unbanModalOpen = false;
     bool unbanModalOk = false;
     std::string unbanDetails;
+    uint64_t tStatusUs = 0;      // when the status line changed (toast animation)
+    uint64_t tToggleUs = 0;      // last ON / OFF switch time (row flash animation)
+    std::string toggleId;        // mod that was toggled last
+    uint64_t tModalUs = 0;       // when the unban modal opened
+    uint64_t tUpdateUs = 0;      // when the update popup opened
 };
 
 // ---- App update check and in-app PKG download ----
@@ -385,11 +428,18 @@ void SyncUpdateIntoUi(Ui& ui) {
     ui.updVersion = gUpd.version;
     ui.updPkgName = gUpd.pkgName;
     ui.updMsg = gUpd.msg;
+    static bool wasUpdOpen = false;
+    const bool isUpdOpen = !ui.updDismissed && (gUpd.available || gUpd.downloading || gUpd.done || gUpd.failed);
+    if (isUpdOpen && !wasUpdOpen) ui.tUpdateUs = anim::gNowUs;
+    wasUpdOpen = isUpdOpen;
+    std::lock_guard<std::mutex> syncLock(gSyncMutex);
+    ui.syncing = gSync.running;
 }
 
 void SetStatus(Ui& ui, const std::string& msg, uint32_t color) {
     ui.status = msg;
     ui.statusColor = color;
+    ui.tStatusUs = anim::gNowUs;
     LogMessage(color == pal::kErr || color == pal::kDanger ? LogLevel::Warn : LogLevel::Info, "%s", msg.c_str());
 }
 
@@ -598,6 +648,9 @@ void ToggleSelected(Ui& ui) {
     RebuildVisible(ui, keepId);
     UpdateGameCounts(ui);
 
+    ui.tToggleUs = anim::gNowUs;
+    ui.toggleId = cur.id;
+
     if (want) {
         if (isGlobal) {
             SetStatus(ui, cur.name + " is ON for ALL PS4 games ([default]). Restart any running game.", pal::kOk);
@@ -652,253 +705,433 @@ std::vector<std::string> WrapLines(Canvas& c, const std::string& text, int maxWi
     return out;
 }
 
-void DrawControlsBox(Canvas& c, const Ui& ui) {
+// ---- animated widget toolkit (time = seconds since app start) ----
+void DrawGradStrip(const Pen& p, int x, int y, int w, int h, uint32_t colA, uint32_t colB, double t, bool flow) {
+    const int segs = std::max(8, w / 36);
+    const float phase = flow ? static_cast<float>(std::fmod(t * 0.10, 1.0)) : 0.f;
+    for (int i = 0; i < segs; ++i) {
+        const int sx0 = x + (w * i) / segs;
+        const int sx1 = x + (w * (i + 1)) / segs;
+        float f = static_cast<float>(i) / static_cast<float>(std::max(1, segs - 1));
+        if (flow) {
+            f = static_cast<float>(std::fmod(f + phase, 1.0));
+            f = f < 0.5f ? f * 2.f : (1.f - f) * 2.f;
+        }
+        p.Rect(sx0, y, sx1 - sx0 + 1, h, anim::Mix(colA, colB, f), 255);
+    }
+}
+
+void DrawSpinner(const Pen& p, int cx, int cy, int r, uint32_t col, double t) {
+    const int n = 8;
+    const int active = static_cast<int>(t * 9.0) % n;
+    for (int i = 0; i < n; ++i) {
+        const double ang = (static_cast<double>(i) / n) * 6.283185307179586;
+        const int x = cx + static_cast<int>(std::cos(ang) * r) - 4;
+        const int y = cy + static_cast<int>(std::sin(ang) * r) - 4;
+        const float f = 1.f - (static_cast<float>((active - i + n) % n) / static_cast<float>(n));
+        p.RR(x, y, 8, 8, 4, col, anim::A8(0.25f + 0.75f * f));
+    }
+}
+
+void DrawBar(const Pen& p, int x, int y, int w, int h, int pct, uint32_t colA, uint32_t colB, double t) {
+    p.RR(x, y, w, h, h / 2, pal::kBg2, 255);
+    p.SR(x, y, w, h, h / 2, 1, pal::kBorder, 255);
+    pct = std::clamp(pct, 0, 100);
+    const int fillW = (w * pct) / 100;
+    if (fillW > 4) {
+        const int segs = 24;
+        for (int i = 0; i < segs; ++i) {
+            const int sx0 = x + (fillW * i) / segs;
+            const int sx1 = x + (fillW * (i + 1)) / segs;
+            if (sx1 > sx0) {
+                p.RR(sx0, y + 2, sx1 - sx0 + 1, h - 4, (h - 4) / 2,
+                     anim::Mix(colA, colB, static_cast<float>(i) / static_cast<float>(segs - 1)), 255);
+            }
+        }
+        const double ph = std::fmod(t * 0.45, 1.0);
+        const int shW = std::max(30, w / 9);
+        const int shX = x - shW + static_cast<int>((fillW + shW) * ph);
+        const int cx0 = std::max(x + 2, shX);
+        const int cx1 = std::min(x + fillW, shX + shW);
+        if (cx1 > cx0) p.RR(cx0, y + 4, cx1 - cx0, h - 8, (h - 8) / 2, 0xFFFFFFu, 46);
+    }
+}
+
+void DrawPanel(const Pen& p, int x, int y, int w, int h, int radius, uint32_t border) {
+    p.RR(x + 8, y + 12, w, h, radius, 0x000000u, 110);
+    p.RR(x, y, w, h, radius, pal::kBg1, 240);
+    p.SR(x, y, w, h, radius, 1, border, 255);
+    DrawGradStrip(p, x + 28, y, w - 56, 3, pal::kPink, pal::kBlue, anim::Now(), true);
+}
+
+// Rounded gradient pill button with a pulsing glow.
+void DrawPillButton(const Pen& p, int x, int y, int w, int h, const std::string& label, uint32_t colA, uint32_t colB,
+                    double t, bool enabled = true) {
+    const int r = h / 2;
+    const float pul = anim::Pulse(t, 2.4);
+    if (enabled) {
+        p.SR(x - 2, y - 2, w + 4, h + 4, r + 2, 3, colA, anim::A8(0.14f + 0.26f * pul));
+        p.RR(x, y, w, h, r, colA, 255);
+        p.RR(x + w / 2, y, w - w / 2, h, r, colB, 255);
+        p.Rect(x + w / 2, y, w / 4, h, anim::Mix(colA, colB, 0.5f), 255);
+    } else {
+        p.RR(x, y, w, h, r, pal::kBg2, 180);
+        p.SR(x, y, w, h, r, 1, pal::kBorder, 255);
+    }
+    const uint32_t txt = enabled ? pal::kDarkText : pal::kMuted;
+    const int lw = p.Tw(label, 18);
+    p.Text(label, x + (w - lw) / 2, y + h / 2 + 7, 18, txt, w - 10);
+}
+
+// ON / OFF switch with a sliding knob.
+void DrawToggle(const Pen& p, int pillX, int pillY, bool enabled) {
+    const int w = 92, h = 38;
+    if (enabled) {
+        p.RR(pillX, pillY, w, h, h / 2, pal::kOk, 255);
+        p.RR(pillX + w - 34, pillY + 4, 30, 30, 15, pal::kText, 255);
+        p.Text("ON", pillX + 16, pillY + 25, 16, pal::kDarkText, 40);
+    } else {
+        p.RR(pillX, pillY, w, h, h / 2, pal::kBg2, 255);
+        p.SR(pillX, pillY, w, h, h / 2, 1, pal::kBorder, 255);
+        p.RR(pillX + 4, pillY + 4, 30, 30, 15, pal::kMuted, 255);
+        p.Text("OFF", pillX + w - 12 - p.Tw("OFF", 16), pillY + 25, 16, pal::kSub, 44);
+    }
+}
+
+void DrawModeBadge(const Pen& p, const std::string& mode, int xRight, int y, int h) {
+    const char* label = ml::ModeLabel(mode);
+    const int tw = p.Tw(label, 15);
+    const int bw = tw + 22;
+    const int bx = xRight - bw;
+    p.RR(bx, y, bw, h, 8, ModeColor(mode), 255);
+    p.Text(label, bx + 11, y + h - 10, 15, pal::kDarkText, bw);
+}
+
+void DrawModHeader(const Pen& p, const Ui& ui, double t) {
+    DrawGradStrip(p, 0, 0, 1920, 6, pal::kPink, pal::kBlue, t, true);
+    p.Rect(0, 6, 1920, 130, pal::kBg1, 240);
+    p.Rect(0, 136, 1920, 1, pal::kBorder, 255);
+
+    const float pul = anim::Pulse(t, 3.0);
+    p.SR(46, 30, 80, 80, 22, 3, pal::kPink, anim::A8(0.15f + 0.30f * pul));
+    p.RR(48, 32, 76, 76, 20, pal::kPink, 255);
+    p.RR(48 + 42, 32 + 42, 34, 34, 14, pal::kBlue, 255);
+    p.Text("S", 48 + 20, 32 + 52, 42, pal::kDarkText, 60);
+
+    p.Text("Smackd Mod Loader", 150, 74, 42, pal::kText, 1000);
+    p.Text(std::string("#Get Smackd  ·  GitHub Auto-Sync Mod Manager  ·  v") + kAppVersion, 150, 108, 20, pal::kCyan,
+           1000);
+
+    const std::string right = "FW " + ui.firmware + "  ·  " + ui.paths.goldhenDir;
+    const int w = p.Tw(right, 19);
+    p.Text(right, 1856 - w, 64, 19, pal::kSub, 1000);
+    const std::string right2 = "Copy mods to /data/SmackdModLoader/mods/<TITLEID>/";
+    const int w2 = p.Tw(right2, 16);
+    p.Text(right2, 1856 - w2, 90, 16, pal::kMuted, 1000);
+
+    const uint32_t col = ui.syncing ? pal::kCyan : pal::kOk;
+    const std::string chip = ui.syncing ? std::string("SYNCING MODS") : std::string("AUTO-SYNC ON");
+    const int cw = p.Tw(chip, 15);
+    const int bw = cw + 46;
+    const int bx = 1856 - bw;
+    p.RR(bx, 102, bw, 30, 15, col, 40);
+    p.SR(bx, 102, bw, 30, 15, 1, col, 190);
+    if (ui.syncing) DrawSpinner(p, bx + 18, 117, 9, col, t);
+    else p.RR(bx + 13, 112, 10, 10, 5, col, anim::A8(0.35f + 0.65f * pul));
+    p.Text(chip, bx + 31, 123, 15, col, cw + 10);
+}
+
+void DrawControlsBox(const Pen& p, Canvas& c, const Ui& ui, double t) {
     if (ui.visible.empty()) return;
     if (ui.modSel < 0 || ui.modSel >= static_cast<int>(ui.visible.size())) return;
     const ml::ModEntry& m = ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(ui.modSel)])];
 
     const int x = kControlsX;
     const int y = kControlsY;
-    c.FillRoundedRect(x, y, kControlsW, kControlsH, 12, pal::kCard, 255);
-    c.StrokeRoundedRect(x, y, kControlsW, kControlsH, 12, 1, m.enabled ? pal::kOk : pal::kBorder);
-    if (m.enabled) c.FillRect(x + 2, y + 10, 5, kControlsH - 20, pal::kOk);
+    p.RR(x, y, kControlsW, kControlsH, 12, pal::kCard, 255);
+    if (m.enabled) {
+        const float pul = anim::Pulse(t, 2.2);
+        p.SR(x, y, kControlsW, kControlsH, 12, 2, pal::kOk, anim::A8(0.35f + 0.45f * pul));
+        p.RR(x + 2, y + 10, 5, kControlsH - 20, 2, pal::kOk, 255);
+    } else {
+        p.SR(x, y, kControlsW, kControlsH, 12, 1, pal::kBorder, 255);
+    }
 
     const int tx = x + 22;
     const int tw = kControlsW - 44;
     const std::string hdr = "CONTROLS  ·  " + m.name + (m.enabled ? "  ·  ON" : "  ·  OFF");
-    c.DrawText(hdr, tx, y + 26, 18, m.enabled ? pal::kOk : pal::kPinkSoft, tw);
-    c.FillRect(tx, y + 38, tw, 1, pal::kBorder);
+    p.Text(hdr, tx, y + 26, 18, m.enabled ? pal::kOk : pal::kPinkSoft, tw);
+    p.Rect(tx, y + 38, tw, 1, pal::kBorder, 200);
 
-    const std::string openLine = m.openKey.empty() ? std::string("OPEN: not listed for this menu")
-                                                   : ("OPEN: " + m.openKey);
-    c.DrawText(openLine, tx, y + 65, 22, pal::kCyan, tw);
+    if (m.openKey.empty()) {
+        p.Text("OPEN: not listed for this menu", tx, y + 65, 20, pal::kCyan, tw);
+    } else {
+        const std::string op = "OPEN";
+        const int ow = p.Tw(op, 13);
+        p.RR(tx, y + 45, ow + 20, 24, 12, pal::kCyan, 46);
+        p.SR(tx, y + 45, ow + 20, 24, 12, 1, pal::kCyan, 200);
+        p.Text(op, tx + 10, y + 62, 13, pal::kCyan, ow + 8);
+        p.Text(m.openKey, tx + ow + 34, y + 65, 22, pal::kCyan, tw - ow - 34);
+    }
 
     std::vector<std::string> lines = WrapLines(c, m.controls, tw, 17, kControlsMaxLines);
     if (lines.empty()) {
         lines.push_back("No controls listed for this menu. Add a controls.txt in its folder.");
     }
     for (size_t i = 0; i < lines.size(); ++i) {
-        c.DrawText(lines[i], tx, y + 93 + static_cast<int>(i) * 24, 17, pal::kText, tw);
+        p.Text(lines[i], tx, y + 93 + static_cast<int>(i) * 24, 17, pal::kText, tw);
     }
 }
 
-void DrawModeBadge(Canvas& c, const std::string& mode, int xRight, int y, int h) {
-    const char* label = ml::ModeLabel(mode);
-    const int tw = c.MeasureText(label, 15);
-    const int bw = tw + 22;
-    const int bx = xRight - bw;
-    c.FillRoundedRect(bx, y, bw, h, 8, ModeColor(mode), 255);
-    c.DrawText(label, bx + 11, y + h - 10, 15, pal::kDarkText, bw);
-}
-
 void DrawUpdateModal(Canvas& c, const Ui& ui) {
-    c.FillRect(0, 0, 1920, 1080, pal::kBg0, 240);
+    const double t = anim::Now();
+    const float enter = anim::EaseOut(anim::Clamp01(static_cast<float>(anim::Since(ui.tUpdateUs) / 0.28)));
+    Pen bg{c, 0, anim::A8(anim::Clamp01(static_cast<float>(anim::Since(ui.tUpdateUs) / 0.20)))};
+    bg.Rect(0, 0, 1920, 1080, pal::kBg0, 240);
+    Pen p{c, static_cast<int>((1.f - enter) * 24.f), anim::A8(0.1f + 0.9f * enter)};
+
     const int x = 440;
-    const int y = 310;
+    const int y = 300;
     const int w = 1040;
-    const int h = 430;
-    c.FillRoundedRect(x, y, w, h, 18, pal::kBg1, 255);
-    c.StrokeRoundedRect(x, y, w, h, 18, 2, pal::kPink);
+    const int h = 440;
+    uint32_t accent = pal::kPink;
+    if (ui.updFailed) accent = pal::kErr;
+    else if (ui.updDone) accent = pal::kOk;
+    else if (ui.updDownloading) accent = pal::kCyan;
+
+    p.RR(x + 8, y + 14, w, h, 24, 0x000000u, 130);
+    p.RR(x, y, w, h, 24, pal::kBg1, 255);
+    p.SR(x, y, w, h, 24, 2, accent, 255);
+    DrawGradStrip(p, x + 40, y, w - 80, 4, accent, pal::kBlue, t, true);
+
     const int tx = x + 48;
     const int tw = w - 96;
-    int ty = y + 72;
+    int ty = y + 82;
+    const uint8_t hintA = anim::A8(0.55f + 0.45f * anim::Pulse(t, 1.8));
 
     if (ui.updDownloading) {
-        c.DrawText("DOWNLOADING UPDATE  ·  v" + ui.updVersion, tx, ty, 34, pal::kCyan, tw);
+        DrawSpinner(p, tx + 14, ty - 10, 14, pal::kCyan, t);
+        p.Text("DOWNLOADING UPDATE  ·  v" + ui.updVersion, tx + 44, ty, 32, pal::kCyan, tw - 44);
+        ty += 60;
+        p.Text("Progress: " + std::to_string(ui.updPercent) + "%", tx, ty, 24, pal::kText, tw);
+        ty += 30;
+        DrawBar(p, tx, ty, tw, 28, ui.updPercent, pal::kPink, pal::kBlue, t);
         ty += 62;
-        c.DrawText("Progress: " + std::to_string(ui.updPercent) + "%", tx, ty, 26, pal::kText, tw);
-        ty += 34;
-        c.FillRoundedRect(tx, ty, tw, 28, 8, pal::kBg2, 255);
-        const int fill = (tw * std::clamp(ui.updPercent, 0, 100)) / 100;
-        if (fill > 0) c.FillRoundedRect(tx, ty, fill, 28, 8, pal::kOk, 255);
-        ty += 66;
-        c.DrawText("Keep the app open. The new PKG goes to /data/pkg/.", tx, ty, 21, pal::kSub, tw);
+        p.Text("Keep the app open. The new PKG goes to /data/pkg/.", tx, ty, 20, pal::kSub, tw);
     } else if (ui.updDone) {
         if (ui.updBgftStarted) {
-            c.DrawText("UPDATE INSTALLING  ·  v" + ui.updVersion, tx, ty, 34, pal::kOk, tw);
-            ty += 64;
-            c.DrawText("Queued directly in PS4 Notifications / Downloads.", tx, ty, 24, pal::kText, tw);
+            p.Text("UPDATE INSTALLING  ·  v" + ui.updVersion, tx, ty, 32, pal::kOk, tw);
+            ty += 62;
+            p.Text("Queued directly in PS4 Notifications / Downloads.", tx, ty, 23, pal::kText, tw);
             ty += 44;
-            c.DrawText("Saved to: /user/data/pkg/" + ui.updPkgName, tx, ty, 20, pal::kSub, tw);
-            ty += 42;
-            c.DrawText("Wait for the PS4 install popup, then relaunch Smackd Mod Loader.", tx, ty, 21, pal::kSub, tw);
-            ty += 76;
-            c.DrawText("Cross: Close app now     Circle: Continue using app", tx, ty, 23, pal::kCyan, tw);
-        } else {
-            c.DrawText("UPDATE DOWNLOADED  ·  v" + ui.updVersion, tx, ty, 34, pal::kOk, tw);
-            ty += 64;
-            c.DrawText("Saved to: /data/pkg/" + ui.updPkgName, tx, ty, 22, pal::kText, tw);
-            ty += 48;
-            c.DrawText("Now open GoldHEN > Debug Settings > Package Installer.", tx, ty, 24, pal::kText, tw);
+            p.Text("Saved to: /user/data/pkg/" + ui.updPkgName, tx, ty, 19, pal::kSub, tw);
             ty += 40;
-            c.DrawText("Set Package Source to Hdd [hdd:/data/pkg/] and install it.", tx, ty, 21, pal::kSub, tw);
-            ty += 38;
-            c.DrawText("Then start Smackd Mod Loader again.", tx, ty, 21, pal::kSub, tw);
-            ty += 72;
-            c.DrawText("Cross: Close app now     Circle: Later", tx, ty, 23, pal::kCyan, tw);
+            p.Text("Wait for the PS4 install popup, then relaunch Smackd Mod Loader.", tx, ty, 20, pal::kSub, tw);
+            p.Text("Cross: Close app now     Circle: Continue using app", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
+        } else {
+            p.Text("UPDATE DOWNLOADED  ·  v" + ui.updVersion, tx, ty, 32, pal::kOk, tw);
+            ty += 62;
+            p.Text("Saved to: /data/pkg/" + ui.updPkgName, tx, ty, 22, pal::kText, tw);
+            ty += 44;
+            p.Text("Now open GoldHEN > Debug Settings > Package Installer.", tx, ty, 23, pal::kText, tw);
+            ty += 40;
+            p.Text("Set Package Source to Hdd [hdd:/data/pkg/] and install it.", tx, ty, 20, pal::kSub, tw);
+            ty += 36;
+            p.Text("Then start Smackd Mod Loader again.", tx, ty, 20, pal::kSub, tw);
+            p.Text("Cross: Close app now     Circle: Later", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
         }
     } else if (ui.updFailed) {
-        c.DrawText("UPDATE FAILED", tx, ty, 34, pal::kErr, tw);
-        ty += 64;
-        c.DrawText(ui.updMsg.empty() ? std::string("Something went wrong.") : ui.updMsg, tx, ty, 24, pal::kText, tw);
-        ty += 72;
-        c.DrawText("Cross: Retry     Circle: Close", tx, ty, 23, pal::kCyan, tw);
+        p.Text("UPDATE FAILED", tx, ty, 32, pal::kErr, tw);
+        ty += 62;
+        const auto lines = WrapLines(c, ui.updMsg.empty() ? std::string("Something went wrong.") : ui.updMsg, tw, 22, 2);
+        for (const auto& l : lines) {
+            p.Text(l, tx, ty, 22, pal::kText, tw);
+            ty += 32;
+        }
+        p.Text("Cross: Retry     Circle: Close", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
     } else if (ui.updAvailable) {
-        c.DrawText("UPDATE AVAILABLE  ·  v" + ui.updVersion, tx, ty, 34, pal::kPinkSoft, tw);
-        ty += 64;
-        c.DrawText("A new version of Smackd Mod Loader is ready.", tx, ty, 26, pal::kText, tw);
-        ty += 46;
-        c.DrawText(std::string("Current version: v") + kAppVersion, tx, ty, 22, pal::kSub, tw);
-        ty += 40;
-        c.DrawText("The app downloads the new PKG to /data/pkg/ and checks it.", tx, ty, 20, pal::kMuted, tw);
-        ty += 72;
-        c.DrawText("Cross: Update now     Circle: Not now", tx, ty, 24, pal::kCyan, tw);
+        p.Text("UPDATE AVAILABLE  ·  v" + ui.updVersion, tx, ty, 32, pal::kPinkSoft, tw);
+        ty += 62;
+        p.Text("A new version of Smackd Mod Loader is ready.", tx, ty, 24, pal::kText, tw);
+        ty += 44;
+        p.Text(std::string("Current version: v") + kAppVersion, tx, ty, 21, pal::kSub, tw);
+        ty += 38;
+        p.Text("The app downloads the new PKG to /data/pkg/ and checks it.", tx, ty, 19, pal::kMuted, tw);
+        p.Text("Cross: Update now     Circle: Not now", tx, y + h - 38, 23, pal::kCyan, tw, hintA);
     }
 }
 
 void DrawUnbanModal(Canvas& c, const Ui& ui) {
-    c.FillRect(0, 0, 1920, 1080, pal::kBg0, 240);
-    const int x = 360;
-    const int y = 260;
-    const int w = 1200;
-    const int h = 520;
-    c.FillRoundedRect(x, y, w, h, 18, pal::kBg1, 255);
-    c.StrokeRoundedRect(x, y, w, h, 18, 2, ui.unbanModalOk ? pal::kOk : pal::kErr);
-    const int tx = x + 48;
-    const int tw = w - 96;
-    int ty = y + 72;
+    const double t = anim::Now();
+    const float enter = anim::EaseOut(anim::Clamp01(static_cast<float>(anim::Since(ui.tModalUs) / 0.28)));
+    Pen bg{c, 0, anim::A8(anim::Clamp01(static_cast<float>(anim::Since(ui.tModalUs) / 0.20)))};
+    bg.Rect(0, 0, 1920, 1080, pal::kBg0, 242);
+    Pen p{c, static_cast<int>((1.f - enter) * 24.f), anim::A8(0.1f + 0.9f * enter)};
 
+    const int x = 360;
+    const int y = 250;
+    const int w = 1200;
+    const int h = 540;
+    const uint32_t accent = ui.unbanModalOk ? pal::kOk : pal::kErr;
+    p.RR(x + 8, y + 14, w, h, 26, 0x000000u, 130);
+    p.RR(x, y, w, h, 26, pal::kBg1, 255);
+    p.SR(x, y, w, h, 26, 2, accent, 255);
+    DrawGradStrip(p, x + 40, y, w - 80, 4, accent, ui.unbanModalOk ? pal::kCyan : pal::kPink, t, true);
+
+    const int tx = x + 56;
+    const int tw = w - 112;
+    const std::string glyph = ui.unbanModalOk ? "OK" : "!";
+    p.RR(tx, y + 56, 64, 64, 18, accent, 42);
+    p.SR(tx, y + 56, 64, 64, 18, 2, accent, 200);
+    p.Text(glyph, tx + (64 - p.Tw(glyph, 28)) / 2, y + 56 + 42, 28, accent, 64);
+
+    int ty = y + 98;
     if (ui.unbanModalOk) {
-        c.DrawText("BOOM Unbanned!  ·  Fortnite HWID Clean", tx, ty, 36, pal::kOk, tw);
-        ty += 64;
+        p.Text("BOOM Unbanned!  ·  Fortnite HWID Clean", tx + 88, ty, 34, pal::kOk, tw - 88);
+        ty += 62;
         const std::vector<std::string> msgLines = WrapLines(
             c,
             "You Have Been Un HWID Banned. Please Make A New Playstation Account "
             "(dont worry activate you psn account as primary playstation and your new account will have PS Plus ! <3",
             tw, 24, 5);
         for (const auto& line : msgLines) {
-            c.DrawText(line, tx, ty, 24, pal::kText, tw);
+            p.Text(line, tx, ty, 24, pal::kText, tw);
             ty += 38;
         }
-        ty += 22;
+        ty += 18;
         const std::vector<std::string> detLines = WrapLines(c, ui.unbanDetails, tw, 18, 3);
         for (const auto& line : detLines) {
-            c.DrawText(line, tx, ty, 18, pal::kSub, tw);
+            p.Text(line, tx, ty, 18, pal::kSub, tw);
             ty += 28;
         }
     } else {
-        c.DrawText("FORTNITE UNBAN FAILED", tx, ty, 36, pal::kErr, tw);
+        p.Text("FORTNITE UNBAN FAILED", tx + 88, ty, 34, pal::kErr, tw - 88);
         ty += 68;
         const std::vector<std::string> errLines = WrapLines(
             c, ui.unbanDetails.empty() ? std::string("Could not delete download0 files.") : ui.unbanDetails,
             tw, 22, 4);
         for (const auto& line : errLines) {
-            c.DrawText(line, tx, ty, 22, pal::kText, tw);
+            p.Text(line, tx, ty, 22, pal::kText, tw);
             ty += 34;
         }
     }
-    c.DrawText("Cross or Circle: Close", tx, y + h - 42, 24, pal::kCyan, tw);
+    p.Text("Cross or Circle: Close", tx, y + h - 40, 22, pal::kCyan, tw,
+           anim::A8(0.55f + 0.45f * anim::Pulse(t, 1.8)));
 }
 
 void DrawUi(Canvas& c, const Ui& ui) {
+    const double t = anim::Now();
     c.Clear(pal::kBg0);
+    const float enter = anim::EaseOut(anim::Clamp01(static_cast<float>(t / 0.45)));
+    Pen p{c, static_cast<int>((1.f - enter) * 26.f), anim::A8(0.2f + 0.8f * enter)};
+    DrawModHeader(p, ui, t);
 
-    // Top pink / blue accent bars and header band.
-    c.FillRect(0, 0, 960, 5, pal::kPink);
-    c.FillRect(960, 0, 960, 5, pal::kBlue);
-    c.FillRect(0, 5, 1920, 121, pal::kBg1, 220);
-
-    c.DrawText("Smackd Mod Loader", 64, 74, 44, pal::kText, 1100);
-    c.DrawText(std::string("#Get Smackd  ·  GitHub Auto-Sync Mod Manager  ·  v") + kAppVersion,
-               64, 108, 21, pal::kCyan, 1100);
+    // ---------- left panel: installed games ----------
+    DrawPanel(p, kLeftX, kPanelTop, kLeftW, kPanelH, 16, pal::kBorder);
     {
-        const std::string right = "FW " + ui.firmware + "  ·  " + ui.paths.goldhenDir;
-        const int w = c.MeasureText(right, 19);
-        c.DrawText(right, 1856 - w, 76, 19, pal::kMuted, 1000);
-        const std::string right2 = "Copy mods to /data/SmackdModLoader/mods/<TITLEID>/";
-        const int w2 = c.MeasureText(right2, 16);
-        c.DrawText(right2, 1856 - w2, 102, 16, pal::kMuted, 1000);
-    }
-
-    // Left panel: installed games
-    c.FillRoundedRect(kLeftX, kPanelTop, kLeftW, kPanelH, 16, pal::kBg1, 240);
-    c.StrokeRoundedRect(kLeftX, kPanelTop, kLeftW, kPanelH, 16, 1, pal::kBorder);
-    {
-        char hdr[64];
-        std::snprintf(hdr, sizeof(hdr), "INSTALLED GAMES  (%d)", static_cast<int>(ui.games.size()));
-        c.DrawText(hdr, kLeftX + 28, kPanelTop + 44, 20, pal::kPinkSoft, kLeftW - 56);
-        c.FillRect(kLeftX + 24, kPanelTop + 60, kLeftW - 48, 1, pal::kBorder);
+        p.Text("INSTALLED GAMES", kLeftX + 28, kPanelTop + 44, 20, pal::kPinkSoft, kLeftW - 140);
+        const std::string cnt = std::to_string(ui.games.size());
+        const int cw = p.Tw(cnt, 15);
+        const int px = kLeftX + kLeftW - 28 - cw - 24;
+        p.RR(px, kPanelTop + 22, cw + 24, 28, 14, pal::kPink, 44);
+        p.SR(px, kPanelTop + 22, cw + 24, 28, 14, 1, pal::kPink, 190);
+        p.Text(cnt, px + 12, kPanelTop + 42, 15, pal::kPinkSoft, cw + 8);
+        p.Rect(kLeftX + 24, kPanelTop + 60, kLeftW - 48, 1, pal::kBorder, 200);
     }
 
     if (ui.games.empty()) {
-        c.DrawText("No games found.", kLeftX + 32, kPanelTop + 132, 26, pal::kText, kLeftW - 64);
-        c.DrawText("Check that /user/appmeta is readable.", kLeftX + 32, kPanelTop + 170, 18, pal::kSub, kLeftW - 64);
-        c.DrawText("Run this app with GoldHEN active.", kLeftX + 32, kPanelTop + 200, 18, pal::kSub, kLeftW - 64);
+        p.Text("No games found.", kLeftX + 32, kPanelTop + 132, 26, pal::kText, kLeftW - 64);
+        p.Text("Check that /user/appmeta is readable.", kLeftX + 32, kPanelTop + 170, 18, pal::kSub, kLeftW - 64);
+        p.Text("Run this app with GoldHEN active.", kLeftX + 32, kPanelTop + 200, 18, pal::kSub, kLeftW - 64);
     } else {
         const int n = static_cast<int>(ui.games.size());
         const int start = std::clamp(ui.gameScroll, 0, std::max(0, n - kLeftVisible));
+        const int hx = kLeftX + 16;
+        const int hw = kLeftW - 32;
+
+        // Selection highlight slides to the selected row.
+        const float targetY = static_cast<float>(kLeftRowStart + (ui.gameSel - start) * kLeftRowH);
+        static float leftY = -1.f;
+        static uint64_t leftLastUs = 0;
+        const float ldt = std::clamp(static_cast<float>(anim::gNowUs > leftLastUs ? (anim::gNowUs - leftLastUs) / 1000000.0 : 0.0), 0.f, 0.05f);
+        leftLastUs = anim::gNowUs;
+        if (leftY < 0.f || std::fabs(leftY - targetY) > kLeftRowH * 3.f) leftY = targetY;
+        leftY += (targetY - leftY) * (1.f - std::exp(-16.f * ldt));
+        const int hy = static_cast<int>(leftY);
+        p.RR(hx, hy, hw, kLeftRowBoxH, 12, pal::kCard, 255);
+        p.SR(hx, hy, hw, kLeftRowBoxH, 12, 1, pal::kBorder, 255);
+        if (!ui.focusMods) {
+            const float pul = anim::Pulse(t, 2.0);
+            p.RR(hx + 2, hy + 10, 5, kLeftRowBoxH - 20, 2, pal::kPink, 255);
+            p.SR(hx, hy, hw, kLeftRowBoxH, 12, 2, pal::kPink, anim::A8(0.55f + 0.45f * pul));
+        }
+
         for (int row = 0; row < kLeftVisible; ++row) {
             const int idx = start + row;
             if (idx >= n) break;
             const ml::GameEntry& g = ui.games[static_cast<size_t>(idx)];
             const int y = kLeftRowStart + row * kLeftRowH;
             const bool sel = (idx == ui.gameSel);
-            const bool focus = sel && !ui.focusMods;
 
-            if (sel) {
-                c.FillRoundedRect(kLeftX + 16, y, kLeftW - 32, kLeftRowBoxH, 12, pal::kCard, 255);
-                c.StrokeRoundedRect(kLeftX + 16, y, kLeftW - 32, kLeftRowBoxH, 12, 1, pal::kBorder);
+            int nameW = hw - 44;
+            if (g.enabledCount > 0) {
+                const std::string on = std::to_string(g.enabledCount) + " ON";
+                const int ow = p.Tw(on, 14);
+                const int pw = ow + 22;
+                const int px = hx + hw - 14 - pw;
+                const int py = y + 12;
+                if (sel) {
+                    p.RR(px, py, pw, 26, 13, pal::kOk, 46);
+                    p.SR(px, py, pw, 26, 13, 1, pal::kOk, 200);
+                    p.Text(on, px + 11, py + 18, 14, pal::kOk, pw);
+                } else {
+                    p.RR(px, py, pw, 26, 13, pal::kBg2, 255);
+                    p.SR(px, py, pw, 26, 13, 1, pal::kBorder, 255);
+                    p.Text(on, px + 11, py + 18, 14, pal::kMuted, pw);
+                }
+                nameW = px - (hx + 24) - 10;
+                p.Text(g.name, hx + 24, y + 33, 24, sel ? pal::kText : pal::kSub, std::max(80, nameW));
+            } else {
+                p.Text(g.name, hx + 24, y + 33, 24, sel ? pal::kText : pal::kSub, nameW);
             }
-            if (focus) {
-                c.FillRect(kLeftX + 18, y + 10, 5, kLeftRowBoxH - 20, pal::kPink);
-                c.StrokeRoundedRect(kLeftX + 16, y, kLeftW - 32, kLeftRowBoxH, 12, 2, pal::kPink);
-            }
-            c.DrawText(g.name, kLeftX + 38, y + 32, 24, sel ? pal::kText : pal::kSub, kLeftW - 76);
 
             std::string meta = g.titleId + "  ·  v" + (g.version.empty() ? std::string("?") : g.version) +
-                               "  ·  " + std::to_string(g.modCount) +
-                               (g.modCount == 1 ? " mod" : " mods");
-            if (g.enabledCount > 0) meta += "  ·  " + std::to_string(g.enabledCount) + " on";
-            c.DrawText(meta, kLeftX + 38, y + 58, 16, sel ? pal::kSub : pal::kMuted, kLeftW - 76);
+                               "  ·  " + std::to_string(g.modCount) + (g.modCount == 1 ? " mod" : " mods");
+            p.Text(meta, hx + 24, y + 58, 16, sel ? pal::kSub : pal::kMuted, hw - 40);
         }
 
         if (n > kLeftVisible) {
             const int trackX = kLeftX + kLeftW - 14;
             const int trackY = kLeftRowStart;
             const int trackH = kLeftVisible * kLeftRowH - 10;
-            c.FillRoundedRect(trackX, trackY, 4, trackH, 2, pal::kBg2, 255);
+            p.RR(trackX, trackY, 4, trackH, 2, pal::kBg2, 255);
             const int thumbH = std::max(24, (trackH * kLeftVisible) / n);
             const int thumbY = trackY + ((trackH - thumbH) * ui.gameScroll) / std::max(1, n - kLeftVisible);
-            c.FillRoundedRect(trackX, thumbY, 4, thumbH, 2, pal::kPink, 255);
+            p.RR(trackX, thumbY, 4, thumbH, 2, pal::kPink, 255);
         }
     }
 
-    // Right panel: mods for the selected game
-    c.FillRoundedRect(kRightX, kPanelTop, kRightW, kPanelH, 16, pal::kBg1, 240);
-    c.StrokeRoundedRect(kRightX, kPanelTop, kRightW, kPanelH, 16, 1, pal::kBorder);
+    // ---------- right panel: mods for the selected game ----------
+    DrawPanel(p, kRightX, kPanelTop, kRightW, kPanelH, 16, pal::kBorder);
 
     if (!ui.games.empty()) {
         const ml::GameEntry& g = ui.games[static_cast<size_t>(ui.gameSel)];
         const bool isFortnite = ml::IsFortniteTitleId(g.titleId);
-        const int headerMaxW = isFortnite ? (kRightW - 310) : (kRightW - 56);
-        c.DrawText(g.name, kRightX + 28, kPanelTop + 46, 30, pal::kText, headerMaxW);
+        const int headerMaxW = isFortnite ? (kRightW - 330) : (kRightW - 56);
+        p.Text(g.name, kRightX + 28, kPanelTop + 46, 30, pal::kText, headerMaxW);
 
         const std::string ver = g.version.empty() ? std::string("?") : g.version;
         std::string meta = g.titleId + "  ·  version " + ver + "  ·  " +
                            std::to_string(ui.mods.size()) + (ui.mods.size() == 1 ? " mod" : " mods");
         if (g.enabledCount > 0) meta += "  ·  " + std::to_string(g.enabledCount) + " on";
-        c.DrawText(meta, kRightX + 28, kPanelTop + 76, 17, pal::kSub, headerMaxW);
+        p.Text(meta, kRightX + 28, kPanelTop + 76, 17, pal::kSub, headerMaxW);
 
         if (isFortnite) {
-            const int btnW = 246;
-            const int btnH = 42;
+            const int btnW = 250;
+            const int btnH = 44;
             const int btnX = kRightX + kRightW - 28 - btnW;
-            const int btnY = kPanelTop + 22;
-            c.FillRoundedRect(btnX, btnY, btnW, btnH, 10, pal::kPink, 255);
-            c.StrokeRoundedRect(btnX, btnY, btnW, btnH, 10, 1, pal::kPinkSoft);
-            const char* lbl = "R2: HWID UNBAN";
-            const int lw = c.MeasureText(lbl, 18);
-            c.DrawText(lbl, btnX + (btnW - lw) / 2, btnY + 28, 18, pal::kDarkText, btnW);
+            const int btnY = kPanelTop + 20;
+            DrawPillButton(p, btnX, btnY, btnW, btnH, "R2  HWID UNBAN", pal::kPink, pal::kPurple, t, true);
         }
 
         // Filter tabs: ALL / STORY ONLY / ONLINE / TOOLS
@@ -908,109 +1141,123 @@ void DrawUi(Canvas& c, const Ui& ui) {
         for (int i = 0; i < ml::kModFilterCount; ++i) {
             const ml::ModFilter f = kFilters[i];
             const std::string label = std::string(FilterLabel(f)) + "  " + std::to_string(FilterCount(ui, f));
-            const int tw = c.MeasureText(label, 17);
+            const int tw = p.Tw(label, 17);
             const int w = tw + 30;
             const bool active = (ui.filter == f);
+            const uint32_t accent = (f == ml::ModFilter::Online) ? pal::kBlue : pal::kPink;
             if (active) {
-                c.FillRoundedRect(tabX, tabY, w, tabH, 10, f == ml::ModFilter::Online ? pal::kBlue : pal::kPink, 255);
+                const float pul = anim::Pulse(t, 2.2);
+                p.SR(tabX - 2, tabY - 2, w + 4, tabH + 4, 12, 2, accent, anim::A8(0.25f + 0.45f * pul));
+                p.RR(tabX, tabY, w, tabH, 10, accent, 255);
+                p.Text(label, tabX + 15, tabY + 27, 17, pal::kDarkText, w);
             } else {
-                c.FillRoundedRect(tabX, tabY, w, tabH, 10, pal::kCard, 255);
-                c.StrokeRoundedRect(tabX, tabY, w, tabH, 10, 1, pal::kBorder);
+                p.RR(tabX, tabY, w, tabH, 10, pal::kCard, 255);
+                p.SR(tabX, tabY, w, tabH, 10, 1, pal::kBorder, 255);
+                p.Text(label, tabX + 15, tabY + 27, 17, pal::kSub, w);
             }
-            c.DrawText(label, tabX + 15, tabY + 27, 17, active ? pal::kDarkText : pal::kSub, w);
             tabX += w + 10;
         }
         {
             const char* hint = "L1 / R1: Filter";
-            const int hw = c.MeasureText(hint, 15);
-            c.DrawText(hint, kRightX + kRightW - 28 - hw, tabY + 26, 15, pal::kMuted, 200);
+            const int hw = p.Tw(hint, 15);
+            p.Text(hint, kRightX + kRightW - 28 - hw, tabY + 26, 15, pal::kMuted, 200);
         }
 
         if (ui.mods.empty()) {
             const int x = kRightX + 36;
             int y = kPanelTop + 178;
-            c.DrawText("No mods for this game yet.", x, y, 28, pal::kText, kRightW - 72);
+            p.Text("No mods for this game yet.", x, y, 28, pal::kText, kRightW - 72);
             y += 40;
-            c.DrawText("Put each menu here (FTP or file manager):", x, y, 20, pal::kSub, kRightW - 72);
+            p.Text("Put each menu here (FTP or file manager):", x, y, 20, pal::kSub, kRightW - 72);
             y += 34;
             const std::string folder = ui.paths.modsDir + "/" + g.titleId + "/";
-            c.DrawText(folder, x, y, 23, pal::kPinkSoft, kRightW - 72);
+            p.Text(folder, x, y, 23, pal::kPinkSoft, kRightW - 72);
             y += 48;
-            c.DrawText("Mod folder layout:", x, y, 20, pal::kSub, kRightW - 72);
+            p.Text("Mod folder layout:", x, y, 20, pal::kSub, kRightW - 72);
             y += 30;
-            c.DrawText("<ModName>/", x + 14, y, 20, pal::kText, kRightW - 90);
+            p.Text("<ModName>/", x + 14, y, 20, pal::kText, kRightW - 90);
             y += 30;
-            c.DrawText("<menu>.sprx or .prx   the menu plugin (one plugin file in the folder)", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            p.Text("<menu>.sprx or .prx   the menu plugin (one plugin file in the folder)", x + 44, y, 18, pal::kMuted, kRightW - 120);
             y += 28;
-            c.DrawText("data/                 optional folder copied into /data/ (for example data/Crystalis/...)", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            p.Text("data/                 optional folder copied into /data/ (for example data/Crystalis/...)", x + 44, y, 18, pal::kMuted, kRightW - 120);
             y += 28;
-            c.DrawText("version.txt           optional menu version, for example 1.57", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            p.Text("version.txt           optional menu version, for example 1.57", x + 44, y, 18, pal::kMuted, kRightW - 120);
             y += 28;
-            c.DrawText("meta.ini              name, version, mode (story / online / both / tool), desc, open", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            p.Text("meta.ini              name, version, mode (story / online / both / tool), desc, open", x + 44, y, 18, pal::kMuted, kRightW - 120);
             y += 28;
-            c.DrawText("controls.txt          optional controls shown in the CONTROLS panel when you select the mod", x + 44, y, 18, pal::kMuted, kRightW - 120);
+            p.Text("controls.txt          optional controls shown in the CONTROLS panel when you select the mod", x + 44, y, 18, pal::kMuted, kRightW - 120);
             y += 36;
-            c.DrawText("You can also put a single .sprx or .prx file straight into that folder.", x, y, 18, pal::kSub, kRightW - 72);
+            p.Text("You can also put a single .sprx or .prx file straight into that folder.", x, y, 18, pal::kSub, kRightW - 72);
             y += 36;
-            c.DrawText("Then press Triangle to refresh, select the mod and press Cross to turn it on.", x, y, 20, pal::kCyan, kRightW - 72);
+            p.Text("Then press Triangle to refresh, select the mod and press Cross to turn it on.", x, y, 20, pal::kCyan, kRightW - 72);
         } else if (ui.visible.empty()) {
             const int x = kRightX + 36;
             int y = kPanelTop + 190;
-            c.DrawText("No mods in this filter.", x, y, 28, pal::kText, kRightW - 72);
+            p.Text("No mods in this filter.", x, y, 28, pal::kText, kRightW - 72);
             y += 42;
-            c.DrawText("Press L1 or R1 to change the filter tab.", x, y, 20, pal::kSub, kRightW - 72);
+            p.Text("Press L1 or R1 to change the filter tab.", x, y, 20, pal::kSub, kRightW - 72);
         } else {
             const int n = static_cast<int>(ui.visible.size());
             const int start = std::clamp(ui.modScroll, 0, std::max(0, n - kRightVisible));
+            const int hx = kRightX + 16;
+            const int hw = kRightW - 32;
+
+            // Selection highlight slides to the selected mod row.
+            const float targetY = static_cast<float>(kRightRowStart + (ui.modSel - start) * kRightRowH);
+            static float rightY = -1.f;
+            static uint64_t rightLastUs = 0;
+            const float rdt = std::clamp(static_cast<float>(anim::gNowUs > rightLastUs ? (anim::gNowUs - rightLastUs) / 1000000.0 : 0.0), 0.f, 0.05f);
+            rightLastUs = anim::gNowUs;
+            if (rightY < 0.f || std::fabs(rightY - targetY) > kRightRowH * 3.f) rightY = targetY;
+            rightY += (targetY - rightY) * (1.f - std::exp(-16.f * rdt));
+            const int hy = static_cast<int>(rightY);
+            p.RR(hx, hy, hw, kRightRowBoxH, 12, pal::kCard, 255);
+            p.SR(hx, hy, hw, kRightRowBoxH, 12, 1, pal::kBorder, 255);
+            if (ui.focusMods) {
+                const float pul = anim::Pulse(t, 2.0);
+                p.RR(hx + 2, hy + 10, 5, kRightRowBoxH - 20, 2, pal::kPink, 255);
+                p.SR(hx, hy, hw, kRightRowBoxH, 12, 2, pal::kPink, anim::A8(0.55f + 0.45f * pul));
+            }
+
             for (int row = 0; row < kRightVisible; ++row) {
                 const int vpos = start + row;
                 if (vpos >= n) break;
                 const ml::ModEntry& m = ui.mods[static_cast<size_t>(ui.visible[static_cast<size_t>(vpos)])];
                 const int y = kRightRowStart + row * kRightRowH;
                 const bool sel = (vpos == ui.modSel);
-                const bool focus = sel && ui.focusMods;
 
-                if (sel) {
-                    c.FillRoundedRect(kRightX + 16, y, kRightW - 32, kRightRowBoxH, 12, pal::kCard, 255);
-                    c.StrokeRoundedRect(kRightX + 16, y, kRightW - 32, kRightRowBoxH, 12, 1, pal::kBorder);
-                }
-                if (focus) {
-                    c.FillRect(kRightX + 18, y + 10, 5, kRightRowBoxH - 20, pal::kPink);
-                    c.StrokeRoundedRect(kRightX + 16, y, kRightW - 32, kRightRowBoxH, 12, 2, pal::kPink);
+                // Flash ring after the ON / OFF switch changes.
+                if (!ui.toggleId.empty() && m.id == ui.toggleId && ui.tToggleUs != 0) {
+                    const double dtg = anim::Since(ui.tToggleUs);
+                    if (dtg < 0.7) {
+                        const float f = static_cast<float>(1.0 - dtg / 0.7);
+                        p.SR(hx, y, hw, kRightRowBoxH, 12, 3, m.enabled ? pal::kOk : pal::kWarn, anim::A8(f * 0.85f));
+                    }
                 }
 
-                // ON / OFF pill
-                const int pillW = 84;
-                const int pillH = 36;
+                // ON / OFF switch
+                const int pillW = 92;
                 const int pillX = kRightX + kRightW - 36 - pillW;
-                const int pillY = y + 20;
-                if (m.enabled) {
-                    c.FillRoundedRect(pillX, pillY, pillW, pillH, 10, pal::kOk, 255);
-                } else {
-                    c.FillRoundedRect(pillX, pillY, pillW, pillH, 10, pal::kBg2, 255);
-                    c.StrokeRoundedRect(pillX, pillY, pillW, pillH, 10, 1, pal::kBorder);
-                }
-                const char* label = m.enabled ? "ON" : "OFF";
-                const int lw = c.MeasureText(label, 18);
-                c.DrawText(label, pillX + (pillW - lw) / 2, pillY + 25, 18,
-                           m.enabled ? pal::kDarkText : pal::kSub, pillW);
+                const int pillY = y + 18;
+                DrawToggle(p, pillX, pillY, m.enabled);
 
-                // Mode badge just left of the ON/OFF pill.
-                DrawModeBadge(c, m.mode, pillX - 10, pillY + 1, 34);
+                // Mode badge just left of the switch.
+                DrawModeBadge(p, m.mode, pillX - 10, pillY + 2, 34);
 
                 const int contentX = kRightX + 38;
-                const int nameMax = (pillX - 10 - (c.MeasureText(ml::ModeLabel(m.mode), 15) + 22)) - contentX - 12;
-                c.DrawText(m.name, contentX, y + 36, 24, sel ? pal::kText : pal::kSub, std::max(80, nameMax));
+                const int badgeW = p.Tw(ml::ModeLabel(m.mode), 15) + 22;
+                const int nameMax = (pillX - 10 - badgeW) - contentX - 12;
+                p.Text(m.name, contentX, y + 36, 24, sel ? pal::kText : pal::kSub, std::max(80, nameMax));
 
                 std::string sub = m.pluginName;
                 if (!m.version.empty()) sub += "  ·  v" + m.version;
                 if (!m.openKey.empty()) sub += "  ·  Open: " + m.openKey;
                 if (m.hasData) sub += "  ·  data";
-                c.DrawText(sub, contentX, y + 60, 16, pal::kMuted, kRightX + kRightW - 38 - contentX);
+                p.Text(sub, contentX, y + 60, 16, pal::kMuted, kRightX + kRightW - 38 - contentX);
 
                 if (!m.desc.empty()) {
-                    c.DrawText(m.desc, contentX, y + 82, 16, sel ? pal::kSub : pal::kMuted,
-                               kRightX + kRightW - 38 - contentX);
+                    p.Text(m.desc, contentX, y + 82, 16, sel ? pal::kSub : pal::kMuted,
+                           kRightX + kRightW - 38 - contentX);
                 }
             }
 
@@ -1018,31 +1265,37 @@ void DrawUi(Canvas& c, const Ui& ui) {
                 const int trackX = kRightX + kRightW - 14;
                 const int trackY = kRightRowStart;
                 const int trackH = kRightVisible * kRightRowH - 10;
-                c.FillRoundedRect(trackX, trackY, 4, trackH, 2, pal::kBg2, 255);
+                p.RR(trackX, trackY, 4, trackH, 2, pal::kBg2, 255);
                 const int thumbH = std::max(24, (trackH * kRightVisible) / n);
                 const int thumbY = trackY + ((trackH - thumbH) * ui.modScroll) / std::max(1, n - kRightVisible);
-                c.FillRoundedRect(trackX, thumbY, 4, thumbH, 2, pal::kBlue, 255);
+                p.RR(trackX, thumbY, 4, thumbH, 2, pal::kBlue, 255);
             }
 
-            DrawControlsBox(c, ui);
+            DrawControlsBox(p, c, ui, t);
 
-            c.DrawText("Cross: ON / OFF (other menus turn OFF).  Fully close the game and start it again.",
-                       kRightX + 28, kPanelTop + 798, 16, pal::kMuted, kRightW - 56);
+            p.Text("Cross: ON / OFF (other menus turn OFF).  Fully close the game and start it again.",
+                   kRightX + 28, kPanelTop + 802, 16, pal::kMuted, kRightW - 56);
         }
     } else {
-        c.DrawText("Select a game on the left to see its mods.", kRightX + 36, kPanelTop + 150, 24, pal::kSub, kRightW - 72);
+        p.Text("Select a game on the left to see its mods.", kRightX + 36, kPanelTop + 150, 24, pal::kSub, kRightW - 72);
     }
 
-    // Status line + footer
+    // ---------- animated status toast ----------
     if (!ui.status.empty()) {
-        c.DrawText(ui.status, 64, 996, 20, ui.statusColor, 1792);
+        const float a = anim::EaseOut(anim::Clamp01(static_cast<float>(anim::Since(ui.tStatusUs) / 0.25)));
+        Pen sp{c, static_cast<int>((1.f - a) * 16.f), anim::A8(0.25f + 0.75f * a)};
+        sp.RR(48, 946, 1824, 52, 14, pal::kBg2, 250);
+        sp.SR(48, 946, 1824, 52, 14, 1, pal::kBorder, 255);
+        sp.RR(58, 956, 6, 32, 3, ui.statusColor, 255);
+        sp.Text(ui.status, 82, 979, 20, ui.statusColor, 1760);
     }
-    c.FillRect(48, 1012, 1824, 1, pal::kBorder);
+
+    Pen f{c, 0, 255};
+    f.Rect(48, 1012, 1824, 1, pal::kBorder, 255);
     const bool isFortniteFooter = !ui.games.empty() && ml::IsFortniteTitleId(ui.games[static_cast<size_t>(ui.gameSel)].titleId);
     const std::string footerText = std::string("D-pad: Move   Cross: Open / Toggle   Square: Start game   Triangle: Refresh   L1 / R1: Filter") +
-                                   (isFortniteFooter ? "   R2: HWID Unban" : "") +
-                                   "   Circle: Back / Exit";
-    c.DrawText(footerText, 64, 1046, 18, pal::kMuted, 1800);
+                                   (isFortniteFooter ? "   R2: HWID Unban" : "") + "   Circle: Back / Exit";
+    f.Text(footerText, 64, 1046, 18, pal::kMuted, 1800);
 
     if (ui.unbanModalOpen) {
         DrawUnbanModal(c, ui);
@@ -1182,6 +1435,7 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
         ui.unbanModalOpen = true;
         ui.unbanModalOk = ok;
         ui.unbanDetails = ok ? details : err;
+        ui.tModalUs = anim::gNowUs;
         SetStatus(ui, ok ? "BOOM Unbanned! Create a new PlayStation account and set Primary PS4." : ("ERROR: " + err),
                   ok ? pal::kOk : pal::kErr);
         return true;
@@ -1369,6 +1623,7 @@ int RunModLoader(const SystemAssets& assets) {
         }
 
         const uint64_t now = display.NowMicros();
+        anim::gNowUs = now;
         const uint32_t dirMask = static_cast<uint32_t>(PadButton::Up) | static_cast<uint32_t>(PadButton::Down);
         if (edge & dirMask) {
             heldDir = edge & dirMask;
@@ -1409,7 +1664,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.29 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.30 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
