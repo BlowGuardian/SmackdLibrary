@@ -10,8 +10,8 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.33"
-TITLE="Smackd Mod Loader"
+VERSION="01.34"
+TITLE="#GetSmackd Mods"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
 PKG_OUT="SmackdModLoader_v${VERSION}.pkg"
@@ -77,7 +77,7 @@ if command -v llvm-nm-18 >/dev/null 2>&1; then NM="llvm-nm-18"; else NM="llvm-nm
 "$NM" -u "$BUILD_DIR/modloader.elf" | tee "$BUILD_DIR/undef.txt"
 
 echo "== 3/4 Stage pkg files =="
-cp sce_sys/icon0.png "$STAGE/sce_sys/icon0.png"
+cp modloader/icon0.png "$STAGE/sce_sys/icon0.png"
 cp launcher/pic1.png "$STAGE/sce_sys/pic1.png"
 cp assets/fonts/NotoSans-Regular.ttf "$STAGE/assets/fonts/NotoSans-Regular.ttf"
 

@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <dirent.h>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <pthread.h>
@@ -122,7 +123,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.33";
+constexpr const char* kAppVersion = "01.34";
 constexpr const char* kLoaderTitleId = "SMKD00003";
 
 uint32_t ModeColor(const std::string& mode) {
@@ -210,6 +211,29 @@ struct SyncShared {
 };
 std::mutex gSyncMutex;
 SyncShared gSync;
+
+// ---- mod list cache (game switching reuses the last scan instead of reading /data again) ----
+std::mutex gModCacheMutex;
+std::map<std::string, std::vector<ml::ModEntry>> gModCache;
+
+void ClearModCache() {
+    std::lock_guard<std::mutex> lock(gModCacheMutex);
+    gModCache.clear();
+}
+
+std::vector<ml::ModEntry> ScanModsCached(const ml::Paths& paths, const std::string& titleId, bool refresh = false) {
+    if (!refresh) {
+        std::lock_guard<std::mutex> lock(gModCacheMutex);
+        const auto it = gModCache.find(titleId);
+        if (it != gModCache.end()) return it->second;
+    }
+    std::vector<ml::ModEntry> mods = ml::ScanMods(paths, titleId);
+    {
+        std::lock_guard<std::mutex> lock(gModCacheMutex);
+        gModCache[titleId] = mods;
+    }
+    return mods;
+}
 
 // Runs background work on a 1 MiB stack pthread on PS4 so TLS/zlib/cJSON never overflow small default stacks.
 void SpawnLargeStackTask(std::function<void()> task) {
@@ -304,6 +328,12 @@ void StartStartupNetworkJobs(const std::vector<ml::GameEntry>& games, const ml::
         // Run update check then mod sync sequentially on one 1 MiB stack worker so
         // OpenOrbis mbedTLS/DNS never runs concurrent handshakes across threads.
         RunUpdateCheckWork();
+        // Warm the mod cache for every game so switching games does not read /data.
+        for (const auto& g : games) {
+            if (ml::IsValidTitleId(g.titleId) || ml::IsGlobalTitleId(g.titleId)) {
+                ScanModsCached(paths, g.titleId);
+            }
+        }
         RunModSyncWork(games, paths);
     });
 }
@@ -511,7 +541,7 @@ void LoadMods(Ui& ui) {
         const size_t idx = static_cast<size_t>(ui.visible[static_cast<size_t>(ui.modSel)]);
         if (idx < ui.mods.size()) keepId = ui.mods[idx].id;
     }
-    ui.mods = ml::ScanMods(ui.paths, ui.games[static_cast<size_t>(ui.gameSel)].titleId);
+    ui.mods = ScanModsCached(ui.paths, ui.games[static_cast<size_t>(ui.gameSel)].titleId);
     if (ui.mods.empty()) {
         ui.modSel = 0;
         ui.modScroll = 0;
@@ -534,13 +564,14 @@ void RefreshGames(Ui& ui) {
     if (ui.gameSel >= 0 && ui.gameSel < static_cast<int>(ui.games.size())) {
         keepTid = ui.games[static_cast<size_t>(ui.gameSel)].titleId;
     }
+    ClearModCache();
     ui.games = ml::ScanGames(ui.paths);
     // Global [default] GoldHEN plugin entry (applies to every PS4 game launched on the console).
     ml::GameEntry globalEntry;
     globalEntry.titleId = "default";
     globalEntry.name = "All Games (FPS Unlocker)";
     globalEntry.version = "Global";
-    const auto gmods = ml::ScanMods(ui.paths, globalEntry.titleId);
+    const auto gmods = ScanModsCached(ui.paths, globalEntry.titleId);
     globalEntry.modCount = static_cast<int>(gmods.size());
     for (const auto& gm : gmods) {
         if (gm.enabled) ++globalEntry.enabledCount;
@@ -645,7 +676,7 @@ void ToggleSelected(Ui& ui) {
     // Per-game menus are exclusive (one menu ON at a time); global [default] plugins toggle independently.
     if (!ml::SetModEnabled(ui.paths, tid, ui.mods, cur.id, want, err, !isGlobal, helperPath, useNotify)) {
         SetStatus(ui, "ERROR: " + err, pal::kErr);
-        ui.mods = ml::ScanMods(ui.paths, tid);
+        ui.mods = ScanModsCached(ui.paths, tid, true);
         RebuildVisible(ui, keepId);
         UpdateGameCounts(ui);
         return;
@@ -656,7 +687,7 @@ void ToggleSelected(Ui& ui) {
         WriteWholeFile(ui.paths.homeDir + "/notify.txt", cur.name + "\n" + cur.pluginName + "\n");
     }
 
-    ui.mods = ml::ScanMods(ui.paths, tid);
+    ui.mods = ScanModsCached(ui.paths, tid, true);
     RebuildVisible(ui, keepId);
     UpdateGameCounts(ui);
 
@@ -809,7 +840,7 @@ void DrawModHeader(const Pen& p, const Ui& ui, double t) {
     p.SR(49, 33, 74, 74, 19, 1, 0xFFFFFFu, 60);
     p.Text("S", 48 + 20, 32 + 52, 42, pal::kDarkText, 60);
 
-    p.Text("Smackd Mod Loader", 150, 74, 42, pal::kText, 1000);
+    p.Text("#GetSmackd Mods", 150, 74, 42, pal::kText, 1000);
     p.Text(std::string("#Get Smackd  ·  GitHub Auto-Sync Mod Manager  ·  v") + kAppVersion, 150, 108, 20, pal::kCyan,
            1000);
 
@@ -915,10 +946,10 @@ void DrawUpdateModal(Canvas& c, const Ui& ui) {
             ty += 62;
             p.Text("The new version is already on this PS4. No Package Installer.", tx, ty, 23, pal::kText, tw);
             ty += 44;
-            p.Text("Close the app and open Smackd Mod Loader again to use it.", tx, ty, 20, pal::kSub, tw);
+            p.Text("Close the app and open #GetSmackd Mods again to use it.", tx, ty, 20, pal::kSub, tw);
             ty += 36;
             p.Text("Your mods and settings stay on the console.", tx, ty, 20, pal::kSub, tw);
-            p.Text("Cross: Close app now     Circle: Continue using old version", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
+            p.Text("Cross: Close app now", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
         } else if (ui.updBgftStarted) {
             p.Text("UPDATE INSTALLING  ·  v" + ui.updVersion, tx, ty, 32, pal::kOk, tw);
             ty += 62;
@@ -926,8 +957,8 @@ void DrawUpdateModal(Canvas& c, const Ui& ui) {
             ty += 44;
             p.Text("Saved to: /user/data/pkg/" + ui.updPkgName, tx, ty, 19, pal::kSub, tw);
             ty += 40;
-            p.Text("Wait for the PS4 install popup, then relaunch Smackd Mod Loader.", tx, ty, 20, pal::kSub, tw);
-            p.Text("Cross: Close app now     Circle: Continue using app", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
+            p.Text("Wait for the PS4 install popup, then relaunch #GetSmackd Mods.", tx, ty, 20, pal::kSub, tw);
+            p.Text("Cross: Close app now", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
         } else {
             p.Text("UPDATE DOWNLOADED  ·  v" + ui.updVersion, tx, ty, 32, pal::kOk, tw);
             ty += 62;
@@ -937,8 +968,8 @@ void DrawUpdateModal(Canvas& c, const Ui& ui) {
             ty += 40;
             p.Text("Set Package Source to Hdd [hdd:/data/pkg/] and install it.", tx, ty, 20, pal::kSub, tw);
             ty += 36;
-            p.Text("Then start Smackd Mod Loader again.", tx, ty, 20, pal::kSub, tw);
-            p.Text("Cross: Close app now     Circle: Later", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
+            p.Text("Then start #GetSmackd Mods again.", tx, ty, 20, pal::kSub, tw);
+            p.Text("Cross: Close app now", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
         }
     } else if (ui.updFailed) {
         p.Text("UPDATE FAILED", tx, ty, 32, pal::kErr, tw);
@@ -948,16 +979,16 @@ void DrawUpdateModal(Canvas& c, const Ui& ui) {
             p.Text(l, tx, ty, 22, pal::kText, tw);
             ty += 32;
         }
-        p.Text("Cross: Retry     Circle: Close", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
+        p.Text("Cross: Retry     Options: Exit app", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
     } else if (ui.updAvailable) {
-        p.Text("UPDATE AVAILABLE  ·  v" + ui.updVersion, tx, ty, 32, pal::kPinkSoft, tw);
+        p.Text("UPDATE REQUIRED  ·  v" + ui.updVersion, tx, ty, 32, pal::kPinkSoft, tw);
         ty += 62;
-        p.Text("A new version of Smackd Mod Loader is ready.", tx, ty, 24, pal::kText, tw);
+        p.Text("A new version of #GetSmackd Mods is required.", tx, ty, 24, pal::kText, tw);
         ty += 44;
         p.Text(std::string("Current version: v") + kAppVersion, tx, ty, 21, pal::kSub, tw);
         ty += 38;
-        p.Text("The app downloads the new PKG to /data/pkg/ and checks it.", tx, ty, 19, pal::kMuted, tw);
-        p.Text("Cross: Update now     Circle: Not now", tx, y + h - 38, 23, pal::kCyan, tw, hintA);
+        p.Text("Old versions stop working when a new version is out.", tx, ty, 19, pal::kMuted, tw);
+        p.Text("Cross: Update now", tx, y + h - 38, 23, pal::kCyan, tw, hintA);
     }
 }
 
@@ -1316,9 +1347,11 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
 
     // Update popup takes all input while it is open.
     if (!ui.updDismissed && (ui.updAvailable || ui.updDownloading || ui.updDone || ui.updFailed)) {
+        // An update is required: the popup cannot be skipped. Options exits the app.
+        if (button == PadButton::Options) return false;
         if (ui.updDownloading) return true;
         if (button == PadButton::Cross) {
-            if (ui.updDone) return false; // exit the app so the user can install it
+            if (ui.updDone) return false; // close the app so the new version starts next time
             if (ui.updFailed) {
                 ui.updFailed = false;
                 ui.updDone = false;
@@ -1329,10 +1362,6 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
                 StartUpdateDownload();
                 return true;
             }
-        }
-        if (button == PadButton::Circle) {
-            ui.updDismissed = true;
-            return true;
         }
         return true;
     }
@@ -1666,7 +1695,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.33 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "#GetSmackd Mods v01.34 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
