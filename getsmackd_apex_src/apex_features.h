@@ -17,10 +17,15 @@ void apex_features_shutdown(void);
 void apex_features_probe_offsets(void);
 void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask);
 
-// Combat & World hook entrypoints / actions callable from UI
+// Combat & World shared verified engine helpers
 int  apex_get_combat_effective_mode(void);
 void apex_apply_scene_and_cosmetics_now(void);
 void apex_restore_all_game_state(void);
+
+bool apex_is_exec_ptr(uintptr_t addr, uintptr_t eboot_base);
+bool apex_get_entity_origin(uintptr_t eboot_base, uintptr_t ent, ApexVec3* out_org);
+bool apex_get_entity_bone_world(uintptr_t eboot_base, uintptr_t ent, const ApexVec3* base_org, int32_t bone_idx, ApexVec3* out_world);
+int32_t apex_get_cached_npc_slots(const int32_t** out_slots);
 
 // Local HTTP Telemetry & Web Bridge control
 int  apex_http_start_or_poll(uint64_t now_us);

@@ -408,35 +408,7 @@ static void draw_crosshair_cursor(ImDrawList* dl, float mx, float my, bool down,
 
 static void draw_vgui_line(ImDrawList* dl, float x0, float y0, float x1, float y1, ImU32 col, float thick) {
     if (!dl) return;
-    float t = (thick >= 1.0f) ? thick : 1.0f;
-    float ht = t * 0.5f;
-    if (fabsf(x1 - x0) < 1.0f) {
-        float ya = fminf(y0, y1), yb = fmaxf(y0, y1);
-        dl->AddRectFilled(ImVec2(x0 - ht, ya), ImVec2(x0 + ht, yb), col);
-        return;
-    }
-    if (fabsf(y1 - y0) < 1.0f) {
-        float xa = fminf(x0, x1), xb = fmaxf(x0, x1);
-        dl->AddRectFilled(ImVec2(xa, y0 - ht), ImVec2(xb, y0 + ht), col);
-        return;
-    }
-    if (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE) {
-        dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), col, t);
-        return;
-    }
-    float dx = x1 - x0, dy = y1 - y0;
-    float dist = sqrtf(dx * dx + dy * dy);
-    int steps = (int)ceilf(dist / 3.0f);
-    if (steps < 2) steps = 2;
-    if (steps > 32) steps = 32;
-    for (int i = 0; i < steps; ++i) {
-        float t0 = (float)i / (float)steps;
-        float t1 = (float)(i + 1) / (float)steps;
-        float ax = x0 + dx * t0, ay = y0 + dy * t0;
-        float bx = x0 + dx * t1, by = y0 + dy * t1;
-        dl->AddRectFilled(ImVec2(fminf(ax, bx) - ht, fminf(ay, by) - ht),
-                          ImVec2(fmaxf(ax, bx) + ht, fmaxf(ay, by) + ht), col);
-    }
+    apex_ui_add_line(dl, x0, y0, x1, y1, (uint32_t)col, thick);
 }
 
 static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float y1, float s) {

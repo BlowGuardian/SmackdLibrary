@@ -13,7 +13,7 @@
 #define APEX_BOOT_PREV_PATH     APEX_DATA_DIR "/boot_prev.log"
 #define APEX_CRASH_LOG_PATH     APEX_DATA_DIR "/crash.log"
 #define APEX_CRUMB_CAP          16
-#define APEX_CRUMB_LEN          112
+#define APEX_CRUMB_LEN          256
 
 #define ORBIS_O_RDONLY          0x0000
 #define ORBIS_O_WRONLY          0x0001
@@ -334,12 +334,17 @@ void apex_crashlog_step(const char* stage, const char* detail) {
     if (g_t0_us == 0) g_t0_us = sceKernelGetProcessTime();
     uint64_t ms = (sceKernelGetProcessTime() - g_t0_us) / 1000ULL;
     char line[APEX_CRUMB_LEN];
+    int n = 0;
     if (detail && detail[0]) {
-        snprintf(line, sizeof(line), "[%5llums] %s: %s\n",
-                 (unsigned long long)ms, stage ? stage : "STEP", detail);
+        n = snprintf(line, sizeof(line), "[%5llums] %s: %s\n",
+                     (unsigned long long)ms, stage ? stage : "STEP", detail);
     } else {
-        snprintf(line, sizeof(line), "[%5llums] %s\n",
-                 (unsigned long long)ms, stage ? stage : "STEP");
+        n = snprintf(line, sizeof(line), "[%5llums] %s\n",
+                     (unsigned long long)ms, stage ? stage : "STEP");
+    }
+    if (n < 0 || n >= (int)sizeof(line)) {
+        line[sizeof(line) - 2] = '\n';
+        line[sizeof(line) - 1] = '\0';
     }
     uint32_t slot = g_crumb_write++;
     snprintf(g_crumbs[slot % APEX_CRUMB_CAP], APEX_CRUMB_LEN, "%s", line);

@@ -412,8 +412,8 @@ static void update_analog_cursor(uint8_t lx, uint8_t ly, uint64_t now_us) {
 }
 
 void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t l2_analog, uint8_t r2_analog, uint64_t now_us) {
-    if (l2_analog > 110) raw_buttons |= APX_PAD_L2;
-    if (r2_analog > 110) raw_buttons |= APX_PAD_R2;
+    if (l2_analog > 35) raw_buttons |= APX_PAD_L2;
+    if (r2_analog > 35) raw_buttons |= APX_PAD_R2;
     g_held_buttons = raw_buttons & APX_PAD_ALLOWED_MASK;
 
     if (g_capture_until > now_us) {

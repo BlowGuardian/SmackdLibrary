@@ -1,6 +1,7 @@
 // C:/Users/Smackd/Desktop/AI/Apex/GETSMACKD_APEX/apex_features_combat.cpp
 // C++17 / apex_features_combat.cpp / PS4 Orbis PRX / #GetSmackd Apex Legends
 
+#include "apex_crashlog.h"
 #include "apex_features.h"
 #include "apex_offsets.h"
 #include "apex_pad_input.h"
@@ -245,29 +246,6 @@ static ApexVec3 solve_projectile_lead(
     return (apex_is_finite_f32(est.x) && apex_is_finite_f32(est.y) && apex_is_finite_f32(est.z)) ? est : target;
 }
 
-static bool transform_bone_world(uintptr_t ent, const ApexVec3& base_origin, int32_t bone_idx, ApexVec3& out_world) {
-    if (!apex_is_valid_ptr((const void*)ent) || bone_idx < 0 || bone_idx >= 1024) return false;
-    uintptr_t bone_base = 0;
-    if (!apex_safe_read((const void*)(ent + APX_ENT_BONE_ARRAY), &bone_base, sizeof(bone_base)) ||
-        !apex_is_valid_ptr((const void*)bone_base)) {
-        return false;
-    }
-    ApexMatrix3x4 mat{};
-    if (!apex_safe_read((const void*)(bone_base + (size_t)bone_idx * 0x30u), &mat, sizeof(mat))) {
-        return false;
-    }
-    for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 3; ++c) {
-            if (!apex_is_finite_f32(mat.m[r][c]) || fabsf(mat.m[r][c]) > 256.0f) return false;
-        }
-        if (!apex_is_finite_f32(mat.m[r][3]) || fabsf(mat.m[r][3]) > 4096.0f) return false;
-    }
-    out_world.x = base_origin.x + mat.m[0][3];
-    out_world.y = base_origin.y + mat.m[1][3];
-    out_world.z = base_origin.z + mat.m[2][3];
-    return apex_is_finite_f32(out_world.x) && apex_is_finite_f32(out_world.y) && apex_is_finite_f32(out_world.z);
-}
-
 static bool check_line_of_fire_obstructed(
     const ApexVec3& cam,
     const ApexVec3& aim_pt,
@@ -361,13 +339,13 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     }
 
     int eff_mode = apex_get_combat_effective_mode();
-    if ((eff_mode == 0 && !g_apex.trig_enabled) || wpn.isSpecialAbility || wpn.busy) {
+    if ((eff_mode == 0 && !g_apex.trig_enabled) || wpn.isSpecialAbility) {
         g_trig_state.locked = false;
         return;
     }
 
     ApexVec3 local_origin{};
-    apex_safe_read((const void*)(local_player + APX_ENT_ORIGIN), &local_origin, sizeof(local_origin));
+    if (!apex_get_entity_origin(eboot_base, local_player, &local_origin)) return;
     ApexVec3 cam_eye{ local_origin.x, local_origin.y, local_origin.z + 64.0f };
     int32_t local_team = 0;
     apex_safe_read((const void*)(local_player + APX_ENT_TEAM), &local_team, sizeof(local_team));
@@ -376,6 +354,10 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     int32_t bone_sel = (g_apex.aim_bone_id >= 0 && g_apex.aim_bone_id <= 5) ? kCanonicalBoneMap[g_apex.aim_bone_id] : 7;
 
     uintptr_t list_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
+    const int32_t* npc_slots = nullptr;
+    int32_t npc_cnt = apex_get_cached_npc_slots(&npc_slots);
+    int32_t total_pass = 128 + npc_cnt;
+
     MagTargetCandidate cands[kMaxVelocitySlots]{};
     int32_t cand_count = 0;
     uint64_t now_ns = now_us * 1000ULL;
@@ -384,7 +366,19 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     float fov_px = (g_apex.aim_fov_deg / 90.0f) * (g_apex_screen_h * 0.5f);
     if (fov_px < 10.0f) fov_px = 10.0f;
 
-    for (int32_t idx = 1; idx <= 128 && cand_count < kMaxVelocitySlots; ++idx) {
+    auto find_vel_slot = [&](uintptr_t ent_key) -> EntityTrackSlot& {
+        uint32_t h = (uint32_t)((ent_key >> 4) ^ (ent_key >> 13)) % (uint32_t)kMaxVelocitySlots;
+        for (int probe = 0; probe < kMaxVelocitySlots; ++probe) {
+            uint32_t s = (h + (uint32_t)probe) % (uint32_t)kMaxVelocitySlots;
+            if (!g_vel_slots[s].active || g_vel_slots[s].handle == ent_key) {
+                return g_vel_slots[s];
+            }
+        }
+        return g_vel_slots[h];
+    };
+
+    for (int32_t pass_i = 0; pass_i < total_pass && cand_count < kMaxVelocitySlots; ++pass_i) {
+        int32_t idx = (pass_i < 128) ? (pass_i + 1) : npc_slots[pass_i - 128];
         ApexEntitySlot slot{};
         if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot))) continue;
         uintptr_t ent = slot.entityPtr;
@@ -402,19 +396,27 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         if (g_apex.esp_ignore_knocked && bleed > 0) continue;
 
         ApexVec3 org{};
-        if (!apex_safe_read((const void*)(ent + APX_ENT_ORIGIN), &org, sizeof(org))) continue;
+        if (!apex_get_entity_origin(eboot_base, ent, &org)) continue;
         float dx = org.x - local_origin.x, dy = org.y - local_origin.y, dz = org.z - local_origin.z;
         float dist_u = sqrtf(dx * dx + dy * dy + dz * dz);
         float dist_m = dist_u / 39.37f;
 
-        ApexVec3 vel = update_velocity_slot(g_vel_slots[idx - 1], ent, org, now_ns);
+        ApexVec3 vel = update_velocity_slot(find_vel_slot(ent), ent, org, now_ns);
         ApexVec3 aim_pt{ org.x, org.y, org.z + (bleed > 0 ? 22.0f : 62.0f) };
-        transform_bone_world(ent, org, bone_sel, aim_pt);
+        apex_get_entity_bone_world(eboot_base, ent, &org, bone_sel, &aim_pt);
 
         ApexVec2 sp{};
         float fdist = 1e9f;
         if (view_proj && world_to_screen_combat(view_proj, g_apex_screen_w, g_apex_screen_h, aim_pt, sp)) {
             fdist = sqrtf((sp.x - cx) * (sp.x - cx) + (sp.y - cy) * (sp.y - cy));
+        } else {
+            ApexVec3 ang_err = calc_angles_deg(cam_eye, aim_pt);
+            float edp = apex_norm_angle(ang_err.x - cur_ang.pitch);
+            float edy = apex_norm_angle(ang_err.y - cur_ang.yaw);
+            float deg = sqrtf(edp * edp + edy * edy);
+            if (deg <= g_apex.aim_fov_deg) {
+                fdist = (deg / g_apex.aim_fov_deg) * fov_px;
+            }
         }
 
         MagTargetCandidate& c = cands[cand_count++];
@@ -480,7 +482,17 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
             best = &cands[i];
         }
     }
-    if (!best) return;
+    if (!best) {
+        static int s_aim_miss_logged = 0;
+        if (!s_aim_miss_logged) {
+            s_aim_miss_logged = 1;
+            char amsg[128];
+            snprintf(amsg, sizeof(amsg), "mode=%d cands=%d npc=%d fovpx=%.0f vp=%d",
+                     eff_mode, (int)cand_count, (int)npc_cnt, fov_px, view_proj ? 1 : 0);
+            apex_crashlog_step("AIM_NO_TARGET", amsg);
+        }
+        return;
+    }
 
     ApexVec3 pred_pt = solve_projectile_lead(
         cam_eye, best->aimPos, best->velocity,
@@ -514,7 +526,16 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     }
     cur_ang.pitch = apex_clamp_f32(apex_norm_angle(cur_ang.pitch + dp), -89.0f, 89.0f);
     cur_ang.yaw   = apex_norm_angle(cur_ang.yaw + dy);
-    apex_safe_write_rw((void*)(local_player + APX_ENT_VIEW_ANGLES), &cur_ang, sizeof(cur_ang));
+    bool wr_ok = apex_safe_write_rw((void*)(local_player + APX_ENT_VIEW_ANGLES), &cur_ang, sizeof(cur_ang));
+
+    static int s_aim_lock_logged = 0;
+    if (!s_aim_lock_logged) {
+        s_aim_lock_logged = 1;
+        char alog[160];
+        snprintf(alog, sizeof(alog), "mode=%d cands=%d fpx=%.1f dist=%.1fm dp=%.2f dy=%.2f wr=%d",
+                 eff_mode, (int)cand_count, best->fovDist, best->worldDist, dp, dy, wr_ok ? 1 : 0);
+        apex_crashlog_step("AIM_FIRST_LOCK", alog);
+    }
 }
 
 } // extern "C"

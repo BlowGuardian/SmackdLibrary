@@ -43,14 +43,14 @@ struct GlyphUvEntry {
 };
 
 struct VguiShapeCmd {
-    uint8_t  kind; // 0 = filled rounded, 1 = outline rounded
+    uint8_t  kind; // 0 = filled rounded, 1 = outline rounded, 2 = native hardware line
     float    x0, y0, x1, y1;
     uint32_t col;
     float    rounding;
     float    thickness;
 };
 
-static constexpr uint32_t VGUI_SHAPE_CAP = 512u;
+static constexpr uint32_t VGUI_SHAPE_CAP = 2048u;
 
 static GlyphUvEntry      g_glyph_uvs[APEX_FONT_COUNT * 112];
 static int               g_glyph_uv_count    = 0;
@@ -372,6 +372,7 @@ struct VguiSurfaceApi {
     fn_vgui_colored_text_t colored_text;
     fn_vgui_set_tex_t      set_tex;
     fn_vgui_tex_rect_t     tex_rect;
+    fn_vgui_line_t         draw_line;
     uint32_t               default_font;
     uint32_t               cached_col;
     int                    has_col;
@@ -541,7 +542,68 @@ static void vgui_ensure_textures(uintptr_t eboot_base, VguiSurfaceApi* api) {
     }
 }
 
+static bool vgui_clip_line_screen(float& x0, float& y0, float& x1, float& y1, int fb_w, int fb_h) {
+    float xmin = 0.0f, ymin = 0.0f;
+    float xmax = (float)(fb_w > 1 ? fb_w - 1 : 1919);
+    float ymax = (float)(fb_h > 1 ? fb_h - 1 : 1079);
+    float dx = x1 - x0, dy = y1 - y0;
+    float t0 = 0.0f, t1 = 1.0f;
+    const float p[4] = { -dx, dx, -dy, dy };
+    const float q[4] = { x0 - xmin, xmax - x0, y0 - ymin, ymax - y0 };
+    for (int i = 0; i < 4; ++i) {
+        if (fabsf(p[i]) < 1e-6f) {
+            if (q[i] < 0.0f) return false;
+        } else {
+            float r = q[i] / p[i];
+            if (p[i] < 0.0f) {
+                if (r > t1) return false;
+                if (r > t0) t0 = r;
+            } else {
+                if (r < t0) return false;
+                if (r < t1) t1 = r;
+            }
+        }
+    }
+    float nx0 = x0 + t0 * dx, ny0 = y0 + t0 * dy;
+    float nx1 = x0 + t1 * dx, ny1 = y0 + t1 * dy;
+    x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+    return true;
+}
+
+static void vgui_draw_hw_line(VguiSurfaceApi* api, float fx0, float fy0, float fx1, float fy1, uint32_t col, float thickness) {
+    uint8_t a = (uint8_t)((col >> 24) & 0xFFu);
+    if (a < 8u) return;
+    if (!vgui_clip_line_screen(fx0, fy0, fx1, fy1, api->fb_w, api->fb_h)) return;
+
+    int ix0 = (int)floorf(fx0 + 0.5f), iy0 = (int)floorf(fy0 + 0.5f);
+    int ix1 = (int)floorf(fx1 + 0.5f), iy1 = (int)floorf(fy1 + 0.5f);
+
+    if (api->draw_line) {
+        vgui_set_color(api, col);
+        api->draw_line(api->surf, ix0, iy0, ix1, iy1);
+        if (thickness >= 1.75f) {
+            int dx = ix1 - ix0, dy = iy1 - iy0;
+            int sx = (abs(dy) >= abs(dx)) ? 1 : 0;
+            int sy = (sx == 0) ? 1 : 0;
+            api->draw_line(api->surf, ix0 + sx, iy0 + sy, ix1 + sx, iy1 + sy);
+        }
+        return;
+    }
+
+    // Emergency fallback only if DrawLine pointer unavailable
+    if (ix0 == ix1 || iy0 == iy1) {
+        int t = (int)floorf((thickness >= 1.0f ? thickness : 1.0f) + 0.5f);
+        int x_min = (ix0 < ix1 ? ix0 : ix1), x_max = (ix0 > ix1 ? ix0 : ix1);
+        int y_min = (iy0 < iy1 ? iy0 : iy1), y_max = (iy0 > iy1 ? iy0 : iy1);
+        vgui_fill_rect(api, x_min, y_min, x_max + t, y_max + t, col);
+    }
+}
+
 static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) {
+    if (s.kind == 2u) {
+        vgui_draw_hw_line(api, s.x0, s.y0, s.x1, s.y1, s.col, s.thickness);
+        return;
+    }
     uint8_t a = (uint8_t)((s.col >> 24) & 0xFFu);
     if (a < 8u) return;
     int ix0 = (int)floorf(s.x0 + 0.5f), iy0 = (int)floorf(s.y0 + 0.5f);
@@ -828,13 +890,16 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
 
     fn_vgui_set_color_t    fn_col  = nullptr;
     fn_vgui_rect_t         fn_rect = nullptr;
+    fn_vgui_line_t         fn_line = nullptr;
     fn_vgui_colored_text_t fn_text = nullptr;
     if (!apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_SET_COLOR), &fn_col, sizeof(fn_col)) ||
         !apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FILLED_RECT), &fn_rect, sizeof(fn_rect))) {
         return;
     }
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_LINE), &fn_line, sizeof(fn_line));
     apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_COLORED_TXT), &fn_text, sizeof(fn_text));
     if (!apex_is_valid_ptr((const void*)fn_col) || !apex_is_valid_ptr((const void*)fn_rect)) return;
+    if (!apex_is_valid_ptr((const void*)fn_line)) fn_line = nullptr;
     if (!apex_is_valid_ptr((const void*)fn_text)) fn_text = nullptr;
 
     int fb_w = (int)g_apex_screen_w;
@@ -842,7 +907,7 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
     uint32_t font_h = (uint32_t)default_font;
     if (font_h == 0) font_h = 19u;
 
-    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text, nullptr, nullptr, font_h, 0u, 0, 0u, 0u, fb_w, fb_h };
+    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text, nullptr, nullptr, fn_line, font_h, 0u, 0, 0u, 0u, fb_w, fb_h };
     vgui_ensure_textures(eboot_base, &api);
     VguiTextRun run{};
     g_backend = APEX_BACKEND_VGUI_SURFACE;
@@ -926,7 +991,7 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
 
     g_vgui_last_rects = api.rects_drawn;
     g_vgui_last_texts = api.texts_drawn;
-    g_vgui_last_apis  = (fn_col ? 1u : 0u) | (fn_rect ? 2u : 0u) | (fn_text ? 4u : 0u) | (g_tex_ready ? 8u : 0u);
+    g_vgui_last_apis  = (fn_col ? 1u : 0u) | (fn_rect ? 2u : 0u) | (fn_text ? 4u : 0u) | (g_tex_ready ? 8u : 0u) | (fn_line ? 16u : 0u);
 }
 
 void apex_bridge_get_vgui_stats(uint32_t* out_rects, uint32_t* out_texts, uint32_t* out_api_mask) {
@@ -935,39 +1000,37 @@ void apex_bridge_get_vgui_stats(uint32_t* out_rects, uint32_t* out_texts, uint32
     if (out_api_mask) *out_api_mask = g_vgui_last_apis;
 }
 
+void apex_ui_add_line(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float thickness) {
+    ImDrawList* dl = reinterpret_cast<ImDrawList*>(im_draw_list);
+    if (!dl || ((abgr >> 24) & 0xFFu) < 8u) return;
+    if (g_backend != APEX_BACKEND_VGUI_SURFACE) {
+        dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), abgr, thickness);
+        return;
+    }
+    if (fabsf(x1 - x0) < 0.75f || fabsf(y1 - y0) < 0.75f) {
+        float t = (thickness >= 1.0f) ? thickness : 1.0f;
+        float ht = t * 0.5f;
+        if (fabsf(x1 - x0) < 0.75f) {
+            dl->AddRectFilled(ImVec2(x0 - ht, fminf(y0, y1)), ImVec2(x0 + ht, fmaxf(y0, y1)), abgr);
+        } else {
+            dl->AddRectFilled(ImVec2(fminf(x0, x1), y0 - ht), ImVec2(fmaxf(x0, x1), y0 + ht), abgr);
+        }
+        return;
+    }
+    if (g_ui_shape_count < VGUI_SHAPE_CAP) {
+        uint32_t idx = g_ui_shape_count++;
+        g_ui_shapes[idx] = VguiShapeCmd{ 2u, x0, y0, x1, y1, abgr, 0.0f, thickness };
+        dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(idx + 1u));
+        return;
+    }
+    dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), abgr, thickness);
+}
+
 void apex_overlay_line(float x1, float y1, float x2, float y2, uint32_t abgr, float thickness) {
     if (!g_ready) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
-    float t = (thickness >= 1.0f) ? thickness : 1.0f;
-    float ht = t * 0.5f;
-    if (fabsf(x2 - x1) < 1.0f) {
-        float ya = fminf(y1, y2), yb = fmaxf(y1, y2);
-        dl->AddRectFilled(ImVec2(x1 - ht, ya), ImVec2(x1 + ht, yb), abgr);
-        return;
-    }
-    if (fabsf(y2 - y1) < 1.0f) {
-        float xa = fminf(x1, x2), xb = fmaxf(x1, x2);
-        dl->AddRectFilled(ImVec2(xa, y1 - ht), ImVec2(xb, y1 + ht), abgr);
-        return;
-    }
-    if (g_backend != APEX_BACKEND_VGUI_SURFACE) {
-        dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), abgr, t);
-        return;
-    }
-    float dx = x2 - x1, dy = y2 - y1;
-    float dist = sqrtf(dx * dx + dy * dy);
-    int steps = (int)ceilf(dist / 6.0f);
-    if (steps < 2) steps = 2;
-    if (steps > 40) steps = 40;
-    for (int i = 0; i < steps; ++i) {
-        float t0 = (float)i / (float)steps;
-        float t1 = (float)(i + 1) / (float)steps;
-        float ax = x1 + dx * t0, ay = y1 + dy * t0;
-        float bx = x1 + dx * t1, by = y1 + dy * t1;
-        dl->AddRectFilled(ImVec2(fminf(ax, bx) - ht, fminf(ay, by) - ht),
-                          ImVec2(fmaxf(ax, bx) + ht, fmaxf(ay, by) + ht), abgr);
-    }
+    apex_ui_add_line(dl, x1, y1, x2, y2, abgr, thickness);
 }
 
 void apex_overlay_rect(float x, float y, float w, float h, uint32_t abgr, float thickness, int filled) {

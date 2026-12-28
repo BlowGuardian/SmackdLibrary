@@ -60,9 +60,11 @@ static bool    g_heirloom_warned_miss  = false;
 static float   g_esp_rainbow_phase     = 0.0f;
 static int     g_esp_probe_logged      = 0;
 static int     g_esp_probe_matrix_ok   = 0;
+static int     g_esp_probe_target_ok   = 0;
 static int32_t g_npc_slots[64]{};
 static int32_t g_npc_slot_count        = 0;
 static int32_t g_npc_scan_cursor       = 129;
+static int     g_npc_initial_swept     = 0;
 
 static constexpr uint32_t kHighlightFieldOffsets[12] = {
     0x228, 0x230, 0x238, 0x240, 0x250, 0x258, 0x25C, 0x29C, 0x2B8, 0x2C0, 0x2C8, 0x2D0
@@ -165,57 +167,8 @@ static uintptr_t resolve_local_player(uintptr_t eboot_base, uint32_t* out_h1, ui
     return candidates[0] ? candidates[0] : candidates[1];
 }
 
-static bool is_exec_ptr(uintptr_t addr, uintptr_t eboot_base) {
-    if (!apex_is_valid_ptr((const void*)addr) || addr < eboot_base) return false;
-    if (!p_sceKernelVirtualQuery) return false;
-    ApexVirtualQueryInfo info{};
-    if (p_sceKernelVirtualQuery((const void*)addr, 0, &info, sizeof(info)) != 0) return false;
-    return (info.protection & 4) != 0;
-}
-
-static bool read_entity_origin(uintptr_t eboot_base, uintptr_t ent, ApexVec3& out_org) {
-    if (apex_safe_read((const void*)(ent + APX_ENT_ORIGIN), &out_org, sizeof(out_org)) &&
-        apex_is_finite_f32(out_org.x) && apex_is_finite_f32(out_org.y) && apex_is_finite_f32(out_org.z) &&
-        (fabsf(out_org.x) > 0.01f || fabsf(out_org.y) > 0.01f || fabsf(out_org.z) > 0.01f)) {
-        return true;
-    }
-    uintptr_t vt = 0;
-    if (apex_safe_read((const void*)ent, &vt, sizeof(vt)) &&
-        apex_is_valid_ptr((const void*)vt) && (vt & 7u) == 0u && vt >= eboot_base) {
-        uintptr_t fn_addr = 0;
-        if (apex_safe_read((const void*)(vt + 0x48u), &fn_addr, sizeof(fn_addr)) &&
-            is_exec_ptr(fn_addr, eboot_base)) {
-            typedef const ApexVec3* (*get_org_t)(uintptr_t);
-            const ApexVec3* p = reinterpret_cast<get_org_t>(fn_addr)(ent);
-            ApexVec3 tmp{};
-            if (p && apex_safe_read(p, &tmp, sizeof(tmp)) &&
-                apex_is_finite_f32(tmp.x) && apex_is_finite_f32(tmp.y) && apex_is_finite_f32(tmp.z)) {
-                out_org = tmp;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-static bool read_entity_bone_world(uintptr_t ent, const ApexVec3& base_org, int32_t bone_idx, ApexVec3& out_world) {
-    uintptr_t bone_base = 0;
-    if (!apex_safe_read((const void*)(ent + APX_ENT_BONE_ARRAY), &bone_base, sizeof(bone_base)) ||
-        !apex_is_valid_ptr((const void*)bone_base)) {
-        return false;
-    }
-    ApexMatrix3x4 mat{};
-    if (!apex_safe_read((const void*)(bone_base + (size_t)bone_idx * 0x30u), &mat, sizeof(mat))) {
-        return false;
-    }
-    if (!apex_is_finite_f32(mat.m[0][3]) || !apex_is_finite_f32(mat.m[1][3]) || !apex_is_finite_f32(mat.m[2][3]) ||
-        fabsf(mat.m[0][3]) > 512.0f || fabsf(mat.m[1][3]) > 512.0f || fabsf(mat.m[2][3]) > 512.0f) {
-        return false;
-    }
-    out_world.x = base_org.x + mat.m[0][3];
-    out_world.y = base_org.y + mat.m[1][3];
-    out_world.z = base_org.z + mat.m[2][3];
-    return apex_is_finite_f32(out_world.x) && apex_is_finite_f32(out_world.y) && apex_is_finite_f32(out_world.z);
+static inline bool read_entity_origin(uintptr_t eboot_base, uintptr_t ent, ApexVec3& out_org) {
+    return apex_get_entity_origin(eboot_base, ent, &out_org);
 }
 
 static bool resolve_view_proj_matrix(
@@ -232,29 +185,18 @@ static bool resolve_view_proj_matrix(
     if (out_vt)   *out_vt = 0;
     if (out_fn)   *out_fn = 0;
 
-    // Path A: verified CUSA12552 double-buffered ViewProj ptr at eboot+0x62FC990
-    uintptr_t mptr = 0;
-    if (apex_safe_read((const void*)(base + APX_RVA_VIEW_MATRIX_PTR), &mptr, sizeof(mptr))) {
-        if (out_mptr) *out_mptr = mptr;
-        if (apex_is_valid_ptr((const void*)mptr)) {
-            float tmp[16]{};
-            if (apex_safe_read((const void*)mptr, tmp, sizeof(tmp))) {
-                bool finite = true;
-                float sum_abs = 0.0f;
-                for (int i = 0; i < 16; ++i) {
-                    if (!apex_is_finite_f32(tmp[i])) { finite = false; break; }
-                    sum_abs += fabsf(tmp[i]);
-                }
-                if (finite && sum_abs > 0.001f) {
-                    memcpy(out_m, tmp, sizeof(tmp));
-                    if (out_src) *out_src = 1;
-                    return true;
-                }
-            }
+    auto validate_mat = [](const float tmp[16]) -> bool {
+        float sum_abs = 0.0f;
+        for (int i = 0; i < 16; ++i) {
+            if (!apex_is_finite_f32(tmp[i])) return false;
+            sum_abs += fabsf(tmp[i]);
         }
-    }
+        float diag_xy = fabsf(tmp[0]) + fabsf(tmp[1]) + fabsf(tmp[4]) + fabsf(tmp[5]);
+        float row_w   = fabsf(tmp[12]) + fabsf(tmp[13]) + fabsf(tmp[14]) + fabsf(tmp[15]);
+        return sum_abs > 0.01f && diag_xy > 0.001f && row_w > 0.0001f;
+    };
 
-    // Path B: CViewRender->vtable[+0x80]() fallback
+    // Primary Path (verified MAG @ 0x9770): CViewRender->vtable[+0x80](view_render, 0)
     uintptr_t view_render = 0;
     uintptr_t vr_rva = g_apex_telem.mag_bias_active ? APX_RVA_VIEW_RENDER_MAG : APX_RVA_VIEW_RENDER;
     if (apex_safe_read((const void*)(base + vr_rva), &view_render, sizeof(view_render))) {
@@ -267,26 +209,32 @@ static bool resolve_view_proj_matrix(
                     uintptr_t fn_addr = 0;
                     if (apex_safe_read((const void*)(vt + APX_VIEWRENDER_MATRIX_VTABLE_OFF), &fn_addr, sizeof(fn_addr))) {
                         if (out_fn) *out_fn = fn_addr;
-                        if (is_exec_ptr(fn_addr, base)) {
+                        if (apex_is_exec_ptr(fn_addr, base)) {
                             typedef const float* (*get_mat_t)(uintptr_t, int);
                             const float* p = reinterpret_cast<get_mat_t>(fn_addr)(view_render, 0);
                             float tmp[16]{};
-                            if (p && apex_safe_read(p, tmp, sizeof(tmp))) {
-                                bool finite = true;
-                                float sum_abs = 0.0f;
-                                for (int i = 0; i < 16; ++i) {
-                                    if (!apex_is_finite_f32(tmp[i])) { finite = false; break; }
-                                    sum_abs += fabsf(tmp[i]);
-                                }
-                                if (finite && sum_abs > 0.001f) {
-                                    memcpy(out_m, tmp, sizeof(tmp));
-                                    if (out_src) *out_src = 2;
-                                    return true;
-                                }
+                            if (p && apex_safe_read(p, tmp, sizeof(tmp)) && validate_mat(tmp)) {
+                                memcpy(out_m, tmp, sizeof(tmp));
+                                if (out_src) *out_src = 2;
+                                return true;
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Fallback Path: double-buffered ViewProj ptr at eboot+0x62FC990
+    uintptr_t mptr = 0;
+    if (apex_safe_read((const void*)(base + APX_RVA_VIEW_MATRIX_PTR), &mptr, sizeof(mptr))) {
+        if (out_mptr) *out_mptr = mptr;
+        if (apex_is_valid_ptr((const void*)mptr)) {
+            float tmp[16]{};
+            if (apex_safe_read((const void*)mptr, tmp, sizeof(tmp)) && validate_mat(tmp)) {
+                memcpy(out_m, tmp, sizeof(tmp));
+                if (out_src) *out_src = 1;
+                return true;
             }
         }
     }
@@ -623,23 +571,33 @@ static void step_player_esp_and_glow(
         ((uint32_t)(apex_clamp_f32(g_apex.col_glow_vis[1], 0.0f, 1.0f) * 255.0f) << 8) |
         (uint32_t)(apex_clamp_f32(g_apex.col_glow_vis[0], 0.0f, 1.0f) * 255.0f) | 0xFF000000u;
 
-    // Incremental extended-slot sweep (129..4096) for Firing Range npc_dummie entities (256 slots/frame)
-    for (int step = 0; step < 256; ++step) {
-        int32_t sidx = g_npc_scan_cursor++;
-        if (g_npc_scan_cursor > 4096) g_npc_scan_cursor = 129;
-        ApexEntitySlot s{};
-        if (!apex_safe_read((const void*)(list_base + (size_t)sidx * sizeof(ApexEntitySlot)), &s, sizeof(s))) continue;
-        if (!apex_is_valid_ptr((const void*)s.entityPtr) || s.entityPtr == local_player) continue;
-        bool is_npc = false;
-        if (!is_player_or_npc(s.entityPtr, &is_npc) || !is_npc) continue;
-        bool seen = false;
-        for (int32_t k = 0; k < g_npc_slot_count; ++k) {
-            if (g_npc_slots[k] == sidx) { seen = true; break; }
+    // Fast chunked extended-slot sweep (129..4096) for Firing Range npc_dummie entities
+    int32_t sweep_end = !g_npc_initial_swept ? 4096 : (g_npc_scan_cursor + 512);
+    if (!g_npc_initial_swept) g_npc_scan_cursor = 129;
+    g_npc_initial_swept = 1;
+    ApexEntitySlot chunk[64]{};
+    for (int32_t cur = g_npc_scan_cursor; cur < sweep_end; cur += 64) {
+        int32_t sidx_base = 129 + ((cur - 129) % (4096 - 129 + 1));
+        int32_t nread = 4096 - sidx_base + 1;
+        if (nread > 64) nread = 64;
+        if (!apex_safe_read((const void*)(list_base + (size_t)sidx_base * sizeof(ApexEntitySlot)), chunk, (size_t)nread * sizeof(ApexEntitySlot))) {
+            continue;
         }
-        if (!seen && g_npc_slot_count < 64) {
-            g_npc_slots[g_npc_slot_count++] = sidx;
+        for (int32_t j = 0; j < nread; ++j) {
+            if (!apex_is_valid_ptr((const void*)chunk[j].entityPtr) || chunk[j].entityPtr == local_player) continue;
+            bool is_npc = false;
+            if (!is_player_or_npc(chunk[j].entityPtr, &is_npc) || !is_npc) continue;
+            int32_t sidx = sidx_base + j;
+            bool seen = false;
+            for (int32_t k = 0; k < g_npc_slot_count; ++k) {
+                if (g_npc_slots[k] == sidx) { seen = true; break; }
+            }
+            if (!seen && g_npc_slot_count < 64) {
+                g_npc_slots[g_npc_slot_count++] = sidx;
+            }
         }
     }
+    g_npc_scan_cursor = 129 + ((sweep_end - 129) % (4096 - 129 + 1));
 
     int32_t total_pass = 128 + g_npc_slot_count;
     int32_t tracked = 0;
@@ -706,9 +664,19 @@ static void step_player_esp_and_glow(
         if (dist_m > g_apex.esp_max_dist_m) continue;
 
         ApexVec3 head_pos{ org.x, org.y, org.z + (bleed > 0 ? 30.0f : 70.0f) };
-        read_entity_bone_world(ent, org, 8, head_pos);
+        apex_get_entity_bone_world(eboot_base, ent, &org, 8, &head_pos);
         ApexVec2 sf{}, sh2{};
         if (!world_to_screen(view_proj, org, sf) || !world_to_screen(view_proj, head_pos, sh2)) continue;
+        if (!g_esp_probe_target_ok) {
+            g_esp_probe_target_ok = 1;
+            char tmsg[192];
+            snprintf(tmsg, sizeof(tmsg),
+                     "idx=%d npc=%d o=(%.0f,%.0f,%.0f) h=(%.0f,%.0f,%.0f) sf=(%.0f,%.0f) sh=(%.0f,%.0f) d=%.0fm",
+                     (int)idx, is_npc ? 1 : 0,
+                     org.x, org.y, org.z, head_pos.x, head_pos.y, head_pos.z,
+                     sf.x, sf.y, sh2.x, sh2.y, dist_m);
+            apex_crashlog_step("ESP_PROBE_TARGET", tmsg);
+        }
         if (sf.x < -200.0f || sf.x > g_apex_screen_w + 200.0f ||
             sf.y < -200.0f || sf.y > g_apex_screen_h + 200.0f) continue;
 
@@ -748,10 +716,10 @@ static void step_player_esp_and_glow(
         if (g_apex.esp_skeleton) {
             ApexVec3 b_head, b_neck, b_chest, b_pelvis;
             ApexVec2 s_head{}, s_neck{}, s_chest{}, s_pelvis{};
-            if (read_entity_bone_world(ent, org, 8, b_head) &&
-                read_entity_bone_world(ent, org, 7, b_neck) &&
-                read_entity_bone_world(ent, org, 5, b_chest) &&
-                read_entity_bone_world(ent, org, 0, b_pelvis) &&
+            if (apex_get_entity_bone_world(eboot_base, ent, &org, 8, &b_head) &&
+                apex_get_entity_bone_world(eboot_base, ent, &org, 7, &b_neck) &&
+                apex_get_entity_bone_world(eboot_base, ent, &org, 5, &b_chest) &&
+                apex_get_entity_bone_world(eboot_base, ent, &org, 0, &b_pelvis) &&
                 world_to_screen(view_proj, b_head, s_head) &&
                 world_to_screen(view_proj, b_neck, s_neck) &&
                 world_to_screen(view_proj, b_chest, s_chest) &&
@@ -1147,11 +1115,14 @@ void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask) {
         if (vp_src != 0) g_esp_probe_matrix_ok = 1;
         char emsg[224];
         snprintf(emsg, sizeof(emsg),
-                 "lp=0x%llX h1=0x%X vp=%d m00=%.3f mptr=0x%llX vr=0x%llX vt=0x%llX fn=0x%llX pl=%d npc=%d",
-                 (unsigned long long)local_player, (unsigned)h1, vp_src,
+                 "lp=0x%llX vp=%d sw=%.0f sh=%.0f m00=%.3f m03=%.1f m13=%.1f m33=%.1f vr=0x%llX pl=%d npc=%d",
+                 (unsigned long long)local_player, vp_src,
+                 g_apex_screen_w, g_apex_screen_h,
                  has_matrix ? view_proj[0] : 0.0f,
-                 (unsigned long long)dbg_mptr, (unsigned long long)dbg_vr,
-                 (unsigned long long)dbg_vt, (unsigned long long)dbg_fn,
+                 has_matrix ? view_proj[3] : 0.0f,
+                 has_matrix ? view_proj[7] : 0.0f,
+                 has_matrix ? view_proj[15] : 0.0f,
+                 (unsigned long long)dbg_vr,
                  (int)g_apex_telem.tracked_players, (int)g_npc_slot_count);
         apex_crashlog_step(tag, emsg);
     }
@@ -1303,6 +1274,111 @@ void apex_http_stop(void) {
         g_http_port                 = 0;
         g_apex_telem.http_bound_port = 0;
     }
+}
+
+bool apex_is_exec_ptr(uintptr_t addr, uintptr_t eboot_base) {
+    if (!apex_is_valid_ptr((const void*)addr) || addr < eboot_base) return false;
+    if (!p_sceKernelVirtualQuery) return false;
+    ApexVirtualQueryInfo info{};
+    if (p_sceKernelVirtualQuery((const void*)addr, 0, &info, sizeof(info)) != 0) return false;
+    return (info.protection & 4) != 0;
+}
+
+bool apex_get_entity_origin(uintptr_t eboot_base, uintptr_t ent, ApexVec3* out_org) {
+    if (!apex_is_valid_ptr((const void*)ent) || !out_org) return false;
+
+    // Primary Path (verified MAG @ 0x8f00): C_BaseEntity::GetAbsOrigin vtable[+0x48]
+    uintptr_t vt = 0;
+    if (apex_safe_read((const void*)ent, &vt, sizeof(vt)) &&
+        apex_is_valid_ptr((const void*)vt) && (vt & 7u) == 0u && vt >= eboot_base) {
+        uintptr_t fn_addr = 0;
+        if (apex_safe_read((const void*)(vt + 0x48u), &fn_addr, sizeof(fn_addr)) &&
+            apex_is_exec_ptr(fn_addr, eboot_base)) {
+            typedef const ApexVec3* (*get_org_t)(uintptr_t);
+            const ApexVec3* p = reinterpret_cast<get_org_t>(fn_addr)(ent);
+            ApexVec3 tmp{};
+            if (p && apex_safe_read(p, &tmp, sizeof(tmp)) &&
+                apex_is_finite_f32(tmp.x) && apex_is_finite_f32(tmp.y) && apex_is_finite_f32(tmp.z) &&
+                (fabsf(tmp.x) > 0.01f || fabsf(tmp.y) > 0.01f || fabsf(tmp.z) > 0.01f)) {
+                *out_org = tmp;
+                return true;
+            }
+        }
+    }
+
+    // Fallback: direct entity origin field
+    ApexVec3 raw{};
+    if (apex_safe_read((const void*)(ent + APX_ENT_ORIGIN), &raw, sizeof(raw)) &&
+        apex_is_finite_f32(raw.x) && apex_is_finite_f32(raw.y) && apex_is_finite_f32(raw.z) &&
+        (fabsf(raw.x) > 0.01f || fabsf(raw.y) > 0.01f || fabsf(raw.z) > 0.01f)) {
+        *out_org = raw;
+        return true;
+    }
+    return false;
+}
+
+bool apex_get_entity_bone_world(uintptr_t eboot_base, uintptr_t ent, const ApexVec3* base_org, int32_t bone_idx, ApexVec3* out_world) {
+    if (!apex_is_valid_ptr((const void*)ent) || !out_world || bone_idx < 0 || bone_idx >= 512) return false;
+
+    // Validate CStudioHdr bone count (MAG @ 0x9237)
+    uintptr_t p_hdr = 0, hdr_inner = 0;
+    if (apex_safe_read((const void*)(ent + APX_ENT_STUDIO_HDR), &p_hdr, sizeof(p_hdr)) &&
+        apex_is_valid_ptr((const void*)p_hdr) &&
+        apex_safe_read((const void*)(p_hdr + 0x08u), &hdr_inner, sizeof(hdr_inner)) &&
+        apex_is_valid_ptr((const void*)hdr_inner)) {
+        uint16_t num_bones = 0;
+        if (apex_safe_read((const void*)(hdr_inner + 0x74u), &num_bones, sizeof(num_bones)) &&
+            num_bones > 0 && bone_idx >= (int32_t)num_bones) {
+            return false;
+        }
+    }
+
+    uintptr_t bone_base = 0;
+    if (!apex_safe_read((const void*)(ent + APX_ENT_BONE_ARRAY), &bone_base, sizeof(bone_base)) ||
+        !apex_is_valid_ptr((const void*)bone_base)) {
+        return false;
+    }
+
+    ApexVec3 origin_root{};
+    bool got_root = false;
+    uintptr_t vt = 0;
+    if (apex_safe_read((const void*)ent, &vt, sizeof(vt)) &&
+        apex_is_valid_ptr((const void*)vt) && (vt & 7u) == 0u && vt >= eboot_base) {
+        uintptr_t fn_addr = 0;
+        if (apex_safe_read((const void*)(vt + 0x1F0u), &fn_addr, sizeof(fn_addr)) &&
+            apex_is_exec_ptr(fn_addr, eboot_base)) {
+            typedef const ApexVec3* (*get_broot_t)(uintptr_t);
+            const ApexVec3* p = reinterpret_cast<get_broot_t>(fn_addr)(ent);
+            ApexVec3 tmp{};
+            if (p && apex_safe_read(p, &tmp, sizeof(tmp)) &&
+                apex_is_finite_f32(tmp.x) && apex_is_finite_f32(tmp.y) && apex_is_finite_f32(tmp.z)) {
+                origin_root = tmp;
+                got_root = true;
+            }
+        }
+    }
+    if (!got_root) {
+        if (!base_org) return false;
+        origin_root = *base_org;
+    }
+
+    ApexMatrix3x4 mat{};
+    if (!apex_safe_read((const void*)(bone_base + (size_t)bone_idx * 0x30u), &mat, sizeof(mat))) {
+        return false;
+    }
+    if (!apex_is_finite_f32(mat.m[0][3]) || !apex_is_finite_f32(mat.m[1][3]) || !apex_is_finite_f32(mat.m[2][3]) ||
+        fabsf(mat.m[0][3]) > 512.0f || fabsf(mat.m[1][3]) > 512.0f || fabsf(mat.m[2][3]) > 512.0f) {
+        return false;
+    }
+    out_world->x = origin_root.x + mat.m[0][3];
+    out_world->y = origin_root.y + mat.m[1][3];
+    out_world->z = origin_root.z + mat.m[2][3];
+    return apex_is_finite_f32(out_world->x) && apex_is_finite_f32(out_world->y) && apex_is_finite_f32(out_world->z);
+}
+
+int32_t apex_get_cached_npc_slots(const int32_t** out_slots) {
+    if (out_slots) *out_slots = g_npc_slots;
+    return g_npc_slot_count;
 }
 
 void apex_features_shutdown(void) {
