@@ -133,6 +133,9 @@ void apex_config_apply_colors(void) {
     g_apex_colors.accent2 = pack_rgba_to_abgr(g_apex.col_accent2);
     g_apex_colors.tab_dim = pack_rgba_to_abgr(dim_rgba);
     g_apex_colors.bg      = pack_rgba_to_abgr(g_apex.col_bg);
+    if ((g_apex_colors.bg >> 24) < 0xD8u) {
+        g_apex_colors.bg = (g_apex_colors.bg & 0x00FFFFFFu) | 0xEF000000u;
+    }
     g_apex_colors.card    = pack_rgba_to_abgr(g_apex.col_card);
     g_apex_colors.text    = pack_rgba_to_abgr(g_apex.col_text);
     g_apex_colors.border  = pack_rgba_to_abgr(g_apex.col_border);
@@ -169,7 +172,7 @@ void apex_config_write_defaults(ApexTemplateState* out) {
 
     out->theme_id                  = APEX_THEME_SMACKD_NEON;
     out->layout_id                 = APEX_LAYOUT_STANDARD;
-    out->font_id                   = APEX_FONT_RAJDHANI;
+    out->font_id                   = APEX_FONT_SATOSHI;
     out->font_scale                = 1.0f;
     out->show_watermark            = 1;
     out->border_enabled            = 1;
@@ -360,6 +363,9 @@ int apex_config_load(int32_t profile_idx) {
         memcpy(&g_apex, &loaded, sizeof(g_apex));
         g_apex.menu_open      = keep_open;
         g_apex.active_profile = target;
+        if (g_apex.col_bg[3] < 0.80f) {
+            g_apex.col_bg[3] = 0.94f;
+        }
         if ((g_apex.menu_bind_mask & APX_PAD_ALLOWED_MASK) == 0u) {
             g_apex.menu_bind_mask = APX_PAD_L1 | APX_PAD_R1;
         }
