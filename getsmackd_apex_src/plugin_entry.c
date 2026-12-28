@@ -99,6 +99,8 @@ static void trace_vgui_pass(const char* fn_tag, uintptr_t rva, uintptr_t panel) 
     }
 }
 
+static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t stack_cnt);
+
 void apex_menu_render_frame(uint64_t now_us);
 
 typedef int32_t (*sce_vo_reg_bufs_t)(int32_t handle, int32_t startIndex, void* const* addresses, int32_t bufferNum, const void* attribute);
