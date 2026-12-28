@@ -118,10 +118,17 @@ uint32_t apex_pad_get_held_mask(void) {
 float apex_pad_cursor_x(void) { return g_cursor_x; }
 float apex_pad_cursor_y(void) { return g_cursor_y; }
 
+static int      g_pad_first_menu_open = 0;
+
 static void update_analog_cursor(uint8_t lx, uint8_t ly, uint64_t now_us) {
     if (!g_apex.menu_open) {
         g_last_cursor_us = now_us;
         return;
+    }
+    if (!g_pad_first_menu_open) {
+        g_pad_first_menu_open = 1;
+        g_cursor_x = (g_apex_screen_w > 100.0f) ? (g_apex_screen_w * 0.5f) : 960.0f;
+        g_cursor_y = (g_apex_screen_h > 100.0f) ? (g_apex_screen_h * 0.5f) : 540.0f;
     }
     float dt = (g_last_cursor_us > 0 && now_us > g_last_cursor_us)
              ? fminf((float)(now_us - g_last_cursor_us) * 1e-6f, 0.05f) : 0.016f;
@@ -130,14 +137,14 @@ static void update_analog_cursor(uint8_t lx, uint8_t ly, uint64_t now_us) {
     float sx = ((float)lx - 128.0f) / 127.0f;
     float sy = ((float)ly - 128.0f) / 127.0f;
     float mag = sqrtf(sx * sx + sy * sy);
-    if (mag <= 0.22f) return;
+    if (mag <= 0.16f) return;
 
     float nx = sx / mag;
     float ny = sy / mag;
-    float t  = fminf((mag - 0.22f) / 0.78f, 1.0f);
-    float speed = 180.0f + 720.0f * t * t;
-    g_cursor_x = apex_clamp_f32(g_cursor_x + nx * speed * dt, 12.0f, g_apex_screen_w - 12.0f);
-    g_cursor_y = apex_clamp_f32(g_cursor_y + ny * speed * dt, 12.0f, g_apex_screen_h - 12.0f);
+    float t  = fminf((mag - 0.16f) / 0.84f, 1.0f);
+    float speed = 160.0f + 780.0f * t * t;
+    g_cursor_x = apex_clamp_f32(g_cursor_x + nx * speed * dt, 8.0f, g_apex_screen_w - 8.0f);
+    g_cursor_y = apex_clamp_f32(g_cursor_y + ny * speed * dt, 8.0f, g_apex_screen_h - 8.0f);
 }
 
 void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t l2_analog, uint8_t r2_analog, uint64_t now_us) {
@@ -188,9 +195,6 @@ void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t 
             }
             if (rising & APX_PAD_R1) {
                 g_apex.active_tab = (g_apex.active_tab + 1) % APEX_TAB_COUNT;
-            }
-            if (rising & APX_PAD_CIRCLE) {
-                g_apex.menu_open = 0;
             }
         }
         update_analog_cursor(lx, ly, now_us);

@@ -3,6 +3,7 @@
 
 #include "apex_render_bridge.h"
 #include "apex_offsets.h"
+#include "apex_pad_input.h"
 #include "apex_state.h"
 #include "imgui/imgui.h"
 #include <math.h>
@@ -248,6 +249,13 @@ void apex_bridge_begin_frame(uint32_t width, uint32_t height, float delta_sec) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(g_apex_screen_w, g_apex_screen_h);
     io.DeltaTime   = (delta_sec > 0.0005f && delta_sec < 0.25f) ? delta_sec : (1.0f / 60.0f);
+    if (g_apex.menu_open) {
+        uint32_t held = apex_pad_get_held_mask();
+        io.AddMousePosEvent(apex_pad_cursor_x(), apex_pad_cursor_y());
+        io.AddMouseButtonEvent(0, (held & (APX_PAD_CROSS | APX_PAD_R2)) != 0);
+    } else {
+        io.AddMouseButtonEvent(0, false);
+    }
     apex_bridge_set_font(g_apex.font_id);
     ImGui::NewFrame();
 }
