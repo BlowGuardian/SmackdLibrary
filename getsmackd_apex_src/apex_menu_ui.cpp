@@ -271,6 +271,30 @@ static void draw_watermark_pill(uint64_t now_us) {
     dl->AddText(ImVec2(tx + w_left + w_right, ty), g_apex_colors.text, tail);
 }
 
+static void draw_engine_fps_hud(void) {
+    if (!g_apex.scene_cl_showfps) return;
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    if (!dl) return;
+
+    float s = apex_bridge_dpi_scale();
+    bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
+    float fps = (g_smoothed_fps > 1.0f) ? g_smoothed_fps : 60.0f;
+    float ms  = 1000.0f / fps;
+    char fbuf[48];
+    snprintf(fbuf, sizeof(fbuf), "%d FPS  (%.1f ms)", (int)(fps + 0.5f), ms);
+
+    ImVec2 ts = ui_calc_text_size(fbuf);
+    float pad_x = 10.0f * s, pad_y = 5.0f * s;
+    float bw = ts.x + pad_x * 2.0f;
+    float bh = ts.y + pad_y * 2.0f;
+    float x0 = 14.0f * s, y0 = 14.0f * s;
+    float r  = flat_vgui ? 0.0f : (5.0f * s);
+    ImU32 fcol = (fps >= 55.0f) ? IM_COL32(72, 232, 132, 255) : ((fps >= 35.0f) ? IM_COL32(255, 200, 72, 255) : IM_COL32(255, 76, 92, 255));
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + bw, y0 + bh), IM_COL32(14, 16, 22, 215), r);
+    draw_rect_outline(dl, x0, y0, x0 + bw, y0 + bh, fcol, 1.0f, r, flat_vgui);
+    dl->AddText(ImVec2(x0 + pad_x, y0 + pad_y), fcol, fbuf);
+}
+
 static void draw_startup_bind_banner(uint64_t now_us) {
     if (!g_apex.show_startup_hint || g_apex.menu_open) return;
     uint64_t t0 = apex_notify_get_boot_t0_us();
@@ -371,72 +395,199 @@ static void draw_crosshair_cursor(ImDrawList* dl, float mx, float my, bool down,
 }
 
 // ---------------------------------------------------------------------------
-// ESP Preview Well (VA_FN_ESP_PREVIEW_V2 on Visuals Right Card)
+// VGUI-Safe Segmented Line & Remade 1:1 ESP Preview (Matches Every Visual Toggle)
 // ---------------------------------------------------------------------------
+
+static void draw_vgui_line(ImDrawList* dl, float x0, float y0, float x1, float y1, ImU32 col, float thick) {
+    if (!dl) return;
+    float t = (thick >= 1.0f) ? thick : 1.0f;
+    float ht = t * 0.5f;
+    if (fabsf(x1 - x0) < 1.0f) {
+        float ya = fminf(y0, y1), yb = fmaxf(y0, y1);
+        dl->AddRectFilled(ImVec2(x0 - ht, ya), ImVec2(x0 + ht, yb), col);
+        return;
+    }
+    if (fabsf(y1 - y0) < 1.0f) {
+        float xa = fminf(x0, x1), xb = fmaxf(x0, x1);
+        dl->AddRectFilled(ImVec2(xa, y0 - ht), ImVec2(xb, y0 + ht), col);
+        return;
+    }
+    if (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE) {
+        dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), col, t);
+        return;
+    }
+    float dx = x1 - x0, dy = y1 - y0;
+    float dist = sqrtf(dx * dx + dy * dy);
+    int steps = (int)ceilf(dist / 3.0f);
+    if (steps < 2) steps = 2;
+    if (steps > 32) steps = 32;
+    for (int i = 0; i < steps; ++i) {
+        float t0 = (float)i / (float)steps;
+        float t1 = (float)(i + 1) / (float)steps;
+        float ax = x0 + dx * t0, ay = y0 + dy * t0;
+        float bx = x0 + dx * t1, by = y0 + dy * t1;
+        dl->AddRectFilled(ImVec2(fminf(ax, bx) - ht, fminf(ay, by) - ht),
+                          ImVec2(fmaxf(ax, bx) + ht, fmaxf(ay, by) + ht), col);
+    }
+}
 
 static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float y1, float s) {
     static float s_phase = 0.0f;
     s_phase += 0.04f;
-    float round = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : (6.0f * s);
+    bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
+    float r = flat_vgui ? 0.0f : (6.0f * s);
 
-    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(17, 19, 25, 255), round);
-    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(46, 52, 68, 255), round, 0, 1.0f);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(17, 19, 25, 255), r);
+    draw_rect_outline(dl, x0, y0, x1, y1, IM_COL32(46, 52, 68, 255), 1.0f, r, flat_vgui);
 
-    if (!g_apex.esp_enabled) return;
-
-    ImU32 col = g_apex.esp_rainbow
+    ImU32 esp_col = g_apex.esp_rainbow
         ? IM_COL32((int)((sinf(s_phase) * 0.5f + 0.5f) * 255.0f),
                    (int)((sinf(s_phase + 2.094f) * 0.5f + 0.5f) * 255.0f),
                    (int)((sinf(s_phase + 4.188f) * 0.5f + 0.5f) * 255.0f), 255)
         : float_rgb_to_abgr(g_apex.col_glow_vis);
 
-    float cx  = (x0 + x1) * 0.5f;
-    float cy  = (y0 + y1) * 0.5f;
-    float bx0 = cx - 48.0f * s, by0 = cy - 92.0f * s;
-    float bx1 = cx + 48.0f * s, by1 = cy + 92.0f * s;
+    float cx  = floorf((x0 + x1) * 0.5f);
+    float cy  = floorf((y0 + y1) * 0.5f);
+    float bw  = 96.0f * s;
+    float bh  = 186.0f * s;
+    float bx0 = floorf(cx - bw * 0.5f);
+    float by0 = floorf(cy - bh * 0.5f);
+    float bx1 = bx0 + floorf(bw);
+    float by1 = by0 + floorf(bh);
 
-    if (g_apex.esp_full_box) {
-        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), (col & 0x00FFFFFFu) | 0x2A000000u);
+    if (!g_apex.esp_enabled && !g_apex.glow_enabled && g_apex.crosshair_mode == 0) {
+        ImVec2 ds = ui_calc_text_size("ESP OFF");
+        dl->AddText(ImVec2(cx - ds.x * 0.5f, cy - ds.y * 0.5f), g_apex_colors.muted, "ESP OFF");
+        return;
     }
-    if (g_apex.esp_box_mode == 2) {
-        float cl = 20.0f * s;
-        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx0 + cl, by0 + 2.0f), col);
-        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx0 + 2.0f, by0 + cl), col);
-        dl->AddRectFilled(ImVec2(bx1 - cl, by0), ImVec2(bx1, by0 + 2.0f), col);
-        dl->AddRectFilled(ImVec2(bx1 - 2.0f, by0), ImVec2(bx1, by0 + cl), col);
-        dl->AddRectFilled(ImVec2(bx0, by1 - 2.0f), ImVec2(bx0 + cl, by1), col);
-        dl->AddRectFilled(ImVec2(bx0, by1 - cl), ImVec2(bx0 + 2.0f, by1), col);
-        dl->AddRectFilled(ImVec2(bx1 - cl, by1 - 2.0f), ImVec2(bx1, by1), col);
-        dl->AddRectFilled(ImVec2(bx1 - 2.0f, by1 - cl), ImVec2(bx1, by1), col);
-    } else if (g_apex.esp_box_mode == 1) {
-        if (g_apex.esp_outlines) {
-            dl->AddRect(ImVec2(bx0 - 1.0f, by0 - 1.0f), ImVec2(bx1 + 1.0f, by1 + 1.0f), IM_COL32(0, 0, 0, 255), 0.0f, 0, 2.0f);
+
+    // 1. Subtle mannequin dummy silhouette (NO fake grey skeleton bones) + Highlight Glow rim if ON
+    ImU32 body_fill = IM_COL32(34, 38, 48, 255);
+    ImU32 glow_col  = esp_col;
+    float head_x0 = cx - 12.0f * s, head_y0 = by0 + 10.0f * s, head_x1 = cx + 12.0f * s, head_y1 = by0 + 34.0f * s;
+    float torso_x0 = cx - 22.0f * s, torso_y0 = by0 + 38.0f * s, torso_x1 = cx + 22.0f * s, torso_y1 = by0 + 108.0f * s;
+    float armL_x0  = torso_x0 - 11.0f * s, armL_y0 = torso_y0 + 2.0f * s, armL_x1 = torso_x0 - 2.0f * s, armL_y1 = by0 + 102.0f * s;
+    float armR_x0  = torso_x1 + 2.0f * s,  armR_y0 = torso_y0 + 2.0f * s, armR_x1 = torso_x1 + 11.0f * s, armR_y1 = by0 + 102.0f * s;
+    float legL_x0  = cx - 19.0f * s, legL_y0 = torso_y1 + 2.0f * s, legL_x1 = cx - 3.0f * s,  legL_y1 = by1 - 6.0f * s;
+    float legR_x0  = cx + 3.0f * s,  legR_y0 = torso_y1 + 2.0f * s, legR_x1 = cx + 19.0f * s, legR_y1 = by1 - 6.0f * s;
+
+    dl->AddRectFilled(ImVec2(head_x0, head_y0), ImVec2(head_x1, head_y1), body_fill);
+    dl->AddRectFilled(ImVec2(torso_x0, torso_y0), ImVec2(torso_x1, torso_y1), body_fill);
+    dl->AddRectFilled(ImVec2(armL_x0, armL_y0), ImVec2(armL_x1, armL_y1), body_fill);
+    dl->AddRectFilled(ImVec2(armR_x0, armR_y0), ImVec2(armR_x1, armR_y1), body_fill);
+    dl->AddRectFilled(ImVec2(legL_x0, legL_y0), ImVec2(legL_x1, legL_y1), body_fill);
+    dl->AddRectFilled(ImVec2(legR_x0, legR_y0), ImVec2(legR_x1, legR_y1), body_fill);
+
+    if (g_apex.glow_enabled) {
+        draw_rect_outline(dl, head_x0, head_y0, head_x1, head_y1, glow_col, 1.5f, 0.0f, true);
+        draw_rect_outline(dl, torso_x0, torso_y0, torso_x1, torso_y1, glow_col, 1.5f, 0.0f, true);
+        draw_rect_outline(dl, armL_x0, armL_y0, armL_x1, armL_y1, glow_col, 1.5f, 0.0f, true);
+        draw_rect_outline(dl, armR_x0, armR_y0, armR_x1, armR_y1, glow_col, 1.5f, 0.0f, true);
+        draw_rect_outline(dl, legL_x0, legL_y0, legL_x1, legL_y1, glow_col, 1.5f, 0.0f, true);
+        draw_rect_outline(dl, legR_x0, legR_y0, legR_x1, legR_y1, glow_col, 1.5f, 0.0f, true);
+    }
+
+    if (g_apex.esp_enabled) {
+        // 2. Full Box Fill (respects esp_full_box independently of box style)
+        if (g_apex.esp_full_box) {
+            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), (esp_col & 0x00FFFFFFu) | 0x2E000000u);
         }
-        dl->AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), col, 0.0f, 0, 1.5f);
+
+        // 3. Box Style (0=None, 1=2D, 2=Corners) + Box Outlines on BOTH styles!
+        if (g_apex.esp_box_mode == 1) {
+            if (g_apex.esp_outlines) {
+                draw_rect_outline(dl, bx0 - 1.0f, by0 - 1.0f, bx1 + 1.0f, by1 + 1.0f, IM_COL32(0, 0, 0, 235), 1.0f, 0.0f, true);
+                draw_rect_outline(dl, bx0 + 2.0f, by0 + 2.0f, bx1 - 2.0f, by1 - 2.0f, IM_COL32(0, 0, 0, 235), 1.0f, 0.0f, true);
+            }
+            draw_rect_outline(dl, bx0, by0, bx1, by1, esp_col, 2.0f, 0.0f, true);
+        } else if (g_apex.esp_box_mode == 2) {
+            float cl = floorf(20.0f * s);
+            float t  = 2.0f;
+            auto draw_corner_set = [&](float pad, ImU32 c, float th) {
+                dl->AddRectFilled(ImVec2(bx0 - pad, by0 - pad), ImVec2(bx0 + cl + pad, by0 + th + pad), c);
+                dl->AddRectFilled(ImVec2(bx0 - pad, by0 - pad), ImVec2(bx0 + th + pad, by0 + cl + pad), c);
+                dl->AddRectFilled(ImVec2(bx1 - cl - pad, by0 - pad), ImVec2(bx1 + pad, by0 + th + pad), c);
+                dl->AddRectFilled(ImVec2(bx1 - th - pad, by0 - pad), ImVec2(bx1 + pad, by0 + cl + pad), c);
+                dl->AddRectFilled(ImVec2(bx0 - pad, by1 - th - pad), ImVec2(bx0 + cl + pad, by1 + pad), c);
+                dl->AddRectFilled(ImVec2(bx0 - pad, by1 - cl - pad), ImVec2(bx0 + th + pad, by1 + pad), c);
+                dl->AddRectFilled(ImVec2(bx1 - cl - pad, by1 - th - pad), ImVec2(bx1 + pad, by1 + pad), c);
+                dl->AddRectFilled(ImVec2(bx1 - th - pad, by1 - cl - pad), ImVec2(bx1 + pad, by1 + pad), c);
+            };
+            if (g_apex.esp_outlines) {
+                draw_corner_set(1.0f, IM_COL32(0, 0, 0, 235), t);
+            }
+            draw_corner_set(0.0f, esp_col, t);
+        }
+
+        // 4. Anatomical Skeleton (ONLY when esp_skeleton is ON)
+        if (g_apex.esp_skeleton) {
+            ImU32 sk_col = esp_col;
+            float head_cy = by0 + 22.0f * s;
+            float neck_y  = by0 + 38.0f * s;
+            float sh_y    = by0 + 48.0f * s;
+            float pel_y   = by0 + 106.0f * s;
+            draw_rect_outline(dl, cx - 7.0f * s, head_cy - 7.0f * s, cx + 7.0f * s, head_cy + 7.0f * s, sk_col, 1.5f, 0.0f, true);
+            draw_vgui_line(dl, cx, neck_y, cx, pel_y, sk_col, 1.5f * s);
+            draw_vgui_line(dl, cx - 22.0f * s, sh_y, cx + 22.0f * s, sh_y, sk_col, 1.5f * s);
+            draw_vgui_line(dl, cx - 22.0f * s, sh_y, cx - 27.0f * s, by0 + 96.0f * s, sk_col, 1.5f * s);
+            draw_vgui_line(dl, cx + 22.0f * s, sh_y, cx + 27.0f * s, by0 + 96.0f * s, sk_col, 1.5f * s);
+            draw_vgui_line(dl, cx - 12.0f * s, pel_y, cx + 12.0f * s, pel_y, sk_col, 1.5f * s);
+            draw_vgui_line(dl, cx - 12.0f * s, pel_y, cx - 14.0f * s, by1 - 8.0f * s, sk_col, 1.5f * s);
+            draw_vgui_line(dl, cx + 12.0f * s, pel_y, cx + 14.0f * s, by1 - 8.0f * s, sk_col, 1.5f * s);
+        }
+
+        // 5. Health Bar & Shield Bar (flush cleanly beside box without gaps)
+        float bar_right = bx0 - 4.0f * s;
+        float bar_w     = floorf(4.0f * s); if (bar_w < 3.0f) bar_w = 3.0f;
+        if (g_apex.esp_health_bar) {
+            float hx0 = bar_right - bar_w;
+            float h_top = by0 + floorf((by1 - by0) * 0.22f);
+            if (g_apex.esp_outlines) {
+                dl->AddRectFilled(ImVec2(hx0 - 1.0f, by0 - 1.0f), ImVec2(bar_right + 1.0f, by1 + 1.0f), IM_COL32(0, 0, 0, 235));
+            }
+            dl->AddRectFilled(ImVec2(hx0, by0), ImVec2(bar_right, by1), IM_COL32(18, 20, 26, 230));
+            dl->AddRectFilled(ImVec2(hx0, h_top), ImVec2(bar_right, by1), IM_COL32(72, 226, 122, 255));
+            bar_right = hx0 - 3.0f * s;
+        }
+        if (g_apex.esp_shield_bar) {
+            float sx0 = bar_right - bar_w;
+            float s_top = by0 + floorf((by1 - by0) * 0.32f);
+            if (g_apex.esp_outlines) {
+                dl->AddRectFilled(ImVec2(sx0 - 1.0f, by0 - 1.0f), ImVec2(bar_right + 1.0f, by1 + 1.0f), IM_COL32(0, 0, 0, 235));
+            }
+            dl->AddRectFilled(ImVec2(sx0, by0), ImVec2(bar_right, by1), IM_COL32(18, 20, 26, 230));
+            dl->AddRectFilled(ImVec2(sx0, s_top), ImVec2(bar_right, by1), IM_COL32(64, 192, 255, 255));
+        }
+
+        // 6. Names / Distance / Snaplines
+        if (g_apex.esp_name_tag) {
+            ImVec2 ns = ui_calc_text_size("Wraith");
+            dl->AddText(ImVec2(cx - ns.x * 0.5f, by0 - ns.y - 3.0f * s), IM_COL32(242, 244, 250, 255), "Wraith");
+        }
+        if (g_apex.esp_dist_tag) {
+            ImVec2 ds = ui_calc_text_size("38m");
+            dl->AddText(ImVec2(cx - ds.x * 0.5f, by1 + 4.0f * s), g_apex_colors.accent2, "38m");
+        }
+        if (g_apex.esp_snaplines) {
+            draw_vgui_line(dl, cx, y1 - 3.0f * s, cx, by1 + 1.0f, esp_col, 2.0f);
+        }
     }
 
-    ImU32 skel = g_apex.esp_skeleton ? col : IM_COL32(85, 92, 110, 255);
-    dl->AddRect(ImVec2(cx - 12.0f * s, by0 + 12.0f * s), ImVec2(cx + 12.0f * s, by0 + 36.0f * s), skel, 0.0f, 0, 1.5f);
-    dl->AddRectFilled(ImVec2(cx - 1.0f, by0 + 36.0f * s), ImVec2(cx + 1.0f, by0 + 106.0f * s), skel);
-    dl->AddLine(ImVec2(cx, by0 + 48.0f * s), ImVec2(cx - 28.0f * s, by0 + 96.0f * s), skel, 1.5f);
-    dl->AddLine(ImVec2(cx, by0 + 48.0f * s), ImVec2(cx + 28.0f * s, by0 + 96.0f * s), skel, 1.5f);
-    dl->AddLine(ImVec2(cx, by0 + 106.0f * s), ImVec2(cx - 22.0f * s, by1 - 8.0f * s), skel, 1.5f);
-    dl->AddLine(ImVec2(cx, by0 + 106.0f * s), ImVec2(cx + 22.0f * s, by1 - 8.0f * s), skel, 1.5f);
-
-    if (g_apex.esp_health_bar) {
-        dl->AddRectFilled(ImVec2(bx0 - 8.0f * s, by0), ImVec2(bx0 - 4.0f * s, by1), IM_COL32(70, 224, 120, 255));
-    }
-    if (g_apex.esp_shield_bar) {
-        dl->AddRectFilled(ImVec2(bx0 - 14.0f * s, by0), ImVec2(bx0 - 10.0f * s, cy + 12.0f * s), IM_COL32(64, 192, 255, 255));
-    }
-    if (g_apex.esp_name_tag) {
-        dl->AddText(ImVec2(cx - 20.0f * s, by0 - 18.0f * s), IM_COL32(242, 244, 250, 255), "Wraith");
-    }
-    if (g_apex.esp_dist_tag) {
-        dl->AddText(ImVec2(cx - 12.0f * s, by1 + 4.0f * s), g_apex_colors.accent2, "38m");
-    }
-    if (g_apex.esp_snaplines) {
-        dl->AddRectFilled(ImVec2(cx - 1.0f, by1), ImVec2(cx + 1.0f, y1 - 2.0f), col);
+    // 7. Live Crosshair Mode Preview (centered cleanly when crosshair_mode > 0)
+    if (g_apex.crosshair_mode > 0) {
+        float csz = apex_clamp_f32(g_apex.crosshair_size, 3.0f, 16.0f) * s;
+        ImU32 xcol = g_apex_colors.accent;
+        if (g_apex.crosshair_mode == 3) { // Dot
+            dl->AddRectFilled(ImVec2(cx - 2.0f, cy - 2.0f), ImVec2(cx + 2.0f, cy + 2.0f), xcol);
+        } else if (g_apex.crosshair_mode == 2) { // Circle (octa/rect ring VGUI-safe)
+            draw_rect_outline(dl, cx - csz, cy - csz, cx + csz, cy + csz, xcol, 1.5f, 0.0f, true);
+        } else { // Cross or Rotate
+            float gap = 3.0f * s;
+            dl->AddRectFilled(ImVec2(cx - csz, cy - 1.0f), ImVec2(cx - gap, cy + 1.0f), xcol);
+            dl->AddRectFilled(ImVec2(cx + gap, cy - 1.0f), ImVec2(cx + csz, cy + 1.0f), xcol);
+            dl->AddRectFilled(ImVec2(cx - 1.0f, cy - csz), ImVec2(cx + 1.0f, cy - gap), xcol);
+            dl->AddRectFilled(ImVec2(cx - 1.0f, cy + gap), ImVec2(cx + 1.0f, cy + csz), xcol);
+        }
     }
 }
 
@@ -845,6 +996,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     if (!apex_bridge_is_ready()) return;
 
     draw_watermark_pill(now_us);
+    draw_engine_fps_hud();
     draw_startup_bind_banner(now_us);
     draw_overlay_toasts(now_us);
 

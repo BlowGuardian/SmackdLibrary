@@ -52,23 +52,30 @@ static uint32_t         g_trace_frames          = 0;
 static uint32_t         g_trace_regbufs         = 0;
 
 typedef void (*fn_pt_t)(void* this_ptr, uintptr_t panel, uint64_t forceRepaint, uint64_t allowForce);
+typedef void (*fn_vgui_paint8e_t)(void* this_ptr, uintptr_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5);
 typedef void (*fn_push_mc_t)(void* surf, uintptr_t panel, uint8_t force);
 typedef void (*fn_pop_mc_t)(void* surf, uintptr_t panel);
 typedef void (*fn_flush_txt_t)(void* surf);
 typedef void (*fn_vgui_get_screen_t)(void* surf, int32_t* out_w, int32_t* out_h);
 typedef uint64_t (*fn_vgui_get_font_t)(void* surf);
 
-static uintptr_t*      g_vgui_paint_slot       = NULL;
-static uintptr_t       g_vgui_paint_orig_addr  = 0;
-static uintptr_t*      g_push_mc_slot          = NULL;
-static uintptr_t       g_push_orig_addr        = 0;
-static int             g_vgui_hook_installed   = 0;
-static volatile int    g_vgui_in_paint         = 0;
-static uint32_t        g_vgui_trace_frames     = 0;
-static volatile int    g_vgui_caller_logged    = 0;
-static volatile int    g_push_logged           = 0;
-static uintptr_t       g_push_last_panel       = 0;
-static int             g_pt_drew_ret_a         = 0;
+static uintptr_t*      g_vgui_paint_slot        = NULL;
+static uintptr_t       g_vgui_paint_orig_addr   = 0;
+static uintptr_t*      g_vgui_8e_slot           = NULL;
+static uintptr_t       g_vgui_8e_orig_addr      = 0;
+static uintptr_t*      g_push_mc_slot           = NULL;
+static uintptr_t       g_push_orig_addr         = 0;
+static int             g_vgui_hook_installed    = 0;
+static volatile int    g_vgui_in_paint          = 0;
+static uint32_t        g_vgui_trace_frames      = 0;
+static volatile int    g_vgui_caller_logged     = 0;
+static volatile int    g_vgui_8e_logged         = 0;
+static volatile int    g_push_logged            = 0;
+static uintptr_t       g_push_last_panel        = 0;
+static uintptr_t       g_last_valid_surf_panel  = 0;
+static volatile int    g_vgui_8e_active         = 0;
+static volatile uint64_t g_vgui_8e_last_us      = 0;
+static int             g_pt_drew_ret_a          = 0;
 static int             g_vgui_menu_stats_logged = 0;
 
 void apex_menu_render_frame(uint64_t now_us);
@@ -114,88 +121,31 @@ static void render_tick_on_vgui(void* surf, uint32_t width, uint32_t height, uin
 }
 
 static void hook_push_make_current(void* surf_this, uintptr_t panel, uint8_t force) {
-    if (g_pending_base && panel != 0 && force == 0 &&
-        surf_this == (void*)(g_pending_base + APX_RVA_SURF_SINGLETON)) {
+    if (g_pending_base && panel != 0) {
         uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
         uintptr_t rva = (ret_addr >= g_pending_base) ? (ret_addr - g_pending_base) : 0ULL;
-        if (rva == APX_RVA_PUSH_RET_A || rva == APX_RVA_PUSH_RET_B) {
+        if (__sync_lock_test_and_set(&g_push_logged, 1) == 0) {
+            char pmsg[112];
+            snprintf(pmsg, sizeof(pmsg), "rva=0x%llX st=0x%llX panel=0x%llX force=%u",
+                     (unsigned long long)rva, (unsigned long long)(uintptr_t)surf_this,
+                     (unsigned long long)panel, (unsigned)force);
+            apex_crashlog_step("VGUI_PUSH_FIRST", pmsg);
+        }
+        if (surf_this == (void*)(g_pending_base + APX_RVA_SURF_SINGLETON) &&
+            (rva == APX_RVA_PUSH_RET_A || rva == APX_RVA_PUSH_RET_B)) {
             g_push_last_panel = panel;
             g_pt_drew_ret_a   = 0;
-            if (__sync_lock_test_and_set(&g_push_logged, 1) == 0) {
-                char pmsg[80];
-                snprintf(pmsg, sizeof(pmsg), "rva=0x%llX panel=0x%llX force=%u",
-                         (unsigned long long)rva, (unsigned long long)panel, (unsigned)force);
-                apex_crashlog_step("VGUI_PUSH_FIRST", pmsg);
-            }
         }
     }
     fn_push_mc_t orig = (fn_push_mc_t)(uintptr_t)g_push_orig_addr;
     if (orig) orig(surf_this, panel, force);
 }
 
-static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t forceRepaint, uint64_t allowForce) {
-    fn_pt_t orig = (fn_pt_t)(uintptr_t)g_vgui_paint_orig_addr;
-    if (orig) {
-        orig(this_ptr, vguiPanel, forceRepaint, allowForce);
-    }
+static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t stack_cnt) {
+    if (panel == 0 || !apex_is_valid_ptr((const void*)panel)) return 0;
+    if (__sync_lock_test_and_set(&g_vgui_in_paint, 1) != 0) return 0;
 
-    if (!g_overlay_started || g_worker_stop || !g_pending_base) return;
-    if (this_ptr != (void*)(g_pending_base + APX_RVA_IPANEL_SINGLETON)) return;
-
-    uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
-    uintptr_t rva = (ret_addr >= g_pending_base) ? (ret_addr - g_pending_base) : 0ULL;
-    int is_ret_a = (rva == APX_RVA_PAINTTRAVERSE_RET_A);
-    int is_ret_b = (rva == APX_RVA_PAINTTRAVERSE_RET_B);
-    if (!is_ret_a && !is_ret_b) return;
-
-    uint8_t in_paint = 0;
-    void* surf_panel = NULL;
-    int32_t stack_cnt = 0;
-    uintptr_t stack_top = 0;
-    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_IN_PAINT), &in_paint, sizeof(in_paint));
-    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CURRENT_PANEL), &surf_panel, sizeof(surf_panel));
-    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PANEL_COUNT), &stack_cnt, sizeof(stack_cnt));
-    if (stack_cnt > 0 && stack_cnt <= 16) {
-        apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PANEL_STACK + (uintptr_t)(stack_cnt - 1) * 8u),
-                       &stack_top, sizeof(stack_top));
-    }
-
-    if (__sync_lock_test_and_set(&g_vgui_caller_logged, 1) == 0) {
-        char cmsg[128];
-        snprintf(cmsg, sizeof(cmsg), "rva=0x%llX panel=0x%llX in=%u sp=0x%llX push=0x%llX sc=%d",
-                 (unsigned long long)rva, (unsigned long long)vguiPanel,
-                 (unsigned)in_paint, (unsigned long long)(uintptr_t)surf_panel,
-                 (unsigned long long)g_push_last_panel, (int)stack_cnt);
-        apex_crashlog_step("VGUI_CALL_FIRST", cmsg);
-    }
-
-    if (in_paint != 1 || !apex_is_valid_ptr(surf_panel)) return;
-
-    if (g_push_last_panel != 0) {
-        if (is_ret_a && vguiPanel == g_push_last_panel) {
-            // Defer to ret_b if an overlay modal panel is currently open on stack
-            if (stack_cnt >= 2 && stack_top != 0 && stack_top != vguiPanel) {
-                return;
-            }
-            g_pt_drew_ret_a = 1;
-        } else if (is_ret_b) {
-            if (g_pt_drew_ret_a) {
-                return;
-            }
-            // Only draw once on top overlay pass
-            if (stack_cnt >= 2 && stack_top == vguiPanel) {
-                return;
-            }
-            g_pt_drew_ret_a = 1;
-        } else {
-            return;
-        }
-    } else if (!is_ret_b && !(is_ret_a && vguiPanel == (uintptr_t)surf_panel)) {
-        return;
-    }
-
-    if (__sync_lock_test_and_set(&g_vgui_in_paint, 1) != 0) return;
-
+    int drew = 0;
     void* surf = (void*)(g_pending_base + APX_RVA_SURF_SINGLETON);
     fn_push_mc_t fn_push = NULL;
     fn_pop_mc_t  fn_pop  = NULL;
@@ -249,11 +199,10 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
 
         int32_t depth_before = 0, depth_after = 0;
         apex_safe_read(sp + 0xE8u, &depth_before, sizeof(depth_before));
-        fn_push(surf, (uintptr_t)surf_panel, 0);
+        fn_push(surf, panel, 0);
         apex_safe_read(sp + 0xE8u, &depth_after, sizeof(depth_after));
 
         if (depth_after == depth_before + 1) {
-            // Reset transform, alpha, and clip AFTER PushMakeCurrent so the panel cannot clip our overlay
             int32_t zero = 0;
             uint8_t zero_u8 = 0;
             float   one  = 1.0f;
@@ -265,16 +214,17 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
             apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_RECT), full_clip, sizeof(full_clip));
 
             render_tick_on_vgui(surf, (uint32_t)sw, (uint32_t)sh, def_font);
+            drew = 1;
         }
 
-        fn_pop(surf, (uintptr_t)surf_panel);
+        fn_pop(surf, panel);
 
         if (g_vgui_trace_frames == 1u || (!g_vgui_menu_stats_logged && g_apex.menu_open != 0)) {
             uint32_t rects = 0, texts = 0, apis = 0;
             apex_bridge_get_vgui_stats(&rects, &texts, &apis);
             char smsg[128];
             snprintf(smsg, sizeof(smsg), "rva=0x%llX sc=%d rects=%u texts=%u apis=0x%X clip=%u menu=%d",
-                     (unsigned long long)rva, (int)stack_cnt,
+                     (unsigned long long)caller_rva, (int)stack_cnt,
                      (unsigned)rects, (unsigned)texts, (unsigned)apis,
                      (unsigned)saved_clip, (int)g_apex.menu_open);
             apex_crashlog_step("VGUI_DRAW_STATS", smsg);
@@ -292,6 +242,104 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
     }
 
     __sync_lock_release(&g_vgui_in_paint);
+    return drew;
+}
+
+static void hook_vgui_paint_8e(void* this_ptr, uintptr_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    fn_vgui_paint8e_t orig = (fn_vgui_paint8e_t)(uintptr_t)g_vgui_8e_orig_addr;
+    if (orig) {
+        orig(this_ptr, a1, a2, a3, a4, a5);
+    }
+
+    if (!g_overlay_started || g_worker_stop || !g_pending_base) return;
+    uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
+    uintptr_t rva = (ret_addr >= g_pending_base) ? (ret_addr - g_pending_base) : 0ULL;
+
+    void* surf_panel = NULL;
+    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CURRENT_PANEL), &surf_panel, sizeof(surf_panel));
+
+    if (__sync_lock_test_and_set(&g_vgui_8e_logged, 1) == 0) {
+        char m8e[112];
+        snprintf(m8e, sizeof(m8e), "rva=0x%llX a1=0x%llX sp=0x%llX last=0x%llX",
+                 (unsigned long long)rva, (unsigned long long)a1,
+                 (unsigned long long)(uintptr_t)surf_panel,
+                 (unsigned long long)g_last_valid_surf_panel);
+        apex_crashlog_step("VGUI_8E_FIRST", m8e);
+    }
+
+    if (rva != APX_RVA_VGUI_PAINT_RET_ADDR) return;
+
+    uintptr_t panel = apex_is_valid_ptr(surf_panel) ? (uintptr_t)surf_panel :
+                      (apex_is_valid_ptr((const void*)g_last_valid_surf_panel) ? g_last_valid_surf_panel : a1);
+    if (draw_overlay_with_surf(panel, rva, -1)) {
+        g_vgui_8e_active  = 1;
+        g_vgui_8e_last_us = sceKernelGetProcessTime();
+    }
+}
+
+static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t forceRepaint, uint64_t allowForce) {
+    fn_pt_t orig = (fn_pt_t)(uintptr_t)g_vgui_paint_orig_addr;
+    if (orig) {
+        orig(this_ptr, vguiPanel, forceRepaint, allowForce);
+    }
+
+    if (!g_overlay_started || g_worker_stop || !g_pending_base) return;
+    if (this_ptr != (void*)(g_pending_base + APX_RVA_IPANEL_SINGLETON)) return;
+
+    uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
+    uintptr_t rva = (ret_addr >= g_pending_base) ? (ret_addr - g_pending_base) : 0ULL;
+    int is_ret_a = (rva == APX_RVA_PAINTTRAVERSE_RET_A);
+    int is_ret_b = (rva == APX_RVA_PAINTTRAVERSE_RET_B);
+    if (!is_ret_a && !is_ret_b) return;
+
+    uint8_t in_paint = 0;
+    void* surf_panel = NULL;
+    int32_t stack_cnt = 0;
+    uintptr_t stack_top = 0;
+    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_IN_PAINT), &in_paint, sizeof(in_paint));
+    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CURRENT_PANEL), &surf_panel, sizeof(surf_panel));
+    if (apex_is_valid_ptr(surf_panel)) {
+        g_last_valid_surf_panel = (uintptr_t)surf_panel;
+    }
+
+    // If CEngineVGui::Paint (0x403F35) is actively drawing AFTER all game UIs, skip PaintTraverse fallback
+    if (g_vgui_8e_active && (sceKernelGetProcessTime() - g_vgui_8e_last_us) < 100000ULL) {
+        return;
+    }
+
+    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PANEL_COUNT), &stack_cnt, sizeof(stack_cnt));
+    if (stack_cnt > 0 && stack_cnt <= 16) {
+        apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PANEL_STACK + (uintptr_t)(stack_cnt - 1) * 8u),
+                       &stack_top, sizeof(stack_top));
+    }
+
+    if (__sync_lock_test_and_set(&g_vgui_caller_logged, 1) == 0) {
+        char cmsg[128];
+        snprintf(cmsg, sizeof(cmsg), "rva=0x%llX panel=0x%llX in=%u sp=0x%llX push=0x%llX sc=%d",
+                 (unsigned long long)rva, (unsigned long long)vguiPanel,
+                 (unsigned)in_paint, (unsigned long long)(uintptr_t)surf_panel,
+                 (unsigned long long)g_push_last_panel, (int)stack_cnt);
+        apex_crashlog_step("VGUI_CALL_FIRST", cmsg);
+    }
+
+    if (in_paint != 1 || !apex_is_valid_ptr(surf_panel)) return;
+
+    if (g_push_last_panel != 0) {
+        if (is_ret_a && vguiPanel == g_push_last_panel) {
+            if (stack_cnt >= 2 && stack_top != 0 && stack_top != vguiPanel) return;
+            g_pt_drew_ret_a = 1;
+        } else if (is_ret_b) {
+            if (g_pt_drew_ret_a) return;
+            if (stack_cnt >= 2 && stack_top == vguiPanel) return;
+            g_pt_drew_ret_a = 1;
+        } else {
+            return;
+        }
+    } else if (!is_ret_b && !(is_ret_a && vguiPanel == (uintptr_t)surf_panel)) {
+        return;
+    }
+
+    draw_overlay_with_surf((uintptr_t)surf_panel, rva, stack_cnt);
 }
 
 static int install_vgui_paint_hook(int log_probe) {
@@ -361,13 +409,35 @@ static int install_vgui_paint_hook(int log_probe) {
 
     g_vgui_paint_slot      = pt_slot;
     g_vgui_paint_orig_addr = pt_expected;
+
+    // Also hook top-level CEngineVGui::Paint slot (0x01FB6BA0 -> 0x012EEFE0) to draw AFTER all game/RUI UIs
+    uintptr_t p8e_slot_addr = g_pending_base + APX_RVA_VGUI_PAINT_SLOT;
+    uintptr_t p8e_expected  = g_pending_base + APX_RVA_VGUI_PAINT_EXPECTED;
+    uintptr_t cur_8e_fn     = 0;
+    if (apex_safe_read((const void*)p8e_slot_addr, &cur_8e_fn, sizeof(cur_8e_fn)) &&
+        cur_8e_fn == p8e_expected) {
+        uintptr_t p8e_page = p8e_slot_addr & ~(uintptr_t)0x3FFFull;
+        if (sceKernelMprotect((const void*)p8e_page, 0x4000, 7) == 0) {
+            uintptr_t* p8e_slot = (uintptr_t*)p8e_slot_addr;
+            if (__sync_val_compare_and_swap(p8e_slot, cur_8e_fn, (uintptr_t)hook_vgui_paint_8e) == cur_8e_fn) {
+                g_vgui_8e_slot      = p8e_slot;
+                g_vgui_8e_orig_addr = cur_8e_fn;
+            }
+        }
+    }
+
     g_vgui_hook_installed  = 1;
-    apex_crashlog_step("VGUI_HOOK_OK", "IPanel::PaintTraverse + PushMakeCurrent hooked");
+    apex_crashlog_step("VGUI_HOOK_OK", g_vgui_8e_slot ? "PaintTraverse + Paint2 + Paint8E hooked" : "PaintTraverse + Paint2 hooked");
     return 0;
 }
 
 static void remove_vgui_paint_hook(void) {
     if (g_vgui_hook_installed) {
+        if (g_vgui_8e_slot && g_vgui_8e_orig_addr) {
+            uintptr_t page = ((uintptr_t)g_vgui_8e_slot) & ~(uintptr_t)0x3FFFull;
+            sceKernelMprotect((const void*)page, 0x4000, 7);
+            __sync_val_compare_and_swap(g_vgui_8e_slot, (uintptr_t)hook_vgui_paint_8e, g_vgui_8e_orig_addr);
+        }
         if (g_push_mc_slot && g_push_orig_addr) {
             uintptr_t page = ((uintptr_t)g_push_mc_slot) & ~(uintptr_t)0x3FFFull;
             sceKernelMprotect((const void*)page, 0x4000, 7);

@@ -717,40 +717,31 @@ void apex_apply_scene_and_cosmetics_now(void) {
         apex_safe_write_rw((void*)(cv_shoulder + 0x48u), &val, sizeof(val));
     }
 
-    // Scene LOD & cl_showfps ConVars (only invoke engine setters when overridden or restoring)
+    // Scene LOD ConVar (write value fields via apex_safe_write_rw only; never invoke unverified engine ConVar::SetValue)
     static bool s_lod_overridden = false;
-    static bool s_fps_overridden = false;
-    if (g_apex.scene_override_lod != 0 || g_apex.scene_cl_showfps != 0 || s_lod_overridden || s_fps_overridden) {
-        uintptr_t cv_lod_sc = 0, cv_rlod = 0, cv_fps = 0;
+    if (g_apex.scene_override_lod != 0 || s_lod_overridden) {
+        uintptr_t cv_lod_sc = 0, cv_rlod = 0;
         apex_safe_read((const void*)(base + APX_RVA_CVAR_LOD_SWITCH_SCALE), &cv_lod_sc, sizeof(cv_lod_sc));
         apex_safe_read((const void*)(base + APX_RVA_CVAR_R_LOD), &cv_rlod, sizeof(cv_rlod));
-        apex_safe_read((const void*)(base + APX_RVA_CVAR_CL_SHOWFPS), &cv_fps, sizeof(cv_fps));
         if (!g_scene_captured) {
             if (apex_is_valid_ptr((const void*)cv_lod_sc)) apex_safe_read((const void*)(cv_lod_sc + 0x48u), &g_orig_lod_scale, sizeof(float));
             if (apex_is_valid_ptr((const void*)cv_rlod))   apex_safe_read((const void*)(cv_rlod + 0x4Cu),   &g_orig_r_lod, sizeof(int32_t));
-            if (apex_is_valid_ptr((const void*)cv_fps))    apex_safe_read((const void*)(cv_fps + 0x4Cu),    &g_orig_showfps, sizeof(int32_t));
             g_scene_captured = true;
         }
-
-        typedef void (*set_f32_t)(uintptr_t, float);
-        typedef void (*set_i32_t)(uintptr_t, int32_t);
-        auto set_f32 = reinterpret_cast<set_f32_t>(base + APX_RVA_CONVAR_FLOAT_FN);
-        auto set_i32 = reinterpret_cast<set_i32_t>(base + APX_RVA_CONVAR_INT_FN);
-        if (g_apex.scene_override_lod != 0 || s_lod_overridden) {
-            if (apex_is_valid_ptr((const void*)cv_lod_sc) && apex_is_valid_ptr((const void*)set_f32)) {
-                set_f32(cv_lod_sc, g_apex.scene_override_lod ? apex_clamp_f32(g_apex.scene_lod_scale, 0.1f, 5.0f) : g_orig_lod_scale);
-            }
-            if (apex_is_valid_ptr((const void*)cv_rlod) && apex_is_valid_ptr((const void*)set_i32)) {
-                set_i32(cv_rlod, g_apex.scene_override_lod ? g_apex.scene_r_lod : g_orig_r_lod);
-            }
-            s_lod_overridden = (g_apex.scene_override_lod != 0);
+        uintptr_t vt = 0;
+        if (apex_is_valid_ptr((const void*)cv_lod_sc) &&
+            apex_safe_read((const void*)cv_lod_sc, &vt, sizeof(vt)) &&
+            apex_is_valid_ptr((const void*)vt)) {
+            float lval = g_apex.scene_override_lod ? apex_clamp_f32(g_apex.scene_lod_scale, 0.1f, 5.0f) : g_orig_lod_scale;
+            apex_safe_write_rw((void*)(cv_lod_sc + 0x48u), &lval, sizeof(lval));
         }
-        if (g_apex.scene_cl_showfps != 0 || s_fps_overridden) {
-            if (apex_is_valid_ptr((const void*)cv_fps) && apex_is_valid_ptr((const void*)set_i32)) {
-                set_i32(cv_fps, g_apex.scene_cl_showfps ? 1 : g_orig_showfps);
-            }
-            s_fps_overridden = (g_apex.scene_cl_showfps != 0);
+        if (apex_is_valid_ptr((const void*)cv_rlod) &&
+            apex_safe_read((const void*)cv_rlod, &vt, sizeof(vt)) &&
+            apex_is_valid_ptr((const void*)vt)) {
+            int32_t rval = g_apex.scene_override_lod ? g_apex.scene_r_lod : g_orig_r_lod;
+            apex_safe_write_rw((void*)(cv_rlod + 0x4Cu), &rval, sizeof(rval));
         }
+        s_lod_overridden = (g_apex.scene_override_lod != 0);
     }
 }
 
