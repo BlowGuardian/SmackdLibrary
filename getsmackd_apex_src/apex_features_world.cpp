@@ -572,6 +572,7 @@ static void step_player_esp_and_glow(
     uintptr_t names_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_PLAYER_NAMES_MAG : APX_RVA_PLAYER_NAMES);
 
     g_esp_rainbow_phase += 0.045f;
+    if (g_esp_rainbow_phase > 62.83185f) g_esp_rainbow_phase -= 62.83185f;
     uint32_t rainbow_abgr = 0xFF000000u |
         ((uint32_t)((sinf(g_esp_rainbow_phase + 4.188f) * 0.5f + 0.5f) * 255.0f) << 16) |
         ((uint32_t)((sinf(g_esp_rainbow_phase + 2.094f) * 0.5f + 0.5f) * 255.0f) << 8) |
@@ -611,6 +612,8 @@ static void step_player_esp_and_glow(
 
     int32_t total_pass = 128 + g_npc_slot_count;
     int32_t tracked = 0;
+    int32_t esp_drawn = 0;
+    int32_t esp_cap = g_apex.menu_open ? 4 : 14;
     for (int32_t pass_i = 0; pass_i < total_pass; ++pass_i) {
         int32_t idx = (pass_i < 128) ? (pass_i + 1) : g_npc_slots[pass_i - 128];
         ApexEntitySlot slot{};
@@ -666,6 +669,7 @@ static void step_player_esp_and_glow(
 
         if (!g_apex.esp_enabled || !view_proj) continue;
         if (g_apex.esp_ignore_knocked && bleed > 0) continue;
+        if (esp_drawn >= esp_cap) continue;
 
         ApexVec3 org{};
         if (!read_entity_origin(eboot_base, ent, org)) continue;
@@ -697,6 +701,9 @@ static void step_player_esp_and_glow(
         }
         if (sf.x < -200.0f || sf.x > g_apex_screen_w + 200.0f ||
             sf.y < -200.0f || sf.y > g_apex_screen_h + 200.0f) continue;
+
+        esp_drawn++;
+        bool menu_lite = (g_apex.menu_open != 0);
 
         float min_y = fminf(sf.y, sh2.y);
         float max_y = fmaxf(sf.y, sh2.y);
@@ -734,7 +741,7 @@ static void step_player_esp_and_glow(
             draw_corners(0.0f, box_col, 1.8f);
         }
 
-        if (g_apex.esp_skeleton) {
+        if (!menu_lite && g_apex.esp_skeleton && dist_m <= 120.0f) {
             static const char* const kSkelNames[17] = {
                 "def_c_head", "def_c_neckA", "def_c_spineC", "def_c_spineB", "def_c_hip",
                 "def_l_shoulder", "def_l_elbow", "def_l_wrist",
@@ -816,7 +823,7 @@ static void step_player_esp_and_glow(
         if (g_apex.esp_snaplines) {
             apex_overlay_line(g_apex_screen_w * 0.5f, g_apex_screen_h, sf.x, sf.y, box_col, 1.2f);
         }
-        if (g_apex.esp_name_tag || g_apex.esp_dist_tag) {
+        if (!menu_lite && g_apex.esp_name_tag || !menu_lite && g_apex.esp_dist_tag) {
             char name[32]{};
             if (!is_npc && idx <= 128) {
                 apex_safe_read((const void*)(names_base + (size_t)idx * 0x20u), name, 31);

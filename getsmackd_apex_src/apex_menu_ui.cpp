@@ -486,6 +486,7 @@ static void draw_vgui_line(ImDrawList* dl, float x0, float y0, float x1, float y
 static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float y1, float s) {
     static float s_phase = 0.0f;
     s_phase += 0.04f;
+    if (s_phase > 62.83185f) s_phase -= 62.83185f;
     float r = 7.0f * s;
 
     draw_ui_rect_filled(dl, x0, y0, x1, y1, IM_COL32(17, 19, 25, 255), r);
@@ -697,24 +698,24 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             *out_title = "Player ESP & Crosshair";
             push({"ESP",               ROW_BOOL,  false, &g_apex.esp_enabled,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Box Style",         ROW_CYCLE, false, &g_apex.esp_box_mode,       0,0,0, 0,0,0, kBoxModes, 3, nullptr, nullptr, nullptr});
-            push({"Full Box Fill",     ROW_BOOL,  false, &g_apex.esp_full_box,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Box Outlines",      ROW_BOOL,  false, &g_apex.esp_outlines,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Skeleton Outline",  ROW_BOOL,  false, &g_apex.esp_skeleton_outline,0,0,0,0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Text Outlines",     ROW_BOOL,  false, &g_apex.esp_text_outline,   0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Box Fill",          ROW_BOOL,  false, &g_apex.esp_full_box,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Box Outline",       ROW_BOOL,  false, &g_apex.esp_outlines,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Skel Outline",      ROW_BOOL,  false, &g_apex.esp_skeleton_outline,0,0,0,0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Text Outline",      ROW_BOOL,  false, &g_apex.esp_text_outline,   0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Health Bar",        ROW_BOOL,  false, &g_apex.esp_health_bar,     0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Shield Bar",        ROW_BOOL,  false, &g_apex.esp_shield_bar,     0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Skeleton",          ROW_BOOL,  false, &g_apex.esp_skeleton,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Snaplines",         ROW_BOOL,  false, &g_apex.esp_snaplines,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Names",             ROW_BOOL,  false, &g_apex.esp_name_tag,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Distance",          ROW_BOOL,  false, &g_apex.esp_dist_tag,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Ignore Knocked",    ROW_BOOL,  false, &g_apex.esp_ignore_knocked, 0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Show Teammates",    ROW_BOOL,  false, &g_apex.esp_teammates,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"RGB Rainbow ESP",   ROW_BOOL,  false, &g_apex.esp_rainbow,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"ESP Max Dist",      ROW_FLOAT, false, &g_apex.esp_max_dist_m,     25.0f,600.0f,25.0f,0,0,0,nullptr,0,"%.0fm",nullptr,nullptr});
-            push({"Highlight Glow",    ROW_BOOL,  true,  &g_apex.glow_enabled,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Skip Knocked",      ROW_BOOL,  false, &g_apex.esp_ignore_knocked, 0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Teammates",         ROW_BOOL,  false, &g_apex.esp_teammates,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Rainbow ESP",       ROW_BOOL,  false, &g_apex.esp_rainbow,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Max Dist",          ROW_FLOAT, false, &g_apex.esp_max_dist_m,     25.0f,600.0f,25.0f,0,0,0,nullptr,0,"%.0fm",nullptr,nullptr});
+            push({"Glow",              ROW_BOOL,  true,  &g_apex.glow_enabled,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Crosshair",         ROW_CYCLE, false, &g_apex.crosshair_mode,     0,0,0, 0,0,0, kXhairModes, 5, nullptr, nullptr, nullptr});
-            push({"Crosshair Size",    ROW_FLOAT, false, &g_apex.crosshair_size,     3.0f,20.0f,1.0f, 0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
-            push({"Open 2D Radar",     ROW_BOOL,  false, &g_apex.radar_enabled,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Xhair Size",        ROW_FLOAT, false, &g_apex.crosshair_size,     3.0f,20.0f,1.0f, 0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
+            push({"2D Radar",          ROW_BOOL,  false, &g_apex.radar_enabled,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
         } else {
             *out_title = "ESP Preview";
         }
@@ -1357,11 +1358,11 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     dl->AddText(ImVec2(rc_x0 + 12.0f * s, card_y0 + 10.0f * s), g_apex_colors.text, right_title);
     dl->AddRectFilled(ImVec2(rc_x0 + 12.0f * s, card_y0 + 29.0f * s), ImVec2(rc_x1 - 12.0f * s, card_y0 + 30.5f * s), g_apex_colors.accent2);
 
-    float row_step = 26.0f * s;
+    float row_step = 32.0f * s;
     float row_top  = card_y0 + 38.0f * s;
     int   vis_cap  = (int)((card_y1 - row_top - 8.0f * s) / row_step);
     if (vis_cap < 8) vis_cap = 8;
-    if (vis_cap > 12) vis_cap = 12;
+    if (vis_cap > 10) vis_cap = 10;
 
     // D-Pad navigation + Left/Right Section Switch + Cross/Square/L2/R2 + Circle close (paused during bind capture)
     if (!g_picker_open && !capturing_bind) {

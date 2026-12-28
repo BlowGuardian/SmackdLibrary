@@ -959,13 +959,17 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
 
     for (int n = 0; n < dd->CmdListsCount; ++n) {
         const ImDrawList* cl = dd->CmdLists[n];
+        bool is_bg = (dd->CmdListsCount >= 2 && n < dd->CmdListsCount - 1);
+        uint32_t list_rect_cap = is_bg ? 180u : VGUI_MAX_RECTS_PER_FRAME;
+        uint32_t list_text_cap = is_bg ? 260u : VGUI_MAX_TEXTS_PER_FRAME;
         for (int cmd_i = 0; cmd_i < cl->CmdBuffer.Size; ++cmd_i) {
             const ImDrawCmd& cmd = cl->CmdBuffer[cmd_i];
             if (cmd.UserCallback) {
                 vgui_flush_text_run(&api, &run);
                 if (cmd.UserCallback == vgui_shape_noop_cb) {
                     uintptr_t raw = (uintptr_t)cmd.UserCallbackData;
-                    if (raw > 0 && raw <= (uintptr_t)g_ui_shape_count) {
+                    if (raw > 0 && raw <= (uintptr_t)g_ui_shape_count &&
+                        (!is_bg || api.rects_drawn < list_rect_cap)) {
                         vgui_draw_rounded_shape(&api, g_ui_shapes[raw - 1]);
                     }
                 } else {
@@ -995,17 +999,21 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                                       fabsf(qv0 - wp.y) < 0.004f && fabsf(qv1 - wp.y) < 0.004f);
                         if (white) {
                             vgui_flush_text_run(&api, &run);
-                            int rx0 = (int)floorf(qx0 + 0.25f); if (rx0 < cx0) rx0 = cx0;
-                            int ry0 = (int)floorf(qy0 + 0.25f); if (ry0 < cy0) ry0 = cy0;
-                            int rx1 = (int)ceilf (qx1 - 0.25f); if (rx1 > cx1) rx1 = cx1;
-                            int ry1 = (int)ceilf (qy1 - 0.25f); if (ry1 > cy1) ry1 = cy1;
-                            vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
-                        } else if (g_active_font == APEX_FONT_SYSTEM && fn_text) {
-                            vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
-                        } else if (vgui_draw_textured_glyph_tex(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col)) {
-                            // Drawn with 1 uniform GPU glyph texture
-                        } else if (fn_text) {
-                            vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
+                            if (api.rects_drawn < list_rect_cap) {
+                                int rx0 = (int)floorf(qx0 + 0.25f); if (rx0 < cx0) rx0 = cx0;
+                                int ry0 = (int)floorf(qy0 + 0.25f); if (ry0 < cy0) ry0 = cy0;
+                                int rx1 = (int)ceilf (qx1 - 0.25f); if (rx1 > cx1) rx1 = cx1;
+                                int ry1 = (int)ceilf (qy1 - 0.25f); if (ry1 > cy1) ry1 = cy1;
+                                vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
+                            }
+                        } else if (api.texts_drawn < list_text_cap) {
+                            if (g_active_font == APEX_FONT_SYSTEM && fn_text) {
+                                vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
+                            } else if (vgui_draw_textured_glyph_tex(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col)) {
+                                // Drawn with 1 uniform GPU glyph texture
+                            } else if (fn_text) {
+                                vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
+                            }
                         }
                         idx += 6;
                         continue;
