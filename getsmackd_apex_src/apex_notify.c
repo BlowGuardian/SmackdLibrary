@@ -66,7 +66,7 @@ static const ApexLogoAsset kLogoAssets[APEX_LOGO_COUNT] = {
 };
 
 static uint64_t      g_boot_t0_us = 0;
-static uint8_t       g_stage_sent = 0;
+static volatile uint32_t g_stage_sent = 0;
 static char          g_logo_uris[APEX_LOGO_COUNT][280];
 static int           g_logos_staged = 0;
 static ApexToastItem g_toasts[APEX_NOTIFY_TOAST_CAP];
@@ -184,41 +184,47 @@ void apex_notify_boot_sequence_tick(uint64_t now_us, const char* bind_label, con
     uint64_t elapsed = now_us - g_boot_t0_us;
 
     if ((g_stage_sent & 1u) == 0 && elapsed >= 100000ULL) {
-        g_stage_sent |= 1u;
-        apex_notify(apex_notify_logo_uri(APEX_LOGO_WEBSITE),
-                    "GetSmackd\nGetSmackd Apex PS4 Menu %s", APEX_VERSION_STR);
-        apex_crashlog_step("NOTIFY_1", "website");
+        if ((__sync_fetch_and_or(&g_stage_sent, 1u) & 1u) == 0) {
+            apex_notify(apex_notify_logo_uri(APEX_LOGO_WEBSITE),
+                        "GetSmackd\nPurchase From ps4.smackd.xyz");
+            apex_crashlog_step("NOTIFY_1", "website");
+        }
     }
     if ((g_stage_sent & 2u) == 0 && elapsed >= 1600000ULL) {
-        g_stage_sent |= 2u;
-        apex_notify(apex_notify_logo_uri(APEX_LOGO_LOADING),
-                    "GetSmackd Apex\nLoading...");
-        apex_crashlog_step("NOTIFY_2", "loading");
+        if ((__sync_fetch_and_or(&g_stage_sent, 2u) & 2u) == 0) {
+            apex_notify(apex_notify_logo_uri(APEX_LOGO_LOADING),
+                        "GetSmackd Apex\nLoading...");
+            apex_crashlog_step("NOTIFY_2", "loading");
+        }
     }
     if ((g_stage_sent & 4u) == 0 && elapsed >= 3400000ULL) {
-        g_stage_sent |= 4u;
-        apex_notify(apex_notify_logo_uri(APEX_LOGO_LOADED),
-                    "%s %s Successfully Loaded!", APEX_FULL_TITLE, APEX_VERSION_STR);
-        apex_crashlog_step("NOTIFY_3", "loaded");
+        if ((__sync_fetch_and_or(&g_stage_sent, 4u) & 4u) == 0) {
+            apex_notify(apex_notify_logo_uri(APEX_LOGO_LOADED),
+                        "%s %s Successfully Loaded!", APEX_FULL_TITLE, APEX_VERSION_STR);
+            apex_crashlog_step("NOTIFY_3", "loaded");
+        }
     }
     if ((g_stage_sent & 8u) == 0 && elapsed >= 5800000ULL) {
-        g_stage_sent |= 8u;
-        apex_notify(apex_notify_logo_uri(APEX_LOGO_MENUBIND),
-                    "Open Menu\nOpen Menu With %s",
-                    (bind_label && bind_label[0]) ? bind_label : "L1 + R1");
-        apex_crashlog_step("NOTIFY_4", "menubind");
+        if ((__sync_fetch_and_or(&g_stage_sent, 8u) & 8u) == 0) {
+            apex_notify(apex_notify_logo_uri(APEX_LOGO_MENUBIND),
+                        "Open Menu\nOpen Menu With %s",
+                        (bind_label && bind_label[0]) ? bind_label : "L1 + R1");
+            apex_crashlog_step("NOTIFY_4", "menubind");
+        }
     }
     if ((g_stage_sent & 16u) == 0 && elapsed >= 8200000ULL) {
-        g_stage_sent |= 16u;
-        apex_notify(apex_notify_logo_uri(APEX_LOGO_DISCORD),
-                    "Discord\n@smackdlinux");
-        apex_crashlog_step("NOTIFY_5", "discord");
+        if ((__sync_fetch_and_or(&g_stage_sent, 16u) & 16u) == 0) {
+            apex_notify(apex_notify_logo_uri(APEX_LOGO_DISCORD),
+                        "Discord\n@smackdlinux");
+            apex_crashlog_step("NOTIFY_5", "discord");
+        }
     }
     if ((g_stage_sent & 32u) == 0 && elapsed >= 10600000ULL) {
-        g_stage_sent |= 32u;
-        apex_notify(apex_notify_logo_uri(APEX_LOGO_YOUTUBE),
-                    "YouTube\n@smackdmods");
-        apex_crashlog_step("NOTIFY_6", "youtube");
+        if ((__sync_fetch_and_or(&g_stage_sent, 32u) & 32u) == 0) {
+            apex_notify(apex_notify_logo_uri(APEX_LOGO_YOUTUBE),
+                        "YouTube\n@smackdmods");
+            apex_crashlog_step("NOTIFY_6", "youtube");
+        }
     }
 }
 

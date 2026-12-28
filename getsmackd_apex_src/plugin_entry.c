@@ -60,6 +60,7 @@ static uintptr_t       g_vgui_paint_orig_addr  = 0;
 static int             g_vgui_hook_installed   = 0;
 static volatile int    g_vgui_in_paint         = 0;
 static uint32_t        g_vgui_trace_frames     = 0;
+static volatile int    g_vgui_caller_logged    = 0;
 
 void apex_menu_render_frame(uint64_t now_us);
 
@@ -112,7 +113,16 @@ static void hook_engine_vgui_paint(void* this_ptr, int32_t mode, uintptr_t a2, u
     if (!g_overlay_started || g_worker_stop || !g_pending_base) return;
 
     uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
-    if (ret_addr != g_pending_base + APX_RVA_VGUI_PAINT_RET_ADDR) return;
+    int match = (ret_addr == g_pending_base + APX_RVA_VGUI_PAINT_RET_ADDR);
+    if (__sync_lock_test_and_set(&g_vgui_caller_logged, 1) == 0) {
+        char cmsg[80];
+        snprintf(cmsg, sizeof(cmsg), "ret=0x%llX rva=0x%llX match=%d mode=%d",
+                 (unsigned long long)ret_addr,
+                 (unsigned long long)(ret_addr >= g_pending_base ? (ret_addr - g_pending_base) : 0ULL),
+                 match, (int)mode);
+        apex_crashlog_step("VGUI_CALL_FIRST", cmsg);
+    }
+    if (!match) return;
 
     if (__sync_lock_test_and_set(&g_vgui_in_paint, 1) != 0) return;
 
