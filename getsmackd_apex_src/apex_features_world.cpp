@@ -673,16 +673,24 @@ static void step_player_esp_and_glow(
         float dist_m = sqrtf(dx * dx + dy * dy + dz * dz) / 39.37f;
         if (dist_m > g_apex.esp_max_dist_m) continue;
 
-        ApexVec3 head_pos{ org.x, org.y, org.z + (bleed > 0 ? 30.0f : 70.0f) };
-        apex_get_entity_bone_world(eboot_base, ent, &org, 8, &head_pos);
+        ApexVec3 head_pos{ org.x, org.y, org.z + (bleed > 0 ? 32.0f : 68.0f) };
+        int32_t hb_idx = -1;
+        if (apex_get_aim_bone_world(eboot_base, ent, &org, 0, (bleed > 0), &head_pos, &hb_idx)) {
+            if (bleed == 0 && fabsf(head_pos.z - org.z) < 18.0f) {
+                head_pos = ApexVec3{ org.x, org.y, org.z + 68.0f };
+            }
+        }
+        ApexVec3 top_pos{ head_pos.x, head_pos.y, head_pos.z + 7.5f };
+        ApexVec3 bot_pos = org;
+
         ApexVec2 sf{}, sh2{};
-        if (!world_to_screen(view_proj, org, sf) || !world_to_screen(view_proj, head_pos, sh2)) continue;
+        if (!world_to_screen(view_proj, bot_pos, sf) || !world_to_screen(view_proj, top_pos, sh2)) continue;
         if (!g_esp_probe_target_ok) {
             g_esp_probe_target_ok = 1;
             char tmsg[192];
             snprintf(tmsg, sizeof(tmsg),
-                     "idx=%d npc=%d o=(%.0f,%.0f,%.0f) h=(%.0f,%.0f,%.0f) sf=(%.0f,%.0f) sh=(%.0f,%.0f) d=%.0fm",
-                     (int)idx, is_npc ? 1 : 0,
+                     "idx=%d npc=%d hb=%d o=(%.0f,%.0f,%.0f) h=(%.0f,%.0f,%.0f) sf=(%.0f,%.0f) sh=(%.0f,%.0f) d=%.0fm",
+                     (int)idx, is_npc ? 1 : 0, (int)hb_idx,
                      org.x, org.y, org.z, head_pos.x, head_pos.y, head_pos.z,
                      sf.x, sf.y, sh2.x, sh2.y, dist_m);
             apex_crashlog_step("ESP_PROBE_TARGET", tmsg);
@@ -690,11 +698,14 @@ static void step_player_esp_and_glow(
         if (sf.x < -200.0f || sf.x > g_apex_screen_w + 200.0f ||
             sf.y < -200.0f || sf.y > g_apex_screen_h + 200.0f) continue;
 
-        float box_h = fabsf(sf.y - sh2.y) * 1.12f;
-        if (box_h < 6.0f) box_h = 6.0f;
+        float min_y = fminf(sf.y, sh2.y);
+        float max_y = fmaxf(sf.y, sh2.y);
+        float box_h = (max_y - min_y) * 1.06f;
+        float min_h = (dist_m < 80.0f) ? (380.0f / fmaxf(dist_m, 4.0f)) : 6.0f;
+        if (box_h < min_h) box_h = min_h;
         float box_w = box_h * 0.52f;
         float bx = sf.x - box_w * 0.5f;
-        float by = fminf(sh2.y, sf.y) - box_h * 0.08f;
+        float by = max_y - box_h;
         uint32_t box_col = g_apex.esp_rainbow ? rainbow_abgr : ((bleed > 0) ? 0xFF60A0FFu : vis_rgb);
 
         if (g_apex.esp_full_box) {
@@ -724,26 +735,67 @@ static void step_player_esp_and_glow(
         }
 
         if (g_apex.esp_skeleton) {
-            ApexVec3 b_head, b_neck, b_chest, b_pelvis;
-            ApexVec2 s_head{}, s_neck{}, s_chest{}, s_pelvis{};
-            if (apex_get_entity_bone_world(eboot_base, ent, &org, 8, &b_head) &&
-                apex_get_entity_bone_world(eboot_base, ent, &org, 7, &b_neck) &&
-                apex_get_entity_bone_world(eboot_base, ent, &org, 5, &b_chest) &&
-                apex_get_entity_bone_world(eboot_base, ent, &org, 0, &b_pelvis) &&
-                world_to_screen(view_proj, b_head, s_head) &&
-                world_to_screen(view_proj, b_neck, s_neck) &&
-                world_to_screen(view_proj, b_chest, s_chest) &&
-                world_to_screen(view_proj, b_pelvis, s_pelvis)) {
-                apex_overlay_line(s_head.x, s_head.y, s_neck.x, s_neck.y, box_col, 1.5f);
-                apex_overlay_line(s_neck.x, s_neck.y, s_chest.x, s_chest.y, box_col, 1.5f);
-                apex_overlay_line(s_chest.x, s_chest.y, s_pelvis.x, s_pelvis.y, box_col, 1.5f);
-                apex_overlay_circle(s_head.x, s_head.y, fmaxf(3.0f, box_w * 0.14f), box_col, 12, 1.2f);
+            static const char* const kSkelNames[17] = {
+                "def_c_head", "def_c_neckA", "def_c_spineC", "def_c_spineB", "def_c_hip",
+                "def_l_shoulder", "def_l_elbow", "def_l_wrist",
+                "def_r_shoulder", "def_r_elbow", "def_r_wrist",
+                "def_l_thigh", "def_l_knee", "def_l_ankle",
+                "def_r_thigh", "def_r_knee", "def_r_ankle"
+            };
+            static const uint8_t kSkelPairs[16][2] = {
+                {0, 1}, {1, 2}, {2, 3}, {3, 4},
+                {1, 5}, {5, 6}, {6, 7},
+                {1, 8}, {8, 9}, {9, 10},
+                {4, 11}, {11, 12}, {12, 13},
+                {4, 14}, {14, 15}, {15, 16}
+            };
+            ApexVec3 jw[17]{};
+            ApexVec2 js[17]{};
+            bool j_ok[17]{};
+            int valid_bones = 0;
+            for (int bi = 0; bi < 17; ++bi) {
+                int32_t ridx = apex_lookup_bone_cached(eboot_base, ent, kSkelNames[bi]);
+                if (ridx >= 0 && apex_get_entity_bone_world(eboot_base, ent, &org, ridx, &jw[bi]) &&
+                    world_to_screen(view_proj, jw[bi], js[bi])) {
+                    j_ok[bi] = true;
+                    valid_bones++;
+                }
+            }
+            if (valid_bones >= 6) {
+                if (g_apex.esp_skeleton_outline) {
+                    for (int pi = 0; pi < 16; ++pi) {
+                        uint8_t a = kSkelPairs[pi][0], b = kSkelPairs[pi][1];
+                        if (!j_ok[a] || !j_ok[b]) continue;
+                        float dxj = jw[b].x - jw[a].x, dyj = jw[b].y - jw[a].y, dzj = jw[b].z - jw[a].z;
+                        float d2j = dxj * dxj + dyj * dyj + dzj * dzj;
+                        if (d2j < 1.0f || d2j > 8100.0f) continue;
+                        apex_overlay_line(js[a].x, js[a].y, js[b].x, js[b].y, 0xEC000000u, 3.0f);
+                    }
+                    if (j_ok[0]) apex_overlay_circle(js[0].x, js[0].y, fmaxf(3.0f, box_w * 0.14f), 0xEC000000u, 12, 2.8f);
+                }
+                for (int pi = 0; pi < 16; ++pi) {
+                    uint8_t a = kSkelPairs[pi][0], b = kSkelPairs[pi][1];
+                    if (!j_ok[a] || !j_ok[b]) continue;
+                    float dxj = jw[b].x - jw[a].x, dyj = jw[b].y - jw[a].y, dzj = jw[b].z - jw[a].z;
+                    float d2j = dxj * dxj + dyj * dyj + dzj * dzj;
+                    if (d2j < 1.0f || d2j > 8100.0f) continue;
+                    apex_overlay_line(js[a].x, js[a].y, js[b].x, js[b].y, box_col, 1.5f);
+                }
+                if (j_ok[0]) apex_overlay_circle(js[0].x, js[0].y, fmaxf(3.0f, box_w * 0.14f), box_col, 12, 1.3f);
             } else {
                 float sx = bx + box_w * 0.5f;
-                apex_overlay_line(sx, by + box_h * 0.14f, sx, by + box_h * 0.56f, box_col, 1.5f);
-                apex_overlay_line(sx - box_w * 0.30f, by + box_h * 0.24f, sx + box_w * 0.30f, by + box_h * 0.24f, box_col, 1.5f);
-                apex_overlay_line(sx, by + box_h * 0.56f, sx - box_w * 0.20f, by + box_h * 0.94f, box_col, 1.5f);
-                apex_overlay_line(sx, by + box_h * 0.56f, sx + box_w * 0.20f, by + box_h * 0.94f, box_col, 1.5f);
+                float neck_y = by + box_h * 0.16f, hip_y = by + box_h * 0.54f;
+                float sh_y   = by + box_h * 0.24f, arm_w = box_w * 0.34f, leg_w = box_w * 0.24f;
+                auto dline = [&](float ax, float ay, float bx2, float by2) {
+                    if (g_apex.esp_skeleton_outline) apex_overlay_line(ax, ay, bx2, by2, 0xEC000000u, 3.0f);
+                    apex_overlay_line(ax, ay, bx2, by2, box_col, 1.5f);
+                };
+                dline(sx, neck_y, sx, hip_y);
+                dline(sx - arm_w, sh_y, sx + arm_w, sh_y);
+                dline(sx - arm_w, sh_y, sx - arm_w * 1.15f, by + box_h * 0.50f);
+                dline(sx + arm_w, sh_y, sx + arm_w * 1.15f, by + box_h * 0.50f);
+                dline(sx, hip_y, sx - leg_w, by + box_h * 0.96f);
+                dline(sx, hip_y, sx + leg_w, by + box_h * 0.96f);
             }
         }
 
@@ -775,7 +827,7 @@ static void step_player_esp_and_glow(
             if (g_apex.esp_name_tag && g_apex.esp_dist_tag) snprintf(tag, sizeof(tag), "%s [%.0fm]", name, dist_m);
             else if (g_apex.esp_name_tag) snprintf(tag, sizeof(tag), "%s", name);
             else snprintf(tag, sizeof(tag), "%.0fm", dist_m);
-            apex_overlay_text(bx, by - 16.0f, tag, 0xFFFFFFFFu);
+            apex_overlay_text_ex(bx, by - 16.0f, tag, 0xFFFFFFFFu, g_apex.esp_text_outline);
         }
     }
     g_apex_telem.tracked_players = tracked;
@@ -873,7 +925,7 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
             char tag[48];
             if (is_dbox) snprintf(tag, sizeof(tag), "Death Box [%.0fm]", dist_m);
             else         snprintf(tag, sizeof(tag), "Loot #%u [%.0fm]", (unsigned)script_int, dist_m);
-            apex_overlay_text(sp.x, sp.y, tag, loot_rarity_color(tier));
+            apex_overlay_text_ex(sp.x, sp.y, tag, loot_rarity_color(tier), g_apex.esp_text_outline);
         }
         shown++;
     }
@@ -1482,6 +1534,109 @@ bool apex_get_entity_origin(uintptr_t eboot_base, uintptr_t ent, ApexVec3* out_o
         return true;
     }
     return false;
+}
+
+struct BoneNameCacheSlot {
+    uintptr_t studio_inner;
+    uint64_t  name_hash;
+    int16_t   bone_idx;
+};
+static BoneNameCacheSlot g_bone_name_cache[512]{};
+
+int32_t apex_lookup_bone_cached(uintptr_t eboot_base, uintptr_t ent, const char* bone_name) {
+    if (!apex_is_valid_ptr((const void*)ent) || !bone_name || !bone_name[0]) return -1;
+
+    uintptr_t p_hdr = 0, hdr_inner = 0;
+    if (!apex_safe_read((const void*)(ent + APX_ENT_STUDIO_HDR), &p_hdr, sizeof(p_hdr)) ||
+        !apex_is_valid_ptr((const void*)p_hdr) ||
+        !apex_safe_read((const void*)(p_hdr + 0x08u), &hdr_inner, sizeof(hdr_inner)) ||
+        !apex_is_valid_ptr((const void*)hdr_inner)) {
+        return -1;
+    }
+
+    uint64_t h = 14695981039346656037ULL;
+    for (const unsigned char* p = (const unsigned char*)bone_name; *p; ++p) {
+        h ^= (uint64_t)*p;
+        h *= 1099511628211ULL;
+    }
+    uint32_t slot = (uint32_t)(((hdr_inner >> 4) ^ h) & 511u);
+    for (uint32_t probe = 0; probe < 8u; ++probe) {
+        BoneNameCacheSlot& c = g_bone_name_cache[(slot + probe) & 511u];
+        if (c.studio_inner == hdr_inner && c.name_hash == h) {
+            return (int32_t)c.bone_idx;
+        }
+        if (c.studio_inner == 0) {
+            uintptr_t fn_addr = eboot_base + APX_RVA_MAG_LOOKUP_BONE_FN;
+            if (!apex_is_exec_ptr(fn_addr, eboot_base)) return -1;
+            typedef int32_t (*lookup_bone_t)(uintptr_t, const char*);
+            int32_t b = reinterpret_cast<lookup_bone_t>(fn_addr)(ent, bone_name);
+            c.studio_inner = hdr_inner;
+            c.name_hash    = h;
+            c.bone_idx     = (int16_t)b;
+            return b;
+        }
+    }
+    uintptr_t fn_addr = eboot_base + APX_RVA_MAG_LOOKUP_BONE_FN;
+    if (!apex_is_exec_ptr(fn_addr, eboot_base)) return -1;
+    typedef int32_t (*lookup_bone_t)(uintptr_t, const char*);
+    return reinterpret_cast<lookup_bone_t>(fn_addr)(ent, bone_name);
+}
+
+bool apex_get_aim_bone_world(uintptr_t eboot_base, uintptr_t ent, const ApexVec3* base_org, int32_t bone_sel_0_to_4, bool knocked, ApexVec3* out_world, int32_t* out_bone_idx) {
+    if (!out_world || !base_org) return false;
+    if (out_bone_idx) *out_bone_idx = -1;
+    static const char* const kBoneNames[5] = {
+        "def_c_head", "def_c_neckA", "def_c_spineC", "def_c_spineB", "def_c_hip"
+    };
+    int32_t sel = (bone_sel_0_to_4 >= 0 && bone_sel_0_to_4 <= 4) ? bone_sel_0_to_4 : 1;
+    if (knocked && sel == 0) sel = 2;
+
+    int32_t b = apex_lookup_bone_cached(eboot_base, ent, kBoneNames[sel]);
+    if (b < 0 && sel == 0) b = apex_lookup_bone_cached(eboot_base, ent, "jx_c_head");
+    if (b < 0 && sel == 0) b = apex_lookup_bone_cached(eboot_base, ent, "head");
+    if (out_bone_idx) *out_bone_idx = b;
+
+    if (b >= 0 && apex_get_entity_bone_world(eboot_base, ent, base_org, b, out_world)) {
+        float dx = out_world->x - base_org->x;
+        float dy = out_world->y - base_org->y;
+        float dz = out_world->z - base_org->z;
+        if ((dx * dx + dy * dy + dz * dz) < (110.0f * 110.0f)) {
+            return true;
+        }
+    }
+
+    static constexpr float kFallbackZ[5] = { 62.0f, 54.0f, 44.0f, 38.0f, 32.0f };
+    float dz = knocked ? 22.0f : kFallbackZ[sel];
+    *out_world = ApexVec3{ base_org->x, base_org->y, base_org->z + dz };
+    return false;
+}
+
+bool apex_get_local_eye_pos(uintptr_t eboot_base, uintptr_t local_player, ApexVec3* out_eye) {
+    if (!apex_is_valid_ptr((const void*)local_player) || !out_eye) return false;
+    ApexVec3 org{};
+    if (!apex_get_entity_origin(eboot_base, local_player, &org)) return false;
+
+    uintptr_t fn_addr = eboot_base + APX_RVA_GET_LOCAL_EYEPOS_FN;
+    if (apex_is_exec_ptr(fn_addr, eboot_base)) {
+        typedef const ApexVec3* (*get_eye_t)(uintptr_t);
+        const ApexVec3* p = reinterpret_cast<get_eye_t>(fn_addr)(local_player);
+        ApexVec3 tmp{};
+        if (p && apex_safe_read(p, &tmp, sizeof(tmp)) &&
+            apex_is_finite_f32(tmp.x) && apex_is_finite_f32(tmp.y) && apex_is_finite_f32(tmp.z)) {
+            float dx = tmp.x - org.x, dy = tmp.y - org.y, dz = tmp.z - org.z;
+            if ((dx * dx + dy * dy + dz * dz) < (120.0f * 120.0f)) {
+                *out_eye = tmp;
+                return true;
+            }
+        }
+    }
+
+    int32_t hb = apex_lookup_bone_cached(eboot_base, local_player, "def_c_head");
+    if (hb >= 0 && apex_get_entity_bone_world(eboot_base, local_player, &org, hb, out_eye)) {
+        return true;
+    }
+    *out_eye = ApexVec3{ org.x, org.y, org.z + 62.0f };
+    return true;
 }
 
 bool apex_get_entity_bone_world(uintptr_t eboot_base, uintptr_t ent, const ApexVec3* base_org, int32_t bone_idx, ApexVec3* out_world) {

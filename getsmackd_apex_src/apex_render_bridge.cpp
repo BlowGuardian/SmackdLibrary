@@ -1154,8 +1154,17 @@ void apex_overlay_circle_filled(float cx, float cy, float radius, uint32_t abgr,
 }
 
 void apex_overlay_text(float x, float y, const char* text, uint32_t abgr) {
-    if (!g_ready || !text) return;
-    ImGui::GetBackgroundDrawList()->AddText(ImVec2(x, y), abgr, text);
+    apex_overlay_text_ex(x, y, text, abgr, 0);
+}
+
+void apex_overlay_text_ex(float x, float y, const char* text, uint32_t abgr, int outline) {
+    if (!g_ready || !text || !text[0]) return;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    if (!dl) return;
+    if (outline) {
+        dl->AddText(ImVec2(x + 1.0f, y + 1.0f), 0xDC000000u, text);
+    }
+    dl->AddText(ImVec2(x, y), abgr, text);
 }
 
 static int ps_bit_to_icon_slot(uint32_t btn_bit) {

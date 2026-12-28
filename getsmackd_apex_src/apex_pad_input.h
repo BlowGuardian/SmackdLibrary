@@ -42,8 +42,10 @@ void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t 
 void apex_pad_poll_and_dispatch(uint64_t now_us);
 
 void apex_pad_begin_bind_capture(uint64_t now_us);
+void apex_pad_begin_target_capture(uint64_t now_us, int target_kind);
 int  apex_pad_is_capturing_bind(uint64_t now_us);
 int  apex_pad_capture_state(uint64_t now_us);
+int  apex_pad_capture_target_state(uint64_t now_us, int target_kind);
 void apex_pad_cycle_bind_preset(void);
 void apex_pad_step_bind_preset(int dir);
 

@@ -24,7 +24,10 @@ void apex_restore_all_game_state(void);
 
 bool apex_is_exec_ptr(uintptr_t addr, uintptr_t eboot_base);
 bool apex_get_entity_origin(uintptr_t eboot_base, uintptr_t ent, ApexVec3* out_org);
+int32_t apex_lookup_bone_cached(uintptr_t eboot_base, uintptr_t ent, const char* bone_name);
 bool apex_get_entity_bone_world(uintptr_t eboot_base, uintptr_t ent, const ApexVec3* base_org, int32_t bone_idx, ApexVec3* out_world);
+bool apex_get_aim_bone_world(uintptr_t eboot_base, uintptr_t ent, const ApexVec3* base_org, int32_t bone_sel_0_to_4, bool knocked, ApexVec3* out_world, int32_t* out_bone_idx);
+bool apex_get_local_eye_pos(uintptr_t eboot_base, uintptr_t local_player, ApexVec3* out_eye);
 int32_t apex_get_cached_npc_slots(const int32_t** out_slots);
 
 // Local HTTP Telemetry & Web Bridge control

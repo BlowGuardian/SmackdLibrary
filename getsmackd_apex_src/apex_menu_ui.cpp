@@ -26,6 +26,7 @@ static const char* const kFontNames[APEX_FONT_COUNT] = {
     "Satoshi Medium", "Tajawal", "Rajdhani", "Proggy Clean", "System Default"
 };
 static const char* const kAimModes[]   = { "Off", "Normal", "pSilent" };
+static const char* const kAimBinds[]   = { "Keybind", "L2 or R2", "Always On" };
 static const char* const kPriority[]   = { "Crosshair", "Distance", "Lowest HP", "Blend" };
 static const char* const kBones[]      = { "Head", "Neck", "Chest", "Stomach", "Pelvis" };
 static const char* const kPredModes[]  = { "Off", "Linear", "Ballistic" };
@@ -50,7 +51,8 @@ enum RowKind {
     ROW_COLOR,
     ROW_ACTION,
     ROW_BIND_CAPTURE,
-    ROW_BIND_PRESET
+    ROW_BIND_PRESET,
+    ROW_AIM_BIND
 };
 
 typedef void (*RowActionFn)(void);
@@ -576,14 +578,21 @@ static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float
             float neck_y  = by0 + 38.0f * s;
             float sh_y    = by0 + 48.0f * s;
             float pel_y   = by0 + 106.0f * s;
+            auto pv_line = [&](float ax, float ay, float bx2, float by2) {
+                if (g_apex.esp_skeleton_outline) draw_vgui_line(dl, ax, ay, bx2, by2, IM_COL32(0, 0, 0, 235), 3.0f);
+                draw_vgui_line(dl, ax, ay, bx2, by2, sk_col, 1.5f * s);
+            };
+            if (g_apex.esp_skeleton_outline) {
+                draw_rect_outline(dl, cx - 8.0f * s, head_cy - 8.0f * s, cx + 8.0f * s, head_cy + 8.0f * s, IM_COL32(0, 0, 0, 235), 2.5f, 0.0f, true);
+            }
             draw_rect_outline(dl, cx - 7.0f * s, head_cy - 7.0f * s, cx + 7.0f * s, head_cy + 7.0f * s, sk_col, 1.5f, 0.0f, true);
-            draw_vgui_line(dl, cx, neck_y, cx, pel_y, sk_col, 1.5f * s);
-            draw_vgui_line(dl, cx - 22.0f * s, sh_y, cx + 22.0f * s, sh_y, sk_col, 1.5f * s);
-            draw_vgui_line(dl, cx - 22.0f * s, sh_y, cx - 27.0f * s, by0 + 96.0f * s, sk_col, 1.5f * s);
-            draw_vgui_line(dl, cx + 22.0f * s, sh_y, cx + 27.0f * s, by0 + 96.0f * s, sk_col, 1.5f * s);
-            draw_vgui_line(dl, cx - 12.0f * s, pel_y, cx + 12.0f * s, pel_y, sk_col, 1.5f * s);
-            draw_vgui_line(dl, cx - 12.0f * s, pel_y, cx - 14.0f * s, by1 - 8.0f * s, sk_col, 1.5f * s);
-            draw_vgui_line(dl, cx + 12.0f * s, pel_y, cx + 14.0f * s, by1 - 8.0f * s, sk_col, 1.5f * s);
+            pv_line(cx, neck_y, cx, pel_y);
+            pv_line(cx - 22.0f * s, sh_y, cx + 22.0f * s, sh_y);
+            pv_line(cx - 22.0f * s, sh_y, cx - 27.0f * s, by0 + 96.0f * s);
+            pv_line(cx + 22.0f * s, sh_y, cx + 27.0f * s, by0 + 96.0f * s);
+            pv_line(cx - 12.0f * s, pel_y, cx + 12.0f * s, pel_y);
+            pv_line(cx - 12.0f * s, pel_y, cx - 14.0f * s, by1 - 8.0f * s);
+            pv_line(cx + 12.0f * s, pel_y, cx + 14.0f * s, by1 - 8.0f * s);
         }
 
         // 5. Health Bar & Shield Bar (flush cleanly beside box without gaps)
@@ -612,11 +621,15 @@ static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float
         // 6. Names / Distance / Snaplines
         if (g_apex.esp_name_tag) {
             ImVec2 ns = ui_calc_text_size("Wraith");
-            dl->AddText(ImVec2(cx - ns.x * 0.5f, by0 - ns.y - 3.0f * s), IM_COL32(242, 244, 250, 255), "Wraith");
+            float nx = cx - ns.x * 0.5f, ny = by0 - ns.y - 3.0f * s;
+            if (g_apex.esp_text_outline) dl->AddText(ImVec2(nx + 1.0f, ny + 1.0f), IM_COL32(0, 0, 0, 235), "Wraith");
+            dl->AddText(ImVec2(nx, ny), IM_COL32(242, 244, 250, 255), "Wraith");
         }
         if (g_apex.esp_dist_tag) {
             ImVec2 ds = ui_calc_text_size("38m");
-            dl->AddText(ImVec2(cx - ds.x * 0.5f, by1 + 4.0f * s), g_apex_colors.accent2, "38m");
+            float dx = cx - ds.x * 0.5f, dy = by1 + 4.0f * s;
+            if (g_apex.esp_text_outline) dl->AddText(ImVec2(dx + 1.0f, dy + 1.0f), IM_COL32(0, 0, 0, 235), "38m");
+            dl->AddText(ImVec2(dx, dy), g_apex_colors.accent2, "38m");
         }
         if (g_apex.esp_snaplines) {
             draw_vgui_line(dl, cx, y1 - 3.0f * s, cx, by1 + 1.0f, esp_col, 2.0f);
@@ -652,19 +665,21 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
     if (tab == APEX_TAB_COMBAT) {
         if (col == 0) {
             *out_title = "Aimbot & Targeting";
-            push({"Enable Aimbot",     ROW_BOOL,  false, &g_apex.aim_enabled,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Aim Mode",          ROW_CYCLE, (g_apex.aim_mode == 2), &g_apex.aim_mode, 0,0,0, 0,0,0, kAimModes, 3, nullptr, nullptr, nullptr});
-            push({"Auto-Legit Spec",   ROW_BOOL,  false, &g_apex.aim_auto_legit_spec,0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Target Priority",   ROW_CYCLE, false, &g_apex.aim_priority,       0,0,0, 0,0,0, kPriority, 4, nullptr, nullptr, nullptr});
-            push({"Target Bone",       ROW_CYCLE, false, &g_apex.aim_bone_id,        0,0,0, 0,0,0, kBones,    5, nullptr, nullptr, nullptr});
-            push({"Force Head Vis",    ROW_BOOL,  false, &g_apex.aim_force_head_vis, 0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Show FOV Circle",   ROW_BOOL,  false, &g_apex.show_fov_circle,    0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Aim FOV",           ROW_FLOAT, false, &g_apex.aim_fov_deg,        1.0f,180.0f,2.0f, 0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
-            push({"Smoothing",         ROW_FLOAT, false, &g_apex.aim_smooth,         1.0f,25.0f,0.5f,  0,0,0, nullptr,0,"%.1f", nullptr, nullptr});
-            push({"Max Step Deg",      ROW_FLOAT, false, &g_apex.aim_max_step_deg,   0.5f,15.0f,0.5f,  0,0,0, nullptr,0,"%.1f", nullptr, nullptr});
-            push({"Max Dist (m)",      ROW_FLOAT, false, &g_apex.aim_max_dist_m,     25.0f,500.0f,25.0f,0,0,0,nullptr,0,"%.0fm",nullptr, nullptr});
-            push({"Prediction",        ROW_CYCLE, false, &g_apex.aim_predict_mode,   0,0,0, 0,0,0, kPredModes, 3, nullptr, nullptr, nullptr});
-            push({"LOF Obstruction",   ROW_BOOL,  false, &g_apex.aim_vis_lof_check,  0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Enable Aimbot",     ROW_BOOL,     false, &g_apex.aim_enabled,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Aim Mode",          ROW_CYCLE,    (g_apex.aim_mode == 2), &g_apex.aim_mode, 0,0,0, 0,0,0, kAimModes, 3, nullptr, nullptr, nullptr});
+            push({"Aim Activation",    ROW_CYCLE,    false, &g_apex.aim_bind_mode,      0,0,0, 0,0,0, kAimBinds, 3, nullptr, nullptr, nullptr});
+            push({"Aim Keybind",       ROW_AIM_BIND, false, &g_apex.aim_bind_mask,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Auto-Legit Spec",   ROW_BOOL,     false, &g_apex.aim_auto_legit_spec,0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Target Priority",   ROW_CYCLE,    false, &g_apex.aim_priority,       0,0,0, 0,0,0, kPriority, 4, nullptr, nullptr, nullptr});
+            push({"Target Bone",       ROW_CYCLE,    false, &g_apex.aim_bone_id,        0,0,0, 0,0,0, kBones,    5, nullptr, nullptr, nullptr});
+            push({"Force Head Vis",    ROW_BOOL,     false, &g_apex.aim_force_head_vis, 0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Show FOV Circle",   ROW_BOOL,     false, &g_apex.show_fov_circle,    0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Aim FOV",           ROW_FLOAT,    false, &g_apex.aim_fov_deg,        1.0f,180.0f,2.0f, 0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
+            push({"Smoothing (1=Snap)",ROW_FLOAT,    false, &g_apex.aim_smooth,         1.0f,20.0f,0.5f,  0,0,0, nullptr,0,"%.1f", nullptr, nullptr});
+            push({"Max Step Deg",      ROW_FLOAT,    false, &g_apex.aim_max_step_deg,   1.0f,35.0f,1.0f,  0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
+            push({"Max Dist (m)",      ROW_FLOAT,    false, &g_apex.aim_max_dist_m,     25.0f,500.0f,25.0f,0,0,0,nullptr,0,"%.0fm",nullptr, nullptr});
+            push({"Prediction",        ROW_CYCLE,    false, &g_apex.aim_predict_mode,   0,0,0, 0,0,0, kPredModes, 3, nullptr, nullptr, nullptr});
+            push({"LOF Obstruction",   ROW_BOOL,     false, &g_apex.aim_vis_lof_check,  0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
         } else {
             *out_title = "Weapon, Trigger & RCS";
             push({"Triggerbot",        ROW_BOOL,  false, &g_apex.trig_enabled,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
@@ -684,6 +699,8 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             push({"Box Style",         ROW_CYCLE, false, &g_apex.esp_box_mode,       0,0,0, 0,0,0, kBoxModes, 3, nullptr, nullptr, nullptr});
             push({"Full Box Fill",     ROW_BOOL,  false, &g_apex.esp_full_box,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Box Outlines",      ROW_BOOL,  false, &g_apex.esp_outlines,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Skeleton Outline",  ROW_BOOL,  false, &g_apex.esp_skeleton_outline,0,0,0,0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Text Outlines",     ROW_BOOL,  false, &g_apex.esp_text_outline,   0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Health Bar",        ROW_BOOL,  false, &g_apex.esp_health_bar,     0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Shield Bar",        ROW_BOOL,  false, &g_apex.esp_shield_bar,     0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Skeleton",          ROW_BOOL,  false, &g_apex.esp_skeleton,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
@@ -824,7 +841,9 @@ static void apply_row_step(const MenuRow& r, int dir) {
     } else if (r.kind == ROW_ACTION && r.on_action) {
         r.on_action();
     } else if (r.kind == ROW_BIND_CAPTURE) {
-        apex_pad_begin_bind_capture(sceKernelGetProcessTime());
+        apex_pad_begin_target_capture(sceKernelGetProcessTime(), 0);
+    } else if (r.kind == ROW_AIM_BIND) {
+        apex_pad_begin_target_capture(sceKernelGetProcessTime(), 1);
     } else if (r.kind == ROW_BIND_PRESET) {
         apex_pad_step_bind_preset(dir >= 0 ? 1 : -1);
     }
@@ -956,9 +975,11 @@ static void draw_custom_row(
         draw_rect_outline(dl, x0, y0, x1, y1, g_apex_colors.accent2, 1.0f, 5.0f * s, false);
         dl->AddText(ImVec2(x0 + 7.0f * s, y0 + 1.0f * s), g_apex_colors.text, tag);
         if (act_click && selected) apply_row_step(r, 1);
-    } else if (r.kind == ROW_BIND_CAPTURE || r.kind == ROW_BIND_PRESET) {
+    } else if (r.kind == ROW_BIND_CAPTURE || r.kind == ROW_BIND_PRESET || r.kind == ROW_AIM_BIND) {
         uint64_t now_us = sceKernelGetProcessTime();
-        int cap_st = (r.kind == ROW_BIND_CAPTURE) ? apex_pad_capture_state(now_us) : 0;
+        int cap_target = (r.kind == ROW_AIM_BIND) ? 1 : 0;
+        int cap_st = (r.kind == ROW_BIND_PRESET) ? 0 : apex_pad_capture_target_state(now_us, cap_target);
+        uint32_t mask_to_show = (r.kind == ROW_AIM_BIND) ? g_apex.aim_bind_mask : g_apex.menu_bind_mask;
         float x1 = rx + rw - pad_r;
         float icon_cy = ry + 12.0f * s;
         if (cap_st > 0) {
@@ -969,7 +990,7 @@ static void draw_custom_row(
             dl->AddText(ImVec2(bx0 + 6.0f * s, ry + 4.0f * s), g_apex_colors.accent, msg);
         } else {
             uint32_t a = 0, b = 0;
-            int cnt = apex_pad_split_combo(g_apex.menu_bind_mask, &a, &b);
+            int cnt = apex_pad_split_combo(mask_to_show, &a, &b);
             float wa = (cnt >= 1) ? apex_ui_ps_icon_width(s, a) : 18.0f * s;
             float wb = (cnt >= 2) ? apex_ui_ps_icon_width(s, b) : 0.0f;
             float plus_w = (cnt >= 2) ? (ui_calc_text_size("+").x + 6.0f * s) : 0.0f;

@@ -183,6 +183,8 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->ps4_notifications_enabled = 1;
     out->esp_full_box              = 0;
     out->esp_outlines              = 1;
+    out->esp_text_outline          = 1;
+    out->esp_skeleton_outline      = 1;
     out->esp_rainbow               = 0;
 
     memcpy(out->col_accent,     kApexThemes[0].accent,  sizeof(out->col_accent));
@@ -202,15 +204,17 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->aim_priority              = 0;    // Closest crosshair
     out->aim_bone_id               = 1;    // Neck
     out->aim_force_head_vis        = 0;
-    out->aim_fov_deg               = 14.0f;
+    out->aim_fov_deg               = 24.0f;
     out->show_fov_circle           = 1;
-    out->aim_smooth                = 6.0f;
-    out->aim_max_step_deg          = 3.5f;
-    out->aim_sway_amp              = 0.08f;
+    out->aim_smooth                = 2.8f;
+    out->aim_max_step_deg          = 25.0f;
+    out->aim_sway_amp              = 0.0f;
     out->aim_max_dist_m            = 250.0f;
-    out->aim_vis_lof_check         = 1;
+    out->aim_vis_lof_check         = 0;
     out->aim_predict_mode          = 2;    // Vel + Gravity + Drag
     out->aim_drag_coeff            = 0.08f;
+    out->aim_bind_mode             = 1;    // L2 or R2 (ADS/Fire)
+    out->aim_bind_mask             = APX_PAD_L2;
 
     out->trig_enabled              = 0;
     out->trig_team_check           = 1;
@@ -358,6 +362,17 @@ int apex_config_load(int32_t profile_idx) {
     if (!f) {
         apex_config_write_defaults(&g_apex);
         g_apex.active_profile = target;
+        if (g_apex.aim_bind_mask == 0u) {
+            // Migrate pre-v2.14 saved profile cleanly
+            g_apex.aim_bind_mask        = APX_PAD_L2;
+            g_apex.aim_bind_mode        = 1;
+            g_apex.esp_text_outline     = 1;
+            g_apex.esp_skeleton_outline = 1;
+            g_apex.esp_outlines         = 1;
+            if (g_apex.aim_max_step_deg < 8.0f) g_apex.aim_max_step_deg = 25.0f;
+            if (g_apex.aim_smooth > 4.5f)       g_apex.aim_smooth = 2.8f;
+            g_apex.aim_vis_lof_check    = 0;
+        }
         apex_config_apply_colors();
         return -1;
     }
@@ -384,6 +399,17 @@ int apex_config_load(int32_t profile_idx) {
         if (g_apex.watermark_y <= 0.0f || g_apex.watermark_y > 4000.0f) g_apex.watermark_y = -1.0f;
         if (g_apex.fps_hud_x <= 0.0f   || g_apex.fps_hud_x > 4000.0f)   g_apex.fps_hud_x   = -1.0f;
         if (g_apex.fps_hud_y <= 0.0f   || g_apex.fps_hud_y > 4000.0f)   g_apex.fps_hud_y   = -1.0f;
+        if (g_apex.aim_bind_mask == 0u) {
+            // Migrate pre-v2.14 saved profile cleanly
+            g_apex.aim_bind_mask        = APX_PAD_L2;
+            g_apex.aim_bind_mode        = 1;
+            g_apex.esp_text_outline     = 1;
+            g_apex.esp_skeleton_outline = 1;
+            g_apex.esp_outlines         = 1;
+            if (g_apex.aim_max_step_deg < 8.0f) g_apex.aim_max_step_deg = 25.0f;
+            if (g_apex.aim_smooth > 4.5f)       g_apex.aim_smooth = 2.8f;
+            g_apex.aim_vis_lof_check    = 0;
+        }
         apex_config_apply_colors();
         return 0;
     }

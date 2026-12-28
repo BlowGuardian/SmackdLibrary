@@ -40,6 +40,7 @@ static uint64_t g_capture_until       = 0;
 static uint64_t g_capture_press_us    = 0;
 static uint32_t g_capture_accum       = 0;
 static int      g_capture_phase       = 0; // 0=idle, 1=wait_release, 2=wait_press, 3=holding_combo
+static int      g_capture_target      = 0; // 0=menu_open_bind, 1=aim_keybind
 static float    g_cursor_x            = 960.0f;
 static float    g_cursor_y            = 540.0f;
 static uint32_t g_cursor_move_seq     = 0;
@@ -456,23 +457,29 @@ void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t 
                 }
                 if (done && cnt >= 1) {
                     uint32_t final_mask = a | b;
-                    int pcount = (int)(sizeof(kBindPresets) / sizeof(kBindPresets[0]));
-                    g_apex.menu_bind_mask   = final_mask;
-                    g_apex.menu_bind_preset = -1;
-                    for (int pi = 0; pi < pcount; ++pi) {
-                        if (kBindPresets[pi] == final_mask) {
-                            g_apex.menu_bind_preset = pi;
-                            break;
+                    if (g_capture_target == 1) {
+                        g_apex.aim_bind_mask = final_mask;
+                        g_apex.aim_bind_mode = 0;
+                    } else {
+                        int pcount = (int)(sizeof(kBindPresets) / sizeof(kBindPresets[0]));
+                        g_apex.menu_bind_mask   = final_mask;
+                        g_apex.menu_bind_preset = -1;
+                        for (int pi = 0; pi < pcount; ++pi) {
+                            if (kBindPresets[pi] == final_mask) {
+                                g_apex.menu_bind_preset = pi;
+                                break;
+                            }
                         }
+                        g_combo_armed    = 1;
+                        g_last_toggle_us = now_us;
                     }
                     g_capture_phase  = 0;
                     g_capture_until  = 0;
                     g_capture_accum  = 0;
-                    g_combo_armed    = 1;
-                    g_last_toggle_us = now_us;
                     char lbl[48];
                     apex_pad_format_combo(final_mask, lbl, sizeof(lbl));
-                    apex_toast_push(g_apex_colors.accent, "Menu bind set: %s", lbl);
+                    apex_toast_push(g_apex_colors.accent,
+                                    (g_capture_target == 1) ? "Aim bind set: %s" : "Menu bind set: %s", lbl);
                 }
             }
             g_prev_buttons = filtered;
@@ -556,11 +563,16 @@ void apex_pad_poll_and_dispatch(uint64_t now_us) {
     __sync_lock_release(&g_pad_poll_busy);
 }
 
-void apex_pad_begin_bind_capture(uint64_t now_us) {
+void apex_pad_begin_target_capture(uint64_t now_us, int target_kind) {
+    g_capture_target   = (target_kind == 1) ? 1 : 0;
     g_capture_accum    = 0;
     g_capture_press_us = 0;
     g_capture_phase    = (g_held_buttons != 0u) ? 1 : 2;
     g_capture_until    = now_us + 6000000ULL;
+}
+
+void apex_pad_begin_bind_capture(uint64_t now_us) {
+    apex_pad_begin_target_capture(now_us, 0);
 }
 
 int apex_pad_is_capturing_bind(uint64_t now_us) {
@@ -569,6 +581,11 @@ int apex_pad_is_capturing_bind(uint64_t now_us) {
 
 int apex_pad_capture_state(uint64_t now_us) {
     if (g_capture_until <= now_us) return 0;
+    return g_capture_phase;
+}
+
+int apex_pad_capture_target_state(uint64_t now_us, int target_kind) {
+    if (g_capture_until <= now_us || g_capture_target != target_kind) return 0;
     return g_capture_phase;
 }
 

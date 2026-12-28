@@ -344,14 +344,17 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         return;
     }
 
-    ApexVec3 local_origin{};
-    if (!apex_get_entity_origin(eboot_base, local_player, &local_origin)) return;
-    ApexVec3 cam_eye{ local_origin.x, local_origin.y, local_origin.z + 64.0f };
+    ApexVec3 cam_eye{};
+    if (!apex_get_local_eye_pos(eboot_base, local_player, &cam_eye)) {
+        ApexVec3 local_origin{};
+        if (!apex_get_entity_origin(eboot_base, local_player, &local_origin)) return;
+        cam_eye = ApexVec3{ local_origin.x, local_origin.y, local_origin.z + 62.0f };
+    }
+    ApexVec3 local_origin = cam_eye;
+    apex_get_entity_origin(eboot_base, local_player, &local_origin);
+
     int32_t local_team = 0;
     apex_safe_read((const void*)(local_player + APX_ENT_TEAM), &local_team, sizeof(local_team));
-
-    static constexpr int kCanonicalBoneMap[] = { 8, 7, 5, 3, 2, 0 }; // head..pelvis fallback
-    int32_t bone_sel = (g_apex.aim_bone_id >= 0 && g_apex.aim_bone_id <= 5) ? kCanonicalBoneMap[g_apex.aim_bone_id] : 7;
 
     uintptr_t list_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
     const int32_t* npc_slots = nullptr;
@@ -363,7 +366,8 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     uint64_t now_ns = now_us * 1000ULL;
     float cx = g_apex_screen_w * 0.5f;
     float cy = g_apex_screen_h * 0.5f;
-    float fov_px = (g_apex.aim_fov_deg / 90.0f) * (g_apex_screen_h * 0.5f);
+    float aim_fov = (g_apex.aim_fov_deg >= 1.0f) ? g_apex.aim_fov_deg : 14.0f;
+    float fov_px = (aim_fov / 90.0f) * (g_apex_screen_h * 0.5f);
     if (fov_px < 10.0f) fov_px = 10.0f;
 
     auto find_vel_slot = [&](uintptr_t ent_key) -> EntityTrackSlot& {
@@ -402,20 +406,22 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         float dist_m = dist_u / 39.37f;
 
         ApexVec3 vel = update_velocity_slot(find_vel_slot(ent), ent, org, now_ns);
-        ApexVec3 aim_pt{ org.x, org.y, org.z + (bleed > 0 ? 22.0f : 62.0f) };
-        apex_get_entity_bone_world(eboot_base, ent, &org, bone_sel, &aim_pt);
+        ApexVec3 aim_pt{ org.x, org.y, org.z + (bleed > 0 ? 22.0f : 56.0f) };
+        int32_t aim_bidx = -1;
+        apex_get_aim_bone_world(eboot_base, ent, &org, g_apex.aim_bone_id, (bleed > 0), &aim_pt, &aim_bidx);
 
-        ApexVec2 sp{};
-        float fdist = 1e9f;
-        if (view_proj && world_to_screen_combat(view_proj, g_apex_screen_w, g_apex_screen_h, aim_pt, sp)) {
-            fdist = sqrtf((sp.x - cx) * (sp.x - cx) + (sp.y - cy) * (sp.y - cy));
-        } else {
-            ApexVec3 ang_err = calc_angles_deg(cam_eye, aim_pt);
-            float edp = apex_norm_angle(ang_err.x - cur_ang.pitch);
-            float edy = apex_norm_angle(ang_err.y - cur_ang.yaw);
-            float deg = sqrtf(edp * edp + edy * edy);
-            if (deg <= g_apex.aim_fov_deg) {
-                fdist = (deg / g_apex.aim_fov_deg) * fov_px;
+        ApexVec3 ang_err = calc_angles_deg(cam_eye, aim_pt);
+        float edp = apex_norm_angle(ang_err.x - cur_ang.pitch);
+        float edy = apex_norm_angle(ang_err.y - cur_ang.yaw);
+        float ang_deg = sqrtf(edp * edp + edy * edy);
+        float fdist = (ang_deg <= aim_fov) ? ((ang_deg / aim_fov) * fov_px) : (1e8f + ang_deg);
+        if (view_proj) {
+            ApexVec2 sp{};
+            if (world_to_screen_combat(view_proj, g_apex_screen_w, g_apex_screen_h, aim_pt, sp)) {
+                float px_err = sqrtf((sp.x - cx) * (sp.x - cx) + (sp.y - cy) * (sp.y - cy));
+                if (ang_deg <= aim_fov && px_err < fdist) {
+                    fdist = px_err;
+                }
             }
         }
 
@@ -464,7 +470,17 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         }
     }
 
-    if (eff_mode == 0 || (!ads_held && !fire_held)) return;
+    bool aim_key_active = false;
+    if (g_apex.aim_bind_mode == 2) {
+        aim_key_active = true;
+    } else if (g_apex.aim_bind_mode == 1) {
+        aim_key_active = (ads_held || fire_held);
+    } else {
+        uint32_t amask = g_apex.aim_bind_mask & APX_PAD_ALLOWED_MASK;
+        if (amask == 0u) amask = APX_PAD_L2;
+        aim_key_active = ((pad_mask & amask) == amask);
+    }
+    if (eff_mode == 0 || !aim_key_active) return;
 
     const MagTargetCandidate* best = nullptr;
     float best_score = 1e30f;
@@ -515,14 +531,20 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         targ_ang.y += cosf(phase * 0.83f) * g_apex.aim_sway_amp;
     }
 
-    float dp = apex_norm_angle(targ_ang.x - cur_ang.pitch);
-    float dy = apex_norm_angle(targ_ang.y - cur_ang.yaw);
+    float raw_dp = apex_norm_angle(targ_ang.x - cur_ang.pitch);
+    float raw_dy = apex_norm_angle(targ_ang.y - cur_ang.yaw);
+    float dp = raw_dp;
+    float dy = raw_dy;
     float sm = (eff_mode == 2) ? 1.0f : (g_apex.aim_smooth >= 1.0f ? g_apex.aim_smooth : 1.0f);
-    dp /= sm;
-    dy /= sm;
-    if (eff_mode != 2 && g_apex.aim_max_step_deg > 0.0f) {
-        dp = apex_clamp_f32(dp, -g_apex.aim_max_step_deg, g_apex.aim_max_step_deg);
-        dy = apex_clamp_f32(dy, -g_apex.aim_max_step_deg, g_apex.aim_max_step_deg);
+    if (sm > 1.05f) {
+        // Snappy responsive smoothing curve: smooth=1 -> instant snap, 2..5 -> fast lock, 8+ -> smooth legit
+        float gain = 1.0f / sm;
+        dp *= gain;
+        dy *= gain;
+        if (g_apex.aim_max_step_deg > 0.0f) {
+            dp = apex_clamp_f32(dp, -g_apex.aim_max_step_deg, g_apex.aim_max_step_deg);
+            dy = apex_clamp_f32(dy, -g_apex.aim_max_step_deg, g_apex.aim_max_step_deg);
+        }
     }
     cur_ang.pitch = apex_clamp_f32(apex_norm_angle(cur_ang.pitch + dp), -89.0f, 89.0f);
     cur_ang.yaw   = apex_norm_angle(cur_ang.yaw + dy);
@@ -531,9 +553,10 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     static int s_aim_lock_logged = 0;
     if (!s_aim_lock_logged) {
         s_aim_lock_logged = 1;
-        char alog[160];
-        snprintf(alog, sizeof(alog), "mode=%d cands=%d fpx=%.1f dist=%.1fm dp=%.2f dy=%.2f wr=%d",
-                 eff_mode, (int)cand_count, best->fovDist, best->worldDist, dp, dy, wr_ok ? 1 : 0);
+        char alog[176];
+        snprintf(alog, sizeof(alog), "mode=%d kmode=%d cands=%d fpx=%.1f dist=%.1fm raw=(%.2f,%.2f) out=(%.2f,%.2f) sm=%.1f wr=%d",
+                 eff_mode, (int)g_apex.aim_bind_mode, (int)cand_count, best->fovDist, best->worldDist,
+                 raw_dp, raw_dy, dp, dy, sm, wr_ok ? 1 : 0);
         apex_crashlog_step("AIM_FIRST_LOCK", alog);
     }
 }

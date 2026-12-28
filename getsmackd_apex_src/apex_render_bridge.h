@@ -34,6 +34,7 @@ void apex_overlay_rect(float x, float y, float w, float h, uint32_t abgr, float 
 void apex_overlay_circle(float cx, float cy, float radius, uint32_t abgr, int segments, float thickness);
 void apex_overlay_circle_filled(float cx, float cy, float radius, uint32_t abgr, int segments);
 void apex_overlay_text(float x, float y, const char* text, uint32_t abgr);
+void apex_overlay_text_ex(float x, float y, const char* text, uint32_t abgr, int outline);
 
 // VGUI hardware-textured rounded corners & outlines
 void apex_ui_add_rounded_filled(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding);
