@@ -33,6 +33,7 @@ CF="-D__FINAL__=1 --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -fno-bu
 CXXF="$CF -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -I./imgui"
 
 clang $CF -c plugin_entry.c -o build/plugin_entry.o
+clang $CF -c apex_crashlog.c -o build/apex_crashlog.o
 clang $CF -c apex_config.c -o build/apex_config.o
 clang $CF -c apex_notify.c -o build/apex_notify.o
 clang $CF -c apex_pad_input.c -o build/apex_pad_input.o
@@ -48,7 +49,7 @@ clang++ $CXXF -c imgui/imgui_widgets.cpp -o build/imgui_widgets.o
 
 ld.lld -m elf_x86_64 -pie -e _init --no-rosegment --script "$T/link.x" --eh-frame-hdr \
   -L"$T/lib" -L"$G" -L"$G/lib" \
-  build/plugin_entry.o build/apex_config.o build/apex_notify.o build/apex_pad_input.o \
+  build/plugin_entry.o build/apex_crashlog.o build/apex_config.o build/apex_notify.o build/apex_pad_input.o \
   build/apex_features_combat.o build/apex_features_world.o \
   build/apex_render_bridge.o build/apex_menu_ui.o \
   build/imgui.o build/imgui_draw.o build/imgui_tables.o build/imgui_widgets.o \

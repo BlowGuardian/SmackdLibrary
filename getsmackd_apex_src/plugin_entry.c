@@ -7,6 +7,7 @@
 #include "apex_pad_input.h"
 #include "apex_render_bridge.h"
 #include "apex_features.h"
+#include "apex_crashlog.h"
 #include <Common.h>
 #include <Detour.h>
 #include <stdio.h>
@@ -27,7 +28,7 @@
 attr_public const char* g_pluginName = "#GetSmackd Apex";
 attr_public const char* g_pluginDesc = "Apex Legends Overlay, Combat, ESP, Loot & Telemetry";
 attr_public const char* g_pluginAuth = "#GetSmackd";
-attr_public uint32_t    g_pluginVersion = 0x01000000u;
+attr_public uint32_t    g_pluginVersion = 0x01030000u;
 
 typedef struct ApexVideoSurface {
     void*    addr;
@@ -47,26 +48,25 @@ static volatile int     g_overlay_started       = 0;
 static volatile int     g_worker_stop           = 0;
 static uintptr_t        g_pending_base          = 0;
 static char             g_pending_title[16];
+static uint32_t         g_trace_frames          = 0;
+static uint32_t         g_trace_regbufs         = 0;
 
 void apex_menu_render_frame(uint64_t now_us);
 
 typedef int32_t (*sce_vo_reg_bufs_t)(int32_t handle, int32_t startIndex, void* const* addresses, int32_t bufferNum, const void* attribute);
 typedef int32_t (*sce_vo_submit_flip_t)(int32_t handle, int32_t bufferIndex, int32_t flipMode, int64_t flipArg);
 
-static void write_boot_log(const char* line) {
-    sceKernelMkdir(GOLDHEN_PATH, 0777);
-    sceKernelMkdir(APEX_DATA_DIR, 0777);
-    int fd = sceKernelOpen(APEX_DATA_DIR "/boot.log", 0x0001 | 0x0200 | 0x0008, 0666);
-    if (fd < 0) return;
-    if (line) {
-        sceKernelWrite(fd, line, strlen(line));
-        sceKernelWrite(fd, "\n", 1);
-    }
-    sceKernelClose(fd);
-}
-
 static void render_tick_on_surface(void* surface_addr, uint32_t width, uint32_t height, uint32_t pitch, int32_t tiling) {
     if (!g_overlay_started) return;
+
+    int trace = (g_trace_frames < 3u);
+    if (trace) {
+        char fmsg[96];
+        snprintf(fmsg, sizeof(fmsg), "frame=%u w=%u h=%u pitch=%u tiling=%d addr=0x%llX",
+                 (unsigned)g_trace_frames, (unsigned)width, (unsigned)height,
+                 (unsigned)pitch, (int)tiling, (unsigned long long)(uintptr_t)surface_addr);
+        apex_crashlog_step("F0_TICK_ENTER", fmsg);
+    }
 
     uint64_t now = sceKernelGetProcessTime();
     float dt = (g_last_frame_us > 0 && now > g_last_frame_us)
@@ -82,11 +82,19 @@ static void render_tick_on_surface(void* surface_addr, uint32_t width, uint32_t 
     apex_pad_format_combo(g_apex.menu_bind_mask, bind_lbl, sizeof(bind_lbl));
     apex_notify_boot_sequence_tick(now, bind_lbl, g_apex_telem.title_id, g_apex_telem.offsets_verified);
 
+    if (trace) apex_crashlog_step("F1_BRIDGE_BEGIN", "");
     apex_bridge_begin_frame(width > 0 ? width : 1920u, height > 0 ? height : 1080u, dt);
+    if (trace) apex_crashlog_step("F2_FEATURES_TICK", "");
     apex_features_tick(now, apex_pad_get_held_mask());
+    if (trace) apex_crashlog_step("F3_MENU_UI", "");
     apex_menu_render_frame(now);
+    if (trace) apex_crashlog_step("F4_BRIDGE_END", (tiling == 1) ? "linear_fb" : "tiled_skip");
     // Only CPU-rasterize directly onto linear scanout buffers (tilingMode == 1)
     apex_bridge_end_frame((tiling == 1) ? surface_addr : NULL, pitch > 0 ? pitch : 1920u);
+    if (trace) {
+        apex_crashlog_step("F5_TICK_EXIT", "");
+        g_trace_frames++;
+    }
 }
 
 static int32_t hook_sceVideoOutRegisterBuffers(
@@ -118,6 +126,14 @@ static int32_t hook_sceVideoOutRegisterBuffers(
                 g_surfaces[idx].tiling = tiling;
                 g_surfaces[idx].valid  = (addresses[i] != NULL) ? 1 : 0;
             }
+        }
+        if (g_trace_regbufs < 2u) {
+            char vmsg[96];
+            snprintf(vmsg, sizeof(vmsg), "start=%d num=%d w=%u h=%u pitch=%u tiling=%d a0=0x%llX",
+                     (int)startIndex, (int)bufferNum, (unsigned)w, (unsigned)h,
+                     (unsigned)pitch, (int)tiling, (unsigned long long)(uintptr_t)addresses[0]);
+            apex_crashlog_step("VO_REG_BUFS", vmsg);
+            g_trace_regbufs++;
         }
     }
     return rc;
@@ -154,9 +170,12 @@ static int is_supported_apex_title(const char* tid) {
 
 static int install_video_hooks(void) {
     if (g_video_hooks_installed) return 0;
+    apex_crashlog_step("W8A_VIDEO_MOD_LOAD", "");
     int32_t vo = sceKernelLoadStartModule("libSceVideoOut.sprx", 0, NULL, 0, NULL, NULL);
     if (vo < 0) {
-        write_boot_log("VIDEO_MOD_FAIL");
+        char ebuf[32];
+        snprintf(ebuf, sizeof(ebuf), "rc=0x%X", (unsigned)vo);
+        apex_crashlog_step("VIDEO_MOD_FAIL", ebuf);
         return -1;
     }
 
@@ -173,10 +192,10 @@ static int install_video_hooks(void) {
         Detour_Construct(&g_det_submit_flip, DetourMode_x64);
         Detour_DetourFunction(&g_det_submit_flip, (uint64_t)(uintptr_t)fn_flip, (void*)hook_sceVideoOutSubmitFlip);
         g_video_hooks_installed = 1;
-        write_boot_log("VIDEO_HOOKS_OK");
+        apex_crashlog_step("VIDEO_HOOKS_OK", "");
         return 0;
     }
-    write_boot_log("VIDEO_DLSYM_FAIL");
+    apex_crashlog_step("VIDEO_DLSYM_FAIL", "");
     return -1;
 }
 
@@ -192,35 +211,42 @@ static void remove_video_hooks(void) {
 
 static void* apex_worker_thread(void* arg) {
     (void)arg;
-    write_boot_log("WORKER_SLEEP_6S");
+    apex_crashlog_step("W0_THREAD_ENTER", "sleeping 6s");
     sceKernelSleep(6);
     if (g_worker_stop) return NULL;
 
-    write_boot_log("WORKER_INIT_START");
+    apex_crashlog_step("W1_FEATURES_INIT", "");
     apex_features_init(g_pending_base);
 
+    apex_crashlog_step("W2_CONFIG_LOAD", "");
     if (apex_config_load(-1) != 0) {
         apex_config_write_defaults(&g_apex);
         apex_config_apply_colors();
     }
     apex_config_load_loot_blob();
+
+    apex_crashlog_step("W3_PAD_INIT", "");
     apex_pad_init();
+
+    apex_crashlog_step("W4_BRIDGE_SETUP", "");
     apex_bridge_setup();
 
     uint64_t now = sceKernelGetProcessTime();
     g_last_frame_us = now;
+    apex_crashlog_step("W5_NOTIFY_START", g_apex_telem.title_id);
     apex_notify_boot_sequence_start(now, g_apex_telem.title_id);
     g_overlay_started = 1;
 
-    // Immediate initial notification + staged loop fallback if VideoOut hooks are idle
     char msg[160];
-    snprintf(msg, sizeof(msg), "WORKER_READY title=%s base=0x%llX off=%u",
+    snprintf(msg, sizeof(msg), "title=%s base=0x%llX off=%u",
              g_apex_telem.title_id, (unsigned long long)g_pending_base,
              (unsigned)g_apex_telem.offsets_verified);
-    write_boot_log(msg);
+    apex_crashlog_step("W6_WORKER_READY", msg);
 
+    apex_crashlog_step("W7_VTABLE_HOOKS", "");
     apex_install_game_vtable_hooks();
     install_video_hooks();
+    apex_crashlog_step("W9_WATCHDOG_ENTER", "");
 
     // Watchdog loop drives notifications & pad polling if flip hook isn't invoked by title
     uint64_t prev_frames = g_apex_frame_count;
@@ -244,38 +270,62 @@ attr_public int32_t plugin_load(int32_t argc, const char* argv[]) {
     (void)argc;
     (void)argv;
 
-    write_boot_log("PLUGIN_LOAD_ENTER");
+    apex_crashlog_step("P0_PLUGIN_LOAD_ENTER", APEX_VERSION_STR);
+    apex_crashlog_install();
 
+    apex_crashlog_step("P1_PRE_PROC_INFO", "");
     struct proc_info pi;
     memset(&pi, 0, sizeof(pi));
-    if (sys_sdk_proc_info(&pi) != 0 || !pi.base_address) {
-        write_boot_log("PROC_INFO_FAIL");
+    int32_t pi_rc = sys_sdk_proc_info(&pi);
+    pi.titleid[sizeof(pi.titleid) - 1] = '\0';
+
+    {
+        char pmsg[96];
+        snprintf(pmsg, sizeof(pmsg), "rc=%d title=%s base=0x%llX",
+                 (int)pi_rc, pi.titleid, (unsigned long long)(uintptr_t)pi.base_address);
+        apex_crashlog_step("P2_POST_PROC_INFO", pmsg);
+    }
+
+    if (pi_rc != 0 || !pi.base_address) {
+        apex_crashlog_step("P2B_PROC_INFO_FAIL", "");
         return -1;
     }
 
+    apex_crashlog_step("P3_TELEM_SETUP", "");
     memset(&g_apex_telem, 0, sizeof(g_apex_telem));
     snprintf(g_apex_telem.title_id, sizeof(g_apex_telem.title_id), "%s", pi.titleid);
     g_pending_base = (uintptr_t)pi.base_address;
     snprintf(g_pending_title, sizeof(g_pending_title), "%s", pi.titleid);
+    apex_crashlog_set_target(g_pending_base, g_pending_title);
 
     if (!is_supported_apex_title(pi.titleid)) {
-        write_boot_log("NON_APEX_TITLE_ATTACHED");
+        apex_crashlog_step("P3B_NON_APEX_TITLE", pi.titleid);
     }
 
     g_worker_stop = 0;
-    OrbisPthread thr;
-    if (scePthreadCreate(&thr, NULL, apex_worker_thread, NULL, "GetSmackdApex") == 0) {
-        scePthreadDetach(thr);
-        write_boot_log("WORKER_SPAWNED");
-    } else {
-        write_boot_log("WORKER_SPAWN_FAIL");
+    OrbisPthread thr = NULL;
+    apex_crashlog_step("P4_PRE_PTHREAD_CREATE", "");
+    int32_t t_rc = scePthreadCreate(&thr, NULL, apex_worker_thread, NULL, "GetSmackdApex");
+    {
+        char tmsg[64];
+        snprintf(tmsg, sizeof(tmsg), "rc=0x%X thr=0x%llX",
+                 (unsigned)t_rc, (unsigned long long)(uintptr_t)thr);
+        apex_crashlog_step("P5_POST_PTHREAD_CREATE", tmsg);
     }
+    if (t_rc == 0) {
+        scePthreadDetach(thr);
+        apex_crashlog_step("P6_POST_PTHREAD_DETACH", "");
+    } else {
+        apex_crashlog_step("P6B_WORKER_SPAWN_FAIL", "");
+    }
+    apex_crashlog_step("P7_RETURN_0", "");
     return 0;
 }
 
 attr_public int32_t plugin_unload(int32_t argc, const char* argv[]) {
     (void)argc;
     (void)argv;
+    apex_crashlog_step("UNLOAD_ENTER", "");
     g_worker_stop = 1;
     remove_video_hooks();
     apex_features_shutdown();
@@ -284,6 +334,7 @@ attr_public int32_t plugin_unload(int32_t argc, const char* argv[]) {
     }
     apex_bridge_shutdown();
     apex_pad_shutdown();
+    apex_crashlog_uninstall();
     g_overlay_started = 0;
     return 0;
 }
@@ -291,6 +342,8 @@ attr_public int32_t plugin_unload(int32_t argc, const char* argv[]) {
 attr_public int32_t module_start(size_t argc, const void* args) {
     (void)argc;
     (void)args;
+    apex_crashlog_reset();
+    apex_crashlog_step("M0_MODULE_START", APEX_VERSION_STR);
     return 0;
 }
 
