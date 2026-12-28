@@ -841,18 +841,71 @@ void apex_bridge_get_vgui_stats(uint32_t* out_rects, uint32_t* out_texts, uint32
 
 void apex_overlay_line(float x1, float y1, float x2, float y2, uint32_t abgr, float thickness) {
     if (!g_ready) return;
-    ImGui::GetBackgroundDrawList()->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), abgr, thickness);
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    if (!dl) return;
+    float t = (thickness >= 1.0f) ? thickness : 1.0f;
+    float ht = t * 0.5f;
+    if (fabsf(x2 - x1) < 1.0f) {
+        float ya = fminf(y1, y2), yb = fmaxf(y1, y2);
+        dl->AddRectFilled(ImVec2(x1 - ht, ya), ImVec2(x1 + ht, yb), abgr);
+        return;
+    }
+    if (fabsf(y2 - y1) < 1.0f) {
+        float xa = fminf(x1, x2), xb = fmaxf(x1, x2);
+        dl->AddRectFilled(ImVec2(xa, y1 - ht), ImVec2(xb, y1 + ht), abgr);
+        return;
+    }
+    if (g_backend != APEX_BACKEND_VGUI_SURFACE) {
+        dl->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), abgr, t);
+        return;
+    }
+    float dx = x2 - x1, dy = y2 - y1;
+    float dist = sqrtf(dx * dx + dy * dy);
+    int steps = (int)ceilf(dist / 6.0f);
+    if (steps < 2) steps = 2;
+    if (steps > 40) steps = 40;
+    for (int i = 0; i < steps; ++i) {
+        float t0 = (float)i / (float)steps;
+        float t1 = (float)(i + 1) / (float)steps;
+        float ax = x1 + dx * t0, ay = y1 + dy * t0;
+        float bx = x1 + dx * t1, by = y1 + dy * t1;
+        dl->AddRectFilled(ImVec2(fminf(ax, bx) - ht, fminf(ay, by) - ht),
+                          ImVec2(fmaxf(ax, bx) + ht, fmaxf(ay, by) + ht), abgr);
+    }
 }
 
 void apex_overlay_rect(float x, float y, float w, float h, uint32_t abgr, float thickness, int filled) {
     if (!g_ready) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
-    if (filled) dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), abgr, 0.0f);
-    else        dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), abgr, 0.0f, 0, thickness);
+    if (!dl) return;
+    if (filled) {
+        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), abgr, 0.0f);
+    } else if (g_backend == APEX_BACKEND_VGUI_SURFACE) {
+        float t = (thickness >= 1.0f) ? thickness : 1.0f;
+        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + t), abgr);
+        dl->AddRectFilled(ImVec2(x, y + h - t), ImVec2(x + w, y + h), abgr);
+        dl->AddRectFilled(ImVec2(x, y + t), ImVec2(x + t, y + h - t), abgr);
+        dl->AddRectFilled(ImVec2(x + w - t, y + t), ImVec2(x + w, y + h - t), abgr);
+    } else {
+        dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), abgr, 0.0f, 0, thickness);
+    }
 }
 
 void apex_overlay_circle(float cx, float cy, float radius, uint32_t abgr, int segments, float thickness) {
     if (!g_ready) return;
+    if (g_backend == APEX_BACKEND_VGUI_SURFACE) {
+        int segs = (segments >= 8 && segments <= 48) ? segments : 32;
+        float step = 6.2831853f / (float)segs;
+        float px = cx + radius, py = cy;
+        for (int i = 1; i <= segs; ++i) {
+            float ang = (float)i * step;
+            float nx = cx + cosf(ang) * radius;
+            float ny = cy + sinf(ang) * radius;
+            apex_overlay_line(px, py, nx, ny, abgr, thickness);
+            px = nx; py = ny;
+        }
+        return;
+    }
     ImGui::GetBackgroundDrawList()->AddCircle(ImVec2(cx, cy), radius, abgr, segments, thickness);
 }
 

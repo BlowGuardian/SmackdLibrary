@@ -68,6 +68,7 @@ typedef struct ApexEntitySlot {
 
 // Core Player / Entity / Camera / Glow globals
 #define APX_RVA_LOCAL_HANDLE            0x0571CC78ULL
+#define APX_RVA_LOCAL_HANDLE_ALT        0x0571CAB8ULL // alternate handle slot used by some modes
 #define APX_RVA_LOCAL_HANDLE_SPEC       0x0571CC7CULL
 #define APX_RVA_LOCAL_HANDLE_MAG_BIAS   0x003FFEA0ULL // mag 0x5b1cab8 delta if non-ASLR layout
 #define APX_RVA_ENTITY_LIST             0x057845C0ULL
@@ -75,6 +76,7 @@ typedef struct ApexEntitySlot {
 #define APX_RVA_ENTITY_LIST_MAG         0x05B845C0ULL
 #define APX_RVA_VIEW_RENDER             0x05B07120ULL
 #define APX_RVA_VIEW_RENDER_MAG         0x05F07120ULL
+#define APX_RVA_VIEW_MATRIX_PTR         0x062FC990ULL // double-buffered active 4x4 ViewProj ptr (0x62FC8D0 / 0x62FC910)
 #define APX_RVA_PLAYER_NAMES            0x05CB7628ULL
 #define APX_RVA_PLAYER_NAMES_MAG        0x060B7628ULL
 #define APX_RVA_HIGHLIGHT_ARRAY         0x067CAE28ULL
@@ -168,7 +170,7 @@ typedef struct ApexEntitySlot {
 #define APX_ENT_BACKREF                 0x0DE0u
 #define APX_ENT_BONE_ARRAY              0x0DF8u
 #define APX_ENT_STUDIO_HDR              0x0FE0u
-#define APX_ENT_SCRIPT_INT              0x1578u
+#define APX_ENT_SCRIPT_INT              0x15E4u
 #define APX_ENT_ACTIVE_WEAPON           0x19C0u
 #define APX_ENT_AIMPUNCH                0x25F0u
 #define APX_ENT_VIEW_ANGLES             0x2600u
@@ -188,8 +190,8 @@ typedef struct ApexEntitySlot {
 #define APX_WPN_HOLSTER_OR_RELOAD       0x28B2u
 #define APX_WPN_CMD_CHECK               0x2AD8u
 
-// ViewRender Matrix Ptr Offset inside ViewRender object
-#define APX_VIEWRENDER_MATRIX_OFF       0x1B3BD0u
+// ViewRender Matrix Ptr Offset inside ViewRender object (vtable[+0x80] fallback)
+#define APX_VIEWRENDER_MATRIX_VTABLE_OFF 0x80u
 
 // Safe memory & runtime Orbis API helpers (dynamic dlsym so no extra DT_NEEDED)
 int  apex_resolve_runtime_apis(void);

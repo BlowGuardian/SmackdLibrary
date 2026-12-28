@@ -14,7 +14,7 @@ extern "C" uint64_t sceKernelGetProcessTime(void);
 namespace {
 
 static constexpr int32_t kCanonicalBoneCount = 23;
-static constexpr int32_t kMaxVelocitySlots   = 64;
+static constexpr int32_t kMaxVelocitySlots   = 129;
 
 struct EntityTrackSlot {
     uint64_t handle;
@@ -91,7 +91,7 @@ static bool world_to_screen_combat(const float* m, float w, float h, const ApexV
 }
 
 static uintptr_t resolve_entity_slot(uintptr_t eboot_base, uint32_t handle) {
-    if (handle == 0xFFFFFFFFu || (handle & 0x3FFFu) >= 0x4000u) return 0;
+    if (handle == 0u || handle == 0xFFFFFFFFu || (handle & 0xFFFFu) >= 0x4000u) return 0;
     uintptr_t list_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
     ApexEntitySlot slot{};
     if (!apex_safe_read((const void*)(list_base + (size_t)(handle & 0x3FFFu) * sizeof(ApexEntitySlot)), &slot, sizeof(slot))) {
@@ -99,6 +99,17 @@ static uintptr_t resolve_entity_slot(uintptr_t eboot_base, uint32_t handle) {
     }
     if (slot.serial != (handle >> 16) || !apex_is_valid_ptr((const void*)slot.entityPtr)) return 0;
     return slot.entityPtr;
+}
+
+static bool is_targetable_actor(uintptr_t ent) {
+    uintptr_t sig_ptr = 0;
+    if (!apex_safe_read((const void*)(ent + APX_ENT_SIGNIFIER_NAME), &sig_ptr, sizeof(sig_ptr)) ||
+        !apex_is_valid_ptr((const void*)sig_ptr)) {
+        return false;
+    }
+    char sig[20]{};
+    if (!apex_safe_read((const void*)sig_ptr, sig, sizeof(sig) - 1)) return false;
+    return strcmp(sig, "player") == 0 || strncmp(sig, "npc_", 4) == 0;
 }
 
 static bool is_excluded_ability_weapon(const char* name) {
@@ -373,13 +384,15 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     float fov_px = (g_apex.aim_fov_deg / 90.0f) * (g_apex_screen_h * 0.5f);
     if (fov_px < 10.0f) fov_px = 10.0f;
 
-    for (int32_t idx = 1; idx <= 64 && cand_count < kMaxVelocitySlots; ++idx) {
+    for (int32_t idx = 1; idx <= 128 && cand_count < kMaxVelocitySlots; ++idx) {
         ApexEntitySlot slot{};
         if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot))) continue;
         uintptr_t ent = slot.entityPtr;
         if (!apex_is_valid_ptr((const void*)ent) || ent == local_player) continue;
+        if (!is_targetable_actor(ent)) continue;
 
-        int32_t life = 1, hp = 0, team = 0, bleed = 0;
+        uint8_t life = 1;
+        int32_t hp = 0, team = 0, bleed = 0;
         apex_safe_read((const void*)(ent + APX_ENT_LIFE_STATE), &life, sizeof(life));
         apex_safe_read((const void*)(ent + APX_ENT_HEALTH), &hp, sizeof(hp));
         apex_safe_read((const void*)(ent + APX_ENT_TEAM), &team, sizeof(team));
