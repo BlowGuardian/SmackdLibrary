@@ -39,6 +39,8 @@ void apex_overlay_text(float x, float y, const char* text, uint32_t abgr);
 void apex_ui_add_rounded_filled(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding);
 void apex_ui_add_rounded_outline(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding, float thickness);
 void apex_ui_add_line(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float thickness);
+int  apex_ui_draw_ps_icon(void* im_draw_list, float cx, float cy, float scale, uint32_t btn_bit, uint32_t tint_abgr);
+float apex_ui_ps_icon_width(float scale, uint32_t btn_bit);
 
 const char* apex_bridge_status(void);
 ApexRenderBackend apex_bridge_backend(void);

@@ -20,9 +20,15 @@ static const uint32_t kBindPresets[] = {
     APX_PAD_L1 | APX_PAD_R1,
     APX_PAD_L3 | APX_PAD_R3,
     APX_PAD_TOUCH_PAD,
+    APX_PAD_R3,
+    APX_PAD_L3,
+    APX_PAD_OPTIONS,
     APX_PAD_L1 | APX_PAD_UP,
-    APX_PAD_R1 | APX_PAD_LEFT,
+    APX_PAD_L1 | APX_PAD_LEFT,
+    APX_PAD_R1 | APX_PAD_RIGHT,
     APX_PAD_L1 | APX_PAD_L2,
+    APX_PAD_L2 | APX_PAD_R2,
+    APX_PAD_DOWN,
 };
 
 static int32_t  g_pad_handle          = -1;
@@ -31,7 +37,9 @@ static uint32_t g_held_buttons        = 0;
 static int      g_combo_armed         = 0;
 static uint64_t g_last_toggle_us      = 0;
 static uint64_t g_capture_until       = 0;
-static uint64_t g_capture_prev        = 0;
+static uint64_t g_capture_press_us    = 0;
+static uint32_t g_capture_accum       = 0;
+static int      g_capture_phase       = 0; // 0=idle, 1=wait_release, 2=wait_press, 3=holding_combo
 static float    g_cursor_x            = 960.0f;
 static float    g_cursor_y            = 540.0f;
 static uint32_t g_cursor_move_seq     = 0;
@@ -416,22 +424,60 @@ void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t 
     if (r2_analog > 35) raw_buttons |= APX_PAD_R2;
     g_held_buttons = raw_buttons & APX_PAD_ALLOWED_MASK;
 
-    if (g_capture_until > now_us) {
-        uint32_t filtered = g_held_buttons;
-        uint32_t newly_pressed = filtered & ~g_capture_prev;
-        g_capture_prev = filtered;
-        if (filtered != 0u && newly_pressed != 0u) {
-            uint32_t a = 0, b = 0;
-            if (apex_pad_split_combo(filtered, &a, &b) >= 1) {
-                g_apex.menu_bind_mask = a | b;
-                g_capture_until = 0;
-                char lbl[48];
-                apex_pad_format_combo(g_apex.menu_bind_mask, lbl, sizeof(lbl));
-                apex_toast_push(g_apex_colors.accent, "Menu bind updated: %s", lbl);
+    if (g_capture_phase != 0) {
+        if (now_us >= g_capture_until) {
+            g_capture_phase = 0;
+            g_capture_until = 0;
+            g_capture_accum = 0;
+        } else {
+            uint32_t filtered = g_held_buttons;
+            if (g_capture_phase == 1) {
+                // Wait for user to release the button used to click "Capture Bind"
+                if (filtered == 0u) {
+                    g_capture_phase = 2;
+                    g_capture_until = now_us + 6000000ULL;
+                    g_capture_accum = 0;
+                }
+            } else if (g_capture_phase == 2) {
+                if (filtered != 0u) {
+                    g_capture_accum    = filtered;
+                    g_capture_press_us = now_us;
+                    g_capture_phase    = 3;
+                }
+            } else if (g_capture_phase == 3) {
+                g_capture_accum |= filtered;
+                uint32_t a = 0, b = 0;
+                int cnt = apex_pad_split_combo(g_capture_accum, &a, &b);
+                int done = 0;
+                if (cnt >= 2) {
+                    done = 1;
+                } else if (cnt == 1 && (filtered == 0u || (now_us - g_capture_press_us) >= 950000ULL)) {
+                    done = 1;
+                }
+                if (done && cnt >= 1) {
+                    uint32_t final_mask = a | b;
+                    int pcount = (int)(sizeof(kBindPresets) / sizeof(kBindPresets[0]));
+                    g_apex.menu_bind_mask   = final_mask;
+                    g_apex.menu_bind_preset = -1;
+                    for (int pi = 0; pi < pcount; ++pi) {
+                        if (kBindPresets[pi] == final_mask) {
+                            g_apex.menu_bind_preset = pi;
+                            break;
+                        }
+                    }
+                    g_capture_phase  = 0;
+                    g_capture_until  = 0;
+                    g_capture_accum  = 0;
+                    g_combo_armed    = 1;
+                    g_last_toggle_us = now_us;
+                    char lbl[48];
+                    apex_pad_format_combo(final_mask, lbl, sizeof(lbl));
+                    apex_toast_push(g_apex_colors.accent, "Menu bind set: %s", lbl);
+                }
             }
+            g_prev_buttons = filtered;
+            return;
         }
-        g_prev_buttons = filtered;
-        return;
     }
 
     uint32_t bind = g_apex.menu_bind_mask & APX_PAD_ALLOWED_MASK;
@@ -511,27 +557,48 @@ void apex_pad_poll_and_dispatch(uint64_t now_us) {
 }
 
 void apex_pad_begin_bind_capture(uint64_t now_us) {
-    g_capture_until = now_us + 5000000ULL;
-    g_capture_prev  = g_held_buttons;
+    g_capture_accum    = 0;
+    g_capture_press_us = 0;
+    g_capture_phase    = (g_held_buttons != 0u) ? 1 : 2;
+    g_capture_until    = now_us + 6000000ULL;
 }
 
 int apex_pad_is_capturing_bind(uint64_t now_us) {
-    return (g_capture_until > now_us) ? 1 : 0;
+    return (g_capture_phase != 0 && g_capture_until > now_us) ? 1 : 0;
 }
 
-void apex_pad_cycle_bind_preset(void) {
+int apex_pad_capture_state(uint64_t now_us) {
+    if (g_capture_until <= now_us) return 0;
+    return g_capture_phase;
+}
+
+void apex_pad_step_bind_preset(int dir) {
     int count = (int)(sizeof(kBindPresets) / sizeof(kBindPresets[0]));
-    g_apex.menu_bind_preset = (g_apex.menu_bind_preset + 1) % count;
-    g_apex.menu_bind_mask   = kBindPresets[g_apex.menu_bind_preset];
+    int cur = g_apex.menu_bind_preset;
+    if (cur < 0 || cur >= count) {
+        cur = 0;
+        for (int i = 0; i < count; ++i) {
+            if (kBindPresets[i] == g_apex.menu_bind_mask) { cur = i; break; }
+        }
+    }
+    int next = (cur + dir + count) % count;
+    g_apex.menu_bind_preset = next;
+    g_apex.menu_bind_mask   = kBindPresets[next];
+    g_combo_armed           = 1;
+    g_last_toggle_us        = sceKernelGetProcessTime();
     char lbl[48];
     apex_pad_format_combo(g_apex.menu_bind_mask, lbl, sizeof(lbl));
     apex_toast_push(g_apex_colors.accent2, "Menu bind: %s", lbl);
 }
 
+void apex_pad_cycle_bind_preset(void) {
+    apex_pad_step_bind_preset(1);
+}
+
 int apex_pad_split_combo(uint32_t mask, uint32_t* out_a, uint32_t* out_b) {
     static const uint32_t kOrder[] = {
         APX_PAD_L1, APX_PAD_R1, APX_PAD_L2, APX_PAD_R2,
-        APX_PAD_L3, APX_PAD_R3, APX_PAD_TOUCH_PAD,
+        APX_PAD_L3, APX_PAD_R3, APX_PAD_TOUCH_PAD, APX_PAD_OPTIONS,
         APX_PAD_UP, APX_PAD_DOWN, APX_PAD_LEFT, APX_PAD_RIGHT,
         APX_PAD_TRIANGLE, APX_PAD_CIRCLE, APX_PAD_CROSS, APX_PAD_SQUARE
     };
@@ -559,6 +626,7 @@ const char* apex_pad_button_short_label(uint32_t single_bit) {
     case APX_PAD_L3:        return "L3";
     case APX_PAD_R3:        return "R3";
     case APX_PAD_TOUCH_PAD: return "PAD";
+    case APX_PAD_OPTIONS:   return "OPT";
     case APX_PAD_UP:        return "UP";
     case APX_PAD_DOWN:      return "DN";
     case APX_PAD_LEFT:      return "LT";

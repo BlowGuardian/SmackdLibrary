@@ -48,7 +48,9 @@ enum RowKind {
     ROW_INT,
     ROW_CYCLE,
     ROW_COLOR,
-    ROW_ACTION
+    ROW_ACTION,
+    ROW_BIND_CAPTURE,
+    ROW_BIND_PRESET
 };
 
 typedef void (*RowActionFn)(void);
@@ -219,6 +221,10 @@ static void on_act_reset_hud(void) {
 static void draw_ps_button_icon(ImDrawList* dl, float cx, float cy, float s, uint32_t btn_bit) {
     if (!dl || btn_bit == 0) return;
 
+    if (apex_ui_draw_ps_icon(dl, cx, cy, s, btn_bit, 0xFFFFFFFFu)) {
+        return;
+    }
+
     if (btn_bit & 0x00F0u) {
         ImU32 bgArm = IM_COL32(52, 56, 62, 255);
         float r = 1.5f * s;
@@ -384,9 +390,10 @@ static void draw_startup_bind_banner(uint64_t now_us) {
     float s = apex_bridge_dpi_scale();
     const char* prefix = "Open Menu With ";
     float w_lbl  = ui_calc_text_size(prefix).x;
-    float w_plus = (btn_cnt >= 2) ? (ui_calc_text_size("+").x + 6.0f * s) : 0.0f;
-    float icon_w = 24.0f * s;
-    float tot_w  = 24.0f * s + w_lbl + icon_w + (btn_cnt >= 2 ? (w_plus + icon_w) : 0.0f);
+    float wa     = apex_ui_ps_icon_width(s, a);
+    float wb     = (btn_cnt >= 2) ? apex_ui_ps_icon_width(s, b) : 0.0f;
+    float w_plus = (btn_cnt >= 2) ? (ui_calc_text_size("+").x + 8.0f * s) : 0.0f;
+    float tot_w  = 24.0f * s + w_lbl + wa + (btn_cnt >= 2 ? (w_plus + wb) : 0.0f);
     float pill_h = 28.0f * s;
     float x0     = (g_apex_screen_w - tot_w) * 0.5f;
     float y0     = 48.0f * s;
@@ -401,13 +408,13 @@ static void draw_startup_bind_banner(uint64_t now_us) {
 
     dl->AddText(ImVec2(cur_x, text_y), g_apex_colors.text, prefix);
     cur_x += w_lbl;
-    draw_ps_button_icon(dl, cur_x + 12.0f * s, icon_cy, s, a);
+    draw_ps_button_icon(dl, cur_x + wa * 0.5f, icon_cy, s, a);
 
     if (btn_cnt >= 2) {
-        cur_x += 24.0f * s + 3.0f * s;
+        cur_x += wa + 4.0f * s;
         dl->AddText(ImVec2(cur_x, text_y), g_apex_colors.accent, "+");
-        cur_x += w_plus + 6.0f * s;
-        draw_ps_button_icon(dl, cur_x, icon_cy, s, b);
+        cur_x += w_plus - 4.0f * s;
+        draw_ps_button_icon(dl, cur_x + wb * 0.5f, icon_cy, s, b);
     }
 }
 
@@ -756,15 +763,10 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             push({"Save Config",       ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_save_cfg,  (g_cfg_feedback == CFG_MSG_SAVED) ? "SAVED!" : "SAVE"});
             push({"Load Config",       ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_load_cfg,  (g_cfg_feedback == CFG_MSG_LOADED) ? "LOADED!" : "LOAD"});
             push({"Reset Defaults",    ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_reset_cfg, (g_cfg_feedback == CFG_MSG_RESET) ? "RESET!" : "RESET"});
-            push({"Boot Autoload",     ROW_BOOL,  false, &g_apex.auto_load_config,   0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
-            {
-                static char bind_tag[40];
-                if (apex_pad_is_capturing_bind(sceKernelGetProcessTime())) snprintf(bind_tag, sizeof(bind_tag), "WAIT...");
-                else apex_pad_format_combo(g_apex.menu_bind_mask, bind_tag, sizeof(bind_tag));
-                push({"Capture Open Bind", ROW_ACTION,false, nullptr,                0,0,0, 0,0,0, nullptr,0,nullptr, on_act_bind_capture, bind_tag});
-            }
-            push({"Cycle Bind Preset", ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_bind_cycle, "NEXT >"});
-            push({"Watermark pill",    ROW_BOOL,  false, &g_apex.show_watermark,     0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
+            push({"Boot Autoload",     ROW_BOOL,         false, &g_apex.auto_load_config,   0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
+            push({"Open Menu Bind",    ROW_BIND_CAPTURE, false, &g_apex.menu_bind_mask,     0,0,0, 0,0,0, nullptr,0,nullptr, on_act_bind_capture, nullptr});
+            push({"Cycle Bind Preset", ROW_BIND_PRESET,  false, &g_apex.menu_bind_mask,     0,0,0, 0,0,0, nullptr,0,nullptr, on_act_bind_cycle, nullptr});
+            push({"Watermark pill",    ROW_BOOL,         false, &g_apex.show_watermark,     0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
             push({"Menu Theme",        ROW_CYCLE, false, &g_apex.theme_id,           0,0,0, 0,0,0, kThemeNames, APEX_THEME_COUNT, nullptr, nullptr, nullptr});
             push({"Menu Layout",       ROW_CYCLE, false, &g_apex.layout_id,          0,0,0, 0,0,0, kLayoutNames, APEX_LAYOUT_COUNT, nullptr, nullptr, nullptr});
             push({"Menu Border",       ROW_BOOL,  false, &g_apex.border_enabled,     0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
@@ -821,6 +823,10 @@ static void apply_row_step(const MenuRow& r, int dir) {
                              r.ptr == g_apex.col_text || r.ptr == g_apex.col_border);
     } else if (r.kind == ROW_ACTION && r.on_action) {
         r.on_action();
+    } else if (r.kind == ROW_BIND_CAPTURE) {
+        apex_pad_begin_bind_capture(sceKernelGetProcessTime());
+    } else if (r.kind == ROW_BIND_PRESET) {
+        apex_pad_step_bind_preset(dir >= 0 ? 1 : -1);
     }
 }
 
@@ -950,6 +956,55 @@ static void draw_custom_row(
         draw_rect_outline(dl, x0, y0, x1, y1, g_apex_colors.accent2, 1.0f, 5.0f * s, false);
         dl->AddText(ImVec2(x0 + 7.0f * s, y0 + 1.0f * s), g_apex_colors.text, tag);
         if (act_click && selected) apply_row_step(r, 1);
+    } else if (r.kind == ROW_BIND_CAPTURE || r.kind == ROW_BIND_PRESET) {
+        uint64_t now_us = sceKernelGetProcessTime();
+        int cap_st = (r.kind == ROW_BIND_CAPTURE) ? apex_pad_capture_state(now_us) : 0;
+        float x1 = rx + rw - pad_r;
+        float icon_cy = ry + 12.0f * s;
+        if (cap_st > 0) {
+            const char* msg = (cap_st == 3) ? "HOLD 2ND / REL" : "PRESS BTN...";
+            float tw = ui_calc_text_size(msg).x;
+            float bx0 = x1 - tw - 12.0f * s;
+            dl->AddRectFilled(ImVec2(bx0, ry + 3.0f * s), ImVec2(x1, ry + 21.0f * s), abgr_with_alpha(g_apex_colors.accent, 0x48));
+            dl->AddText(ImVec2(bx0 + 6.0f * s, ry + 4.0f * s), g_apex_colors.accent, msg);
+        } else {
+            uint32_t a = 0, b = 0;
+            int cnt = apex_pad_split_combo(g_apex.menu_bind_mask, &a, &b);
+            float wa = (cnt >= 1) ? apex_ui_ps_icon_width(s, a) : 18.0f * s;
+            float wb = (cnt >= 2) ? apex_ui_ps_icon_width(s, b) : 0.0f;
+            float plus_w = (cnt >= 2) ? (ui_calc_text_size("+").x + 6.0f * s) : 0.0f;
+            float arr_w  = (r.kind == ROW_BIND_PRESET) ? (ui_calc_text_size("<").x + 5.0f * s) : 0.0f;
+            float inner_w = arr_w * 2.0f + wa + (cnt >= 2 ? (plus_w + wb) : 0.0f);
+            float bx0 = x1 - inner_w - 10.0f * s;
+            dl->AddRectFilled(ImVec2(bx0, ry + 2.0f * s), ImVec2(x1, ry + 22.0f * s),
+                              abgr_with_alpha(selected ? g_apex_colors.accent2 : IM_COL32(36, 40, 52, 255), selected ? 0x38 : 0xD8));
+            float cx = bx0 + 5.0f * s;
+            if (r.kind == ROW_BIND_PRESET) {
+                dl->AddText(ImVec2(cx, ty), g_apex_colors.accent2, "<");
+                cx += arr_w;
+            }
+            if (cnt >= 1) {
+                draw_ps_button_icon(dl, cx + wa * 0.5f, icon_cy, s, a);
+                cx += wa;
+                if (cnt >= 2) {
+                    dl->AddText(ImVec2(cx + 3.0f * s, ty), g_apex_colors.accent, "+");
+                    cx += plus_w;
+                    draw_ps_button_icon(dl, cx + wb * 0.5f, icon_cy, s, b);
+                    cx += wb;
+                }
+            }
+            if (r.kind == ROW_BIND_PRESET) {
+                dl->AddText(ImVec2(x1 - arr_w, ty), g_apex_colors.accent2, ">");
+            }
+            if (act_click && selected) {
+                if (r.kind == ROW_BIND_PRESET) {
+                    int dir = (g_mouse_active && mx < (bx0 + (x1 - bx0) * 0.5f)) ? -1 : 1;
+                    apply_row_step(r, dir);
+                } else {
+                    apply_row_step(r, 1);
+                }
+            }
+        }
     }
 }
 
@@ -1094,10 +1149,12 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         g_drag_row_idx  = -1;
     }
 
-    // L1 / R1 Tab Switching (VA_CAVE_L1R1_6), disabled while Color Picker is open or bind combo held
+    bool capturing_bind = (apex_pad_is_capturing_bind(now_us) != 0);
+
+    // L1 / R1 Tab Switching (VA_CAVE_L1R1_6), disabled during keybind capture, Color Picker, or bind combo
     uint32_t bind = g_apex.menu_bind_mask & APX_PAD_ALLOWED_MASK;
     if (bind == 0u) bind = APX_PAD_L1 | APX_PAD_R1;
-    if (!g_picker_open && (held & bind) != bind && (held & (APX_PAD_L1 | APX_PAD_R1)) != (APX_PAD_L1 | APX_PAD_R1)) {
+    if (!capturing_bind && !g_picker_open && (held & bind) != bind && (held & (APX_PAD_L1 | APX_PAD_R1)) != (APX_PAD_L1 | APX_PAD_R1)) {
         if (rising & APX_PAD_L1) {
             g_apex.active_tab = (g_apex.active_tab + APEX_TAB_COUNT - 1) % APEX_TAB_COUNT;
         }
@@ -1285,8 +1342,8 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     if (vis_cap < 8) vis_cap = 8;
     if (vis_cap > 12) vis_cap = 12;
 
-    // D-Pad navigation + Left/Right Section Switch + Cross/Square/L2/R2 + Circle close
-    if (!g_picker_open) {
+    // D-Pad navigation + Left/Right Section Switch + Cross/Square/L2/R2 + Circle close (paused during bind capture)
+    if (!g_picker_open && !capturing_bind) {
         if (g_sel_col == 1 && n_right <= 0) g_sel_col = 0;
         int cur_max = (g_sel_col == 0) ? n_left : n_right;
         if (cur_max <= 0) { g_sel_col = 0; cur_max = n_left; }

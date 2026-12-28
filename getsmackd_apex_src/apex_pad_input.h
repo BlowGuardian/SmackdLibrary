@@ -29,7 +29,7 @@ extern "C" {
 #define APX_PAD_TOUCH_PAD (1u << 20)
 
 #define APX_PAD_ALLOWED_MASK \
-    (APX_PAD_L3 | APX_PAD_R3 | APX_PAD_UP | APX_PAD_RIGHT | APX_PAD_DOWN | APX_PAD_LEFT | \
+    (APX_PAD_L3 | APX_PAD_R3 | APX_PAD_OPTIONS | APX_PAD_UP | APX_PAD_RIGHT | APX_PAD_DOWN | APX_PAD_LEFT | \
      APX_PAD_L2 | APX_PAD_R2 | APX_PAD_L1 | APX_PAD_R1 | APX_PAD_TRIANGLE | APX_PAD_CIRCLE | \
      APX_PAD_CROSS | APX_PAD_SQUARE | APX_PAD_TOUCH_PAD)
 
@@ -43,7 +43,9 @@ void apex_pad_poll_and_dispatch(uint64_t now_us);
 
 void apex_pad_begin_bind_capture(uint64_t now_us);
 int  apex_pad_is_capturing_bind(uint64_t now_us);
+int  apex_pad_capture_state(uint64_t now_us);
 void apex_pad_cycle_bind_preset(void);
+void apex_pad_step_bind_preset(int dir);
 
 int  apex_pad_split_combo(uint32_t mask, uint32_t* out_a, uint32_t* out_b);
 const char* apex_pad_button_short_label(uint32_t single_bit);

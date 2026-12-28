@@ -23,6 +23,10 @@
 #include "g_font_rajdhani.h"
 #define APEX_HAS_RAJDHANI 1
 #endif
+#if __has_include("g_ps_btn_icons.h")
+#include "g_ps_btn_icons.h"
+#define APEX_HAS_PS_ICONS 1
+#endif
 
 static int               g_ready          = 0;
 static ImGuiContext*     g_ctx            = nullptr;
@@ -63,6 +67,10 @@ static int               g_tex_uploaded_font = -1;
 static int32_t           g_tex_corner_fill[4]{};
 static int32_t           g_tex_corner_ring[4]{};
 static int32_t           g_tex_glyphs[96]{};
+#ifdef APEX_HAS_PS_ICONS
+static int32_t           g_tex_ps_icons[APX_PS_ICON_COUNT]{};
+static int               g_ps_icons_ready    = 0;
+#endif
 
 static uint32_t          g_vgui_last_rects   = 0;
 static uint32_t          g_vgui_last_texts   = 0;
@@ -504,6 +512,20 @@ static void vgui_ensure_textures(uintptr_t eboot_base, VguiSurfaceApi* api) {
             g_tex_glyphs[k] = fn_create(api->surf, 1);
             if (g_tex_glyphs[k] <= 0) { ok = false; break; }
         }
+#ifdef APEX_HAS_PS_ICONS
+        if (ok) {
+            int ps_ok = 1;
+            for (int p = 0; p < APX_PS_ICON_COUNT; ++p) {
+                g_tex_ps_icons[p] = fn_create(api->surf, 1);
+                if (g_tex_ps_icons[p] <= 0) { ps_ok = 0; break; }
+                fn_set_rgba(api->surf, g_tex_ps_icons[p],
+                            kApexPsIconSprites[p].rgba,
+                            (int)kApexPsIconSprites[p].w,
+                            (int)kApexPsIconSprites[p].h);
+            }
+            g_ps_icons_ready = ps_ok;
+        }
+#endif
         g_tex_ready = ok ? 1 : 0;
         g_tex_uploaded_font = -1;
     }
@@ -603,6 +625,22 @@ static void vgui_draw_hw_line(VguiSurfaceApi* api, float fx0, float fy0, float f
 static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) {
     if (s.kind == 2u) {
         vgui_draw_hw_line(api, s.x0, s.y0, s.x1, s.y1, s.col, s.thickness);
+        return;
+    }
+    if (s.kind == 3u) {
+#ifdef APEX_HAS_PS_ICONS
+        int slot = (int)floorf(s.thickness + 0.5f);
+        if (g_ps_icons_ready && slot >= 0 && slot < APX_PS_ICON_COUNT && g_tex_ps_icons[slot] > 0 && api->set_tex && api->tex_rect) {
+            int ix0 = (int)floorf(s.x0 + 0.5f), iy0 = (int)floorf(s.y0 + 0.5f);
+            int ix1 = (int)floorf(s.x1 + 0.5f), iy1 = (int)floorf(s.y1 + 0.5f);
+            if (ix1 > ix0 && iy1 > iy0) {
+                vgui_set_color(api, s.col);
+                api->set_tex(api->surf, g_tex_ps_icons[slot]);
+                api->tex_rect(api->surf, ix0, iy0, ix1, iy1);
+                api->texts_drawn++;
+            }
+        }
+#endif
         return;
     }
     uint8_t a = (uint8_t)((s.col >> 24) & 0xFFu);
@@ -1118,6 +1156,64 @@ void apex_overlay_circle_filled(float cx, float cy, float radius, uint32_t abgr,
 void apex_overlay_text(float x, float y, const char* text, uint32_t abgr) {
     if (!g_ready || !text) return;
     ImGui::GetBackgroundDrawList()->AddText(ImVec2(x, y), abgr, text);
+}
+
+static int ps_bit_to_icon_slot(uint32_t btn_bit) {
+#ifdef APEX_HAS_PS_ICONS
+    switch (btn_bit) {
+    case APX_PAD_L1:        return APX_PS_ICON_L1;
+    case APX_PAD_R1:        return APX_PS_ICON_R1;
+    case APX_PAD_L2:        return APX_PS_ICON_L2;
+    case APX_PAD_R2:        return APX_PS_ICON_R2;
+    case APX_PAD_L3:        return APX_PS_ICON_L3;
+    case APX_PAD_R3:        return APX_PS_ICON_R3;
+    case APX_PAD_TOUCH_PAD: return APX_PS_ICON_TOUCHPAD;
+    case APX_PAD_OPTIONS:   return APX_PS_ICON_OPTIONS;
+    case APX_PAD_UP:        return APX_PS_ICON_UP;
+    case APX_PAD_DOWN:      return APX_PS_ICON_DOWN;
+    case APX_PAD_LEFT:      return APX_PS_ICON_LEFT;
+    case APX_PAD_RIGHT:     return APX_PS_ICON_RIGHT;
+    case APX_PAD_TRIANGLE:  return APX_PS_ICON_TRIANGLE;
+    case APX_PAD_CIRCLE:    return APX_PS_ICON_CIRCLE;
+    case APX_PAD_CROSS:     return APX_PS_ICON_CROSS;
+    case APX_PAD_SQUARE:    return APX_PS_ICON_SQUARE;
+    default:                return -1;
+    }
+#else
+    (void)btn_bit;
+    return -1;
+#endif
+}
+
+float apex_ui_ps_icon_width(float scale, uint32_t btn_bit) {
+#ifdef APEX_HAS_PS_ICONS
+    int slot = ps_bit_to_icon_slot(btn_bit);
+    if (slot >= 0 && slot < APX_PS_ICON_COUNT) {
+        return (float)kApexPsIconSprites[slot].w * scale;
+    }
+#else
+    (void)btn_bit;
+#endif
+    return 20.0f * scale;
+}
+
+int apex_ui_draw_ps_icon(void* im_draw_list, float cx, float cy, float scale, uint32_t btn_bit, uint32_t tint_abgr) {
+    ImDrawList* dl = reinterpret_cast<ImDrawList*>(im_draw_list);
+    if (!dl || g_backend != APEX_BACKEND_VGUI_SURFACE) return 0;
+#ifdef APEX_HAS_PS_ICONS
+    int slot = ps_bit_to_icon_slot(btn_bit);
+    if (slot >= 0 && g_ps_icons_ready && g_ui_shape_count < VGUI_SHAPE_CAP) {
+        float w = (float)kApexPsIconSprites[slot].w * scale;
+        float h = (float)kApexPsIconSprites[slot].h * scale;
+        uint32_t idx = g_ui_shape_count++;
+        g_ui_shapes[idx] = VguiShapeCmd{ 3u, cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f, tint_abgr, 0.0f, (float)slot };
+        dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(idx + 1u));
+        return 1;
+    }
+#else
+    (void)cx; (void)cy; (void)scale; (void)btn_bit; (void)tint_abgr;
+#endif
+    return 0;
 }
 
 } // extern "C"
