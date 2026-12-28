@@ -182,10 +182,11 @@ static void on_act_reprobe(void) {
     apex_toast_push(g_apex_colors.accent2, g_apex_telem.offsets_verified ? "Offsets verified" : "Offset probe pending");
 }
 static void on_act_restore_scene(void) {
-    g_apex.scene_override_lod = 0;
-    g_apex.scene_lod_scale    = 1.0f;
-    g_apex.scene_r_lod        = 0;
-    g_apex.scene_cl_showfps   = 0;
+    g_apex.fov_changer_enabled = 0;
+    g_apex.scene_override_lod  = 0;
+    g_apex.scene_lod_scale     = 1.0f;
+    g_apex.scene_r_lod         = 0;
+    g_apex.scene_cl_showfps    = 0;
     apex_apply_scene_and_cosmetics_now();
     apex_toast_push(g_apex_colors.accent2, "Scene ConVars restored");
 }
@@ -633,6 +634,8 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
     } else if (tab == APEX_TAB_PLAYERS) {
         if (col == 0) {
             *out_title = "Camera & Movement";
+            push({"FOV Changer",       ROW_BOOL,  true,  &g_apex.fov_changer_enabled,  0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
+            push({"Camera FOV",        ROW_FLOAT, false, &g_apex.fov_changer_deg,      70.0f,140.0f,2.0f,0,0,0,nullptr,0,"%.0f",nullptr,nullptr});
             push({"Thirdperson View",  ROW_BOOL,  true,  &g_apex.thirdperson_enabled,  0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"No TP During ADS",  ROW_BOOL,  false, &g_apex.thirdperson_no_ads,   0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"TP Ideal Dist",     ROW_FLOAT, false, &g_apex.thirdperson_dist,     60.0f,260.0f,10.0f,0,0,0,nullptr,0,"%.0f",nullptr,nullptr});

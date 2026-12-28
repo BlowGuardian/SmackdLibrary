@@ -96,6 +96,11 @@ static float   g_orig_lod_scale = 1.0f;
 static int32_t g_orig_r_lod     = 0;
 static int32_t g_orig_showfps   = 0;
 static bool    g_scene_captured = false;
+static uintptr_t g_cvar_fov_scale = 0;
+static bool    g_fov_probed     = false;
+static float   g_orig_fov_scale = 1.0f;
+static bool    g_fov_captured   = false;
+static bool    g_fov_logged     = false;
 static char    g_orig_player_name[64];
 static bool    g_name_captured  = false;
 static uint64_t g_name_retry_us = 0;
@@ -965,9 +970,123 @@ void apex_features_init(uintptr_t eboot_base) {
     apex_features_probe_offsets();
 }
 
+static uintptr_t resolve_convar_root(uintptr_t base, uintptr_t cv, const char* expect_name) {
+    uintptr_t vt_exp = base + APX_RVA_CONVAR_LIST;
+    uintptr_t vt = 0;
+    if (!apex_safe_read((const void*)cv, &vt, sizeof(vt)) || vt != vt_exp) return 0;
+
+    uintptr_t parent = 0;
+    if (apex_safe_read((const void*)(cv + 0x38u), &parent, sizeof(parent)) &&
+        apex_is_valid_ptr((const void*)parent) && parent != cv) {
+        uintptr_t pvt = 0;
+        if (apex_safe_read((const void*)parent, &pvt, sizeof(pvt)) && pvt == vt_exp) {
+            cv = parent;
+        }
+    }
+    uintptr_t name_ptr = 0;
+    if (!apex_safe_read((const void*)(cv + 0x10u), &name_ptr, sizeof(name_ptr)) ||
+        !apex_is_valid_ptr((const void*)name_ptr)) {
+        return 0;
+    }
+    char nm[48]{};
+    if (!apex_safe_read((const void*)name_ptr, nm, sizeof(nm) - 1)) return 0;
+    nm[sizeof(nm) - 1] = '\0';
+    return (strcmp(nm, expect_name) == 0) ? cv : 0;
+}
+
+static uintptr_t find_convar_by_name(uintptr_t base, const char* name) {
+    uintptr_t vt_exp = base + APX_RVA_CONVAR_LIST;
+    static const uint64_t kSeedRvas[6] = {
+        APX_RVA_CVAR_CAM_IDEALDIST,
+        APX_RVA_CVAR_SHOULDERDIST,
+        APX_RVA_CVAR_LOD_SWITCH_SCALE,
+        APX_RVA_CVAR_R_LOD,
+        APX_RVA_CVAR_CL_SHOWFPS,
+        APX_RVA_VGUI_CVAR_CHECK_PTR
+    };
+
+    for (int s = 0; s < 6; ++s) {
+        uintptr_t cur = 0;
+        if (!apex_safe_read((const void*)(base + kSeedRvas[s]), &cur, sizeof(cur))) continue;
+        for (int hop = 0; hop < 8192 && apex_is_valid_ptr((const void*)cur); ++hop) {
+            uintptr_t hit = resolve_convar_root(base, cur, name);
+            if (hit) return hit;
+            uintptr_t next = 0;
+            if (!apex_safe_read((const void*)(cur + 0x08u), &next, sizeof(next)) || next == cur) break;
+            cur = next;
+        }
+    }
+
+    // Fallback: scan eboot RW non-exec data/bss pages once for ConVar vtable + matching name
+    if (!p_sceKernelVirtualQuery) return 0;
+    uintptr_t scan_cur = (base + 0x01C00000ULL) & ~7ULL;
+    uintptr_t scan_end = base + 0x09800000ULL;
+    while (scan_cur < scan_end) {
+        ApexVirtualQueryInfo info{};
+        if (p_sceKernelVirtualQuery((const void*)scan_cur, 0, &info, sizeof(info)) != 0 || info.end <= scan_cur) {
+            scan_cur = (scan_cur + 0x4000ULL) & ~0x3FFFULL;
+            continue;
+        }
+        uintptr_t r_end = (info.end < scan_end) ? info.end : scan_end;
+        if ((info.protection & 3) == 3 && (info.protection & 4) == 0) {
+            for (uintptr_t p = scan_cur; p + 0x60u <= r_end; p += 8u) {
+                if (*reinterpret_cast<const uintptr_t*>(p) == vt_exp) {
+                    uintptr_t hit = resolve_convar_root(base, p, name);
+                    if (hit) return hit;
+                }
+            }
+        }
+        scan_cur = (r_end + 7ULL) & ~7ULL;
+    }
+    return 0;
+}
+
 void apex_apply_scene_and_cosmetics_now(void) {
     uintptr_t base = g_apex_telem.eboot_base;
     if (!apex_is_valid_ptr((const void*)base)) return;
+
+    // Camera FOV Changer via cl_fovScale ConVar (default 1.0 = 70 deg; range 70..140 deg)
+    static bool s_fov_overridden = false;
+    if (g_apex.fov_changer_enabled != 0 || s_fov_overridden) {
+        if (!g_fov_probed) {
+            g_fov_probed     = true;
+            g_cvar_fov_scale = find_convar_by_name(base, "cl_fovScale");
+        }
+        if (apex_is_valid_ptr((const void*)g_cvar_fov_scale)) {
+            if (!g_fov_captured) {
+                float cur_v = 1.0f;
+                if (apex_safe_read((const void*)(g_cvar_fov_scale + 0x58u), &cur_v, sizeof(cur_v)) &&
+                    apex_is_finite_f32(cur_v) && cur_v >= 0.7f && cur_v <= 2.5f) {
+                    g_orig_fov_scale = cur_v;
+                }
+                g_fov_captured = true;
+            }
+            float target = g_apex.fov_changer_enabled
+                         ? apex_clamp_f32(g_apex.fov_changer_deg / 70.0f, 0.85f, 2.25f)
+                         : g_orig_fov_scale;
+            float now_v = 0.0f;
+            apex_safe_read((const void*)(g_cvar_fov_scale + 0x58u), &now_v, sizeof(now_v));
+            if (fabsf(now_v - target) > 0.002f) {
+                uintptr_t fn_set_f = base + APX_RVA_CONVAR_FLOAT_FN;
+                if (apex_is_exec_ptr(fn_set_f, base)) {
+                    typedef void (*cvar_setf_t)(uintptr_t, float);
+                    reinterpret_cast<cvar_setf_t>(fn_set_f)(g_cvar_fov_scale, target);
+                }
+                apex_safe_write_rw((void*)(g_cvar_fov_scale + 0x58u), &target, sizeof(target));
+            }
+            if (!g_fov_logged) {
+                g_fov_logged = true;
+                char fmsg[96];
+                snprintf(fmsg, sizeof(fmsg), "cv=0x%llX orig=%.3f target=%.3f",
+                         (unsigned long long)g_cvar_fov_scale, g_orig_fov_scale, target);
+                apex_crashlog_step("FOV_CVAR_OK", fmsg);
+            }
+        } else if (!g_fov_logged) {
+            g_fov_logged = true;
+            apex_crashlog_step("FOV_CVAR_MISS", "cl_fovScale not found");
+        }
+        s_fov_overridden = (g_apex.fov_changer_enabled != 0);
+    }
 
     // ThirdPerson cam_idealdist & shoulderdist ConVars
     uintptr_t cv_ideal = 0, cv_shoulder = 0;
@@ -1016,6 +1135,7 @@ void apex_restore_all_game_state(void) {
     for (int i = 0; i < 64; ++i) {
         restore_glow_slot(g_glow_backups[i]);
     }
+    g_apex.fov_changer_enabled = 0;
     g_apex.thirdperson_enabled = 0;
     g_apex.scene_override_lod  = 0;
     g_apex.scene_cl_showfps    = 0;

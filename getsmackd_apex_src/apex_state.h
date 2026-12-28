@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.9"
+#define APEX_VERSION_STR        "v2.10"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -232,8 +232,12 @@ typedef struct ApexTemplateState {
     int32_t bridge_relay_enabled;
     char    bridge_pair_code[16];
 
+    // 07 Camera FOV Changer (uses cl_fovScale ConVar)
+    int32_t fov_changer_enabled;
+    float   fov_changer_deg;
+
     // Reserved for future upgrades without breaking profile binary magic
-    int32_t reserved[APEX_CONFIG_EXT_WORDS];
+    int32_t reserved[APEX_CONFIG_EXT_WORDS - 2];
 } ApexTemplateState;
 
 typedef struct ApexPackedColors {

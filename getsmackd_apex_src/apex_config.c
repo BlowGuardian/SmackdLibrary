@@ -279,6 +279,8 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->thirdperson_no_ads        = 1;
     out->thirdperson_dist          = 125.0f;
     out->thirdperson_shoulder      = 24.0f;
+    out->fov_changer_enabled       = 0;
+    out->fov_changer_deg           = 110.0f;
 
     out->heirloom_enabled          = 0;
     out->heirloom_id               = 0;
@@ -368,6 +370,9 @@ int apex_config_load(int32_t profile_idx) {
         }
         if ((g_apex.menu_bind_mask & APX_PAD_ALLOWED_MASK) == 0u) {
             g_apex.menu_bind_mask = APX_PAD_L1 | APX_PAD_R1;
+        }
+        if (g_apex.fov_changer_deg < 60.0f || g_apex.fov_changer_deg > 140.0f) {
+            g_apex.fov_changer_deg = 110.0f;
         }
         apex_config_apply_colors();
         return 0;
