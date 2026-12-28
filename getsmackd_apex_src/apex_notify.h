@@ -15,6 +15,16 @@ extern "C" {
 #define APEX_NOTIFY_TOAST_CAP   8
 #define APEX_NOTIFY_TOAST_US    3600000ULL
 
+typedef enum ApexLogoKind {
+    APEX_LOGO_WEBSITE  = 0,
+    APEX_LOGO_LOADING  = 1,
+    APEX_LOGO_LOADED   = 2,
+    APEX_LOGO_MENUBIND = 3,
+    APEX_LOGO_DISCORD  = 4,
+    APEX_LOGO_YOUTUBE  = 5,
+    APEX_LOGO_COUNT    = 6
+} ApexLogoKind;
+
 typedef struct ApexToastItem {
     uint64_t expire_us;
     uint32_t accent_abgr;
@@ -23,6 +33,7 @@ typedef struct ApexToastItem {
 
 void apex_notify_static(const char* icon_uri, const char* text);
 void apex_notify(const char* icon_uri, const char* fmt, ...);
+const char* apex_notify_logo_uri(ApexLogoKind kind);
 const char* apex_notify_stage_png_icon(const char* title_id);
 void apex_notify_boot_sequence_start(uint64_t now_us, const char* title_id);
 void apex_notify_boot_sequence_tick(uint64_t now_us, const char* bind_label, const char* title_id, uint8_t offsets_ok);

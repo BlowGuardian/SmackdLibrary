@@ -20,9 +20,10 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v1.4"
+#define APEX_VERSION_STR        "v1.5"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
+#define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
 #ifndef GOLDHEN_PATH
 #define GOLDHEN_PATH            "/data/GoldHEN"
 #endif

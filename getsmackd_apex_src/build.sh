@@ -27,6 +27,25 @@ for var, fn in [
         out.append("  " + ",".join(f"0x{b:02x}" for b in data[i:i+16]) + ",")
     out.append(f"}};\nstatic const unsigned int {var}_len = {len(data)}u;\n")
     Path(f"build/{var}.h").write_text("\n".join(out))
+
+logo_lines = ["#pragma once\n"]
+for var, fn in [
+    ("g_logo_website",  "assets/logos/website.png"),
+    ("g_logo_loading",  "assets/logos/loading.png"),
+    ("g_logo_loaded",   "assets/logos/loaded.png"),
+    ("g_logo_menubind", "assets/logos/menubind.png"),
+    ("g_logo_discord",  "assets/logos/discord.png"),
+    ("g_logo_youtube",  "assets/logos/youtube.png"),
+]:
+    p = Path(fn)
+    if not p.exists():
+        continue
+    data = p.read_bytes()
+    logo_lines.append(f"static const unsigned char {var}[] = {{")
+    for i in range(0, len(data), 16):
+        logo_lines.append("  " + ",".join(f"0x{b:02x}" for b in data[i:i+16]) + ",")
+    logo_lines.append(f"}};\nstatic const unsigned int {var}_len = {len(data)}u;\n")
+Path("build/g_apex_logos.h").write_text("\n".join(logo_lines))
 PY
 
 CF="-D__FINAL__=1 --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -fno-builtin-bcmp -O2 -I$G_INC -I$T/include -I. -Ibuild"
