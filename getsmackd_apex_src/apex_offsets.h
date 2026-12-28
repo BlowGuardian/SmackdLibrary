@@ -1,0 +1,182 @@
+// C:/Users/Smackd/Desktop/AI/Apex/GETSMACKD_APEX/apex_offsets.h
+// C11/C++17 / apex_offsets.h / PS4 Orbis PRX / #GetSmackd Apex Legends (r5-310 J40)
+
+#ifndef APEX_OFFSETS_H
+#define APEX_OFFSETS_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <math.h>
+#include <string.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---------------------------------------------------------------------------
+// PS4 Orbis Kernel / Pad Types & Imports
+// ---------------------------------------------------------------------------
+
+typedef struct ApexVirtualQueryInfo {
+    uintptr_t start;
+    uintptr_t end;
+    int64_t   offset;
+    int32_t   protection;
+    int32_t   memoryType;
+    uint32_t  isFlexibleMemory : 1;
+    uint32_t  isDirectMemory : 1;
+    uint32_t  isStack : 1;
+    uint32_t  isPooledMemory : 1;
+    uint32_t  isCommitted : 1;
+    char      name[32];
+} ApexVirtualQueryInfo;
+
+typedef struct ApexVec2 {
+    float x;
+    float y;
+} ApexVec2;
+
+typedef struct ApexVec3 {
+    float x;
+    float y;
+    float z;
+} ApexVec3;
+
+typedef struct ApexQAngle {
+    float pitch;
+    float yaw;
+    float roll;
+} ApexQAngle;
+
+typedef struct ApexMatrix3x4 {
+    float m[3][4];
+} ApexMatrix3x4;
+
+typedef struct ApexEntitySlot {
+    uint64_t  pad0;        // 0x00
+    uintptr_t entityPtr;   // 0x08
+    uint32_t  serial;      // 0x10
+    uint32_t  flags;       // 0x14
+    uint64_t  pad18;       // 0x18
+} ApexEntitySlot;          // size = 0x20
+
+// ---------------------------------------------------------------------------
+// Verified RVAs (R5ps4_r5-310_J40_CL11775409_FSv31_0_2026_11_18_15_07)
+// All values relative to eboot_base (procInfo.base_address).
+// ---------------------------------------------------------------------------
+
+// Core Player / Entity / Camera / Glow globals
+#define APX_RVA_LOCAL_HANDLE            0x0571CC78ULL
+#define APX_RVA_LOCAL_HANDLE_SPEC       0x0571CC7CULL
+#define APX_RVA_LOCAL_HANDLE_MAG_BIAS   0x003FFEA0ULL // mag 0x5b1cab8 delta if non-ASLR layout
+#define APX_RVA_ENTITY_LIST             0x057845C0ULL
+#define APX_RVA_ENTITY_LIST_NW          0x057845C8ULL
+#define APX_RVA_ENTITY_LIST_MAG         0x05B845C0ULL
+#define APX_RVA_VIEW_RENDER             0x05B07120ULL
+#define APX_RVA_VIEW_RENDER_MAG         0x05F07120ULL
+#define APX_RVA_PLAYER_NAMES            0x05CB7628ULL
+#define APX_RVA_PLAYER_NAMES_MAG        0x060B7628ULL
+#define APX_RVA_HIGHLIGHT_ARRAY         0x067CAE28ULL
+#define APX_RVA_HIGHLIGHT_SETTINGS      0x067D5B30ULL
+#define APX_RVA_HIGHLIGHT_VTABLE_PTR    0x01EA8388ULL
+#define APX_RVA_HIGHLIGHT_CTX_CHECK     0x0203C928ULL
+#define APX_RVA_HIGHLIGHT_GLOBAL_FLAG   0x020208C8ULL
+#define APX_RVA_GLOW_APPLY_FN_A         0x00E57A60ULL
+#define APX_RVA_GLOW_APPLY_FN_B         0x017A2FD0ULL
+#define APX_RVA_GLOW_APPLY_FN_C         0x017A2FB0ULL
+
+// ConVar / Camera / ThirdPerson / Scene
+#define APX_RVA_CONVAR_FLOAT_FN         0x0068B860ULL
+#define APX_RVA_CONVAR_INT_FN           0x0068B970ULL
+#define APX_RVA_CONVAR_LIST             0x01EB3B40ULL
+#define APX_RVA_CVAR_CAM_IDEALDIST      0x05EA5540ULL
+#define APX_RVA_CVAR_SHOULDERDIST       0x05EA58A0ULL
+#define APX_RVA_CVAR_LOD_SWITCH_SCALE   0x0533C058ULL
+#define APX_RVA_CVAR_R_LOD              0x06007518ULL
+#define APX_RVA_CVAR_CL_SHOWFPS         0x06050B78ULL
+#define APX_RVA_THIRDPERSON_CHECK_FN    0x00B20250ULL
+#define APX_RVA_THIRDPERSON_HOOK_FN     0x00B20380ULL
+#define APX_RVA_THIRDPERSON_SLOT_PTR    0x024679E8ULL
+
+// Interact / Armor Swap / Loot / Heirloom / Engine
+#define APX_RVA_INTERACT_TARGET_ENT     0x05EB3318ULL
+#define APX_RVA_INTERACT_STATE_FLAGS    0x05EB331CULL
+#define APX_RVA_INTERACT_CTX_A          0x05EA6520ULL
+#define APX_RVA_INTERACT_CTX_B          0x05EA6528ULL
+#define APX_RVA_LOCAL_ARMOR_LOOKUP      0x01F5C310ULL
+#define APX_RVA_LOOT_TABLE_A            0x0808E180ULL
+#define APX_RVA_LOOT_TABLE_B            0x07C84A00ULL
+#define APX_RVA_ITEM_DATA_FN            0x00DB7AE0ULL
+#define APX_RVA_SET_MODEL_FN            0x00CD9B30ULL
+#define APX_RVA_PLAY_SEQUENCE_FN        0x00CDAF50ULL
+#define APX_RVA_MODEL_BASE_CTX          0x027DA520ULL
+#define APX_RVA_MAG_LOOKUP_BONE_FN      0x00D4A460ULL
+#define APX_RVA_NW_GLOBAL_VARS          0x06384DD8ULL
+#define APX_RVA_NW_CURTIME_PTR          0x06385AC8ULL
+#define APX_RVA_NW_RAYTRACE_FN          0x00E6C2D0ULL
+
+// Entity Field Offsets
+#define APX_ENT_INDEX                   0x0038u
+#define APX_ENT_ORIGIN                  0x017Cu
+#define APX_ENT_SHIELD                  0x0190u
+#define APX_ENT_MAX_SHIELD              0x0194u
+#define APX_ENT_HEALTH                  0x032Cu
+#define APX_ENT_TEAM                    0x033Cu
+#define APX_ENT_EYE_ANGLES              0x0390u
+#define APX_ENT_TRAVERSAL_STATE         0x03B2u
+#define APX_ENT_MAX_HEALTH              0x0478u
+#define APX_ENT_SIGNIFIER_NAME          0x0480u
+#define APX_ENT_LIFE_STATE              0x0690u
+#define APX_ENT_BACKREF                 0x0DE0u
+#define APX_ENT_BONE_ARRAY              0x0DF8u
+#define APX_ENT_STUDIO_HDR              0x0FE0u
+#define APX_ENT_SCRIPT_INT              0x1578u
+#define APX_ENT_ACTIVE_WEAPON           0x19C0u
+#define APX_ENT_AIMPUNCH                0x25F0u
+#define APX_ENT_VIEW_ANGLES             0x2600u
+#define APX_ENT_BLEEDOUT_STATE          0x27E0u
+#define APX_ENT_MANTLE_STATE_A          0x2BF4u
+#define APX_ENT_MANTLE_STATE_B          0x2BF8u
+#define APX_ENT_MANTLE_TIMER            0x2C58u
+#define APX_ENT_VIEWMODEL_HANDLE        0x2E54u
+#define APX_ENT_OBSERVER_MODE           0x367Cu
+#define APX_ENT_OBSERVER_TARGET         0x3688u
+
+// Weapon Field Offsets
+#define APX_WPN_SKIN_INDEX              0x0E80u
+#define APX_WPN_NAME_PTR                0x18C0u
+#define APX_WPN_PROJECTILE_SPEED        0x215Cu
+#define APX_WPN_AMMO_OR_DATA            0x26C4u
+#define APX_WPN_HOLSTER_OR_RELOAD       0x28B2u
+#define APX_WPN_CMD_CHECK               0x2AD8u
+
+// ViewRender Matrix Ptr Offset inside ViewRender object
+#define APX_VIEWRENDER_MATRIX_OFF       0x1B3BD0u
+
+// Safe memory helpers implemented in apex_features_world.cpp / plugin_entry.c
+bool apex_safe_read(const void* src, void* dst, size_t size);
+bool apex_safe_write_rw(void* dst, const void* src, size_t size);
+bool apex_is_valid_ptr(const void* p);
+
+static inline bool apex_is_finite_f32(float v) {
+    uint32_t bits = 0;
+    memcpy(&bits, &v, sizeof(bits));
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+static inline float apex_clamp_f32(float v, float lo, float hi) {
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+static inline float apex_norm_angle(float ang) {
+    while (ang > 180.0f)  ang -= 360.0f;
+    while (ang < -180.0f) ang += 360.0f;
+    return ang;
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // APEX_OFFSETS_H
