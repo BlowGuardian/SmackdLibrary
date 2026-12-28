@@ -148,7 +148,7 @@ static bool resolve_active_weapon(uintptr_t eboot_base, uintptr_t local_player, 
     apex_safe_read((const void*)(wpn + APX_WPN_HOLSTER_OR_RELOAD), &busy, sizeof(busy));
     float spd = 27000.0f;
     apex_safe_read((const void*)(wpn + APX_WPN_PROJECTILE_SPEED), &spd, sizeof(spd));
-    if (!apex_is_finite_f32(spd) || spd < 100.0f || spd > 1e6f) {
+    if (!apex_is_finite_f32(spd) || spd < 4500.0f || spd > 150000.0f) {
         spd = 27000.0f;
     }
     out.weaponPtr        = wpn;
@@ -225,6 +225,10 @@ static ApexVec3 solve_projectile_lead(
     float drag_coeff,
     int32_t pred_mode) {
     if (pred_mode <= 0 || speed <= 100.0f) return target;
+    float dx0 = target.x - eye.x, dy0 = target.y - eye.y, dz0 = target.z - eye.z;
+    float dist0 = sqrtf(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
+    if (dist0 < (14.0f * 39.37f)) return target;
+
     const float g = 750.0f * (grav_scale > 0.0f ? grav_scale : 0.0f);
     ApexVec3 est = target;
     float tof = 0.0f;
@@ -233,14 +237,20 @@ static ApexVec3 solve_projectile_lead(
         float dx = est.x - eye.x, dy = est.y - eye.y, dz = est.z - eye.z;
         float dist = sqrtf(dx * dx + dy * dy + dz * dz);
         float eff = speed * (1.0f - apex_clamp_f32(drag_coeff * tof, 0.0f, 0.45f));
-        if (eff < 100.0f) eff = 100.0f;
-        tof = dist / eff;
+        if (eff < 4500.0f) eff = 4500.0f;
+        tof = apex_clamp_f32(dist / eff, 0.0f, 0.65f);
 
-        est.x = target.x + vel.x * tof;
-        est.y = target.y + vel.y * tof;
-        est.z = target.z + vel.z * tof;
+        float lx = vel.x * tof, ly = vel.y * tof, lz = vel.z * tof;
+        float lmag = sqrtf(lx * lx + ly * ly + lz * lz);
+        if (lmag > 160.0f && lmag > 0.001f) {
+            float sc = 160.0f / lmag;
+            lx *= sc; ly *= sc; lz *= sc;
+        }
+        est.x = target.x + lx;
+        est.y = target.y + ly;
+        est.z = target.z + lz;
         if (pred_mode >= 2) {
-            est.z += 0.5f * g * tof * tof;
+            est.z += apex_clamp_f32(0.5f * g * tof * tof, 0.0f, 180.0f);
         }
     }
     return (apex_is_finite_f32(est.x) && apex_is_finite_f32(est.y) && apex_is_finite_f32(est.z)) ? est : target;
@@ -317,22 +327,35 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     bool ads_held  = (pad_mask & APX_PAD_L2) != 0;
     bool fire_held = (pad_mask & APX_PAD_R2) != 0;
 
+    // 0x25F0 holds swayAngles = viewAngles + aimPunch (verified MAG @ 0x4c52 / 0x597f)
+    float true_punch_p = 0.0f, true_punch_y = 0.0f;
+    {
+        float sway[2]{};
+        if (apex_safe_read((const void*)(local_player + APX_ENT_AIMPUNCH), sway, sizeof(sway)) &&
+            apex_is_finite_f32(sway[0]) && apex_is_finite_f32(sway[1])) {
+            float dp_raw = apex_norm_angle(sway[0] - cur_ang.pitch);
+            float dy_raw = apex_norm_angle(sway[1] - cur_ang.yaw);
+            if (fabsf(dp_raw) <= 35.0f && fabsf(dy_raw) <= 35.0f) {
+                true_punch_p = dp_raw;
+                true_punch_y = dy_raw;
+            }
+        }
+    }
+
     // Standalone delta-punch RCS
     if (g_apex.rcs_enabled && (fire_held || ads_held)) {
-        float punch[2]{};
-        if (apex_safe_read((const void*)(local_player + APX_ENT_AIMPUNCH), punch, sizeof(punch)) &&
-            apex_is_finite_f32(punch[0]) && apex_is_finite_f32(punch[1])) {
-            if (!g_rcs_state.hasPrev) {
-                g_rcs_state.prevPunch = ApexQAngle{ punch[0], punch[1], 0.0f };
-                g_rcs_state.hasPrev   = true;
-            } else {
-                float d_p = (punch[0] - g_rcs_state.prevPunch.pitch) * apex_clamp_f32(g_apex.rcs_pitch_pct * 0.01f, 0.0f, 1.0f);
-                float d_y = (punch[1] - g_rcs_state.prevPunch.yaw)   * apex_clamp_f32(g_apex.rcs_yaw_pct * 0.01f,   0.0f, 1.0f);
+        if (!g_rcs_state.hasPrev) {
+            g_rcs_state.prevPunch = ApexQAngle{ true_punch_p, true_punch_y, 0.0f };
+            g_rcs_state.hasPrev   = true;
+        } else {
+            float d_p = (true_punch_p - g_rcs_state.prevPunch.pitch) * apex_clamp_f32(g_apex.rcs_pitch_pct * 0.01f, 0.0f, 1.0f);
+            float d_y = (true_punch_y - g_rcs_state.prevPunch.yaw)   * apex_clamp_f32(g_apex.rcs_yaw_pct * 0.01f,   0.0f, 1.0f);
+            if (fabsf(d_p) <= 15.0f && fabsf(d_y) <= 15.0f) {
                 cur_ang.pitch = apex_clamp_f32(apex_norm_angle(cur_ang.pitch - d_p), -89.0f, 89.0f);
                 cur_ang.yaw   = apex_norm_angle(cur_ang.yaw - d_y);
                 apex_safe_write_rw((void*)(local_player + APX_ENT_VIEW_ANGLES), &cur_ang, sizeof(cur_ang));
-                g_rcs_state.prevPunch = ApexQAngle{ punch[0], punch[1], 0.0f };
             }
+            g_rcs_state.prevPunch = ApexQAngle{ true_punch_p, true_punch_y, 0.0f };
         }
     } else {
         g_rcs_state.hasPrev = false;
@@ -510,20 +533,19 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         return;
     }
 
+    int32_t eff_pred = (wpn.weaponClass == 8) ? 0 : g_apex.aim_predict_mode;
     ApexVec3 pred_pt = solve_projectile_lead(
         cam_eye, best->aimPos, best->velocity,
-        wpn.projSpeed, wpn.gravScale, g_apex.aim_drag_coeff, g_apex.aim_predict_mode);
+        wpn.projSpeed, wpn.gravScale, g_apex.aim_drag_coeff, eff_pred);
 
     if (g_apex.aim_vis_lof_check && check_line_of_fire_obstructed(cam_eye, pred_pt, cands, cand_count, best->entityPtr)) {
         return;
     }
 
     ApexVec3 targ_ang = calc_angles_deg(cam_eye, pred_pt);
-    float punch[2]{};
-    if (apex_safe_read((const void*)(local_player + APX_ENT_AIMPUNCH), punch, sizeof(punch)) &&
-        apex_is_finite_f32(punch[0]) && apex_is_finite_f32(punch[1])) {
-        targ_ang.x -= punch[0] * (g_apex.rcs_pitch_pct * 0.01f);
-        targ_ang.y -= punch[1] * (g_apex.rcs_yaw_pct * 0.01f);
+    if (g_apex.rcs_enabled && (fire_held || fabsf(true_punch_p) > 0.05f || fabsf(true_punch_y) > 0.05f)) {
+        targ_ang.x -= apex_clamp_f32(true_punch_p, -20.0f, 20.0f) * apex_clamp_f32(g_apex.rcs_pitch_pct * 0.01f, 0.0f, 1.0f);
+        targ_ang.y -= apex_clamp_f32(true_punch_y, -20.0f, 20.0f) * apex_clamp_f32(g_apex.rcs_yaw_pct * 0.01f,   0.0f, 1.0f);
     }
     if (g_apex.aim_sway_amp > 0.0f) {
         float phase = (float)(g_apex_frame_count % 3600u) * 0.05f;
@@ -553,10 +575,12 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     static int s_aim_lock_logged = 0;
     if (!s_aim_lock_logged) {
         s_aim_lock_logged = 1;
-        char alog[176];
-        snprintf(alog, sizeof(alog), "mode=%d kmode=%d cands=%d fpx=%.1f dist=%.1fm raw=(%.2f,%.2f) out=(%.2f,%.2f) sm=%.1f wr=%d",
-                 eff_mode, (int)g_apex.aim_bind_mode, (int)cand_count, best->fovDist, best->worldDist,
-                 raw_dp, raw_dy, dp, dy, sm, wr_ok ? 1 : 0);
+        char alog[224];
+        snprintf(alog, sizeof(alog),
+                 "mode=%d k=%d cands=%d dist=%.1fm spd=%.0f p=(%.2f,%.2f) raw=(%.2f,%.2f) out=(%.2f,%.2f) cam=(%.0f,%.0f,%.0f) aim=(%.0f,%.0f,%.0f) wr=%d",
+                 eff_mode, (int)g_apex.aim_bind_mode, (int)cand_count, best->worldDist, wpn.projSpeed,
+                 true_punch_p, true_punch_y, raw_dp, raw_dy, dp, dy,
+                 cam_eye.x, cam_eye.y, cam_eye.z, pred_pt.x, pred_pt.y, pred_pt.z, wr_ok ? 1 : 0);
         apex_crashlog_step("AIM_FIRST_LOCK", alog);
     }
 }
