@@ -154,7 +154,8 @@ typedef struct ApexEntitySlot {
 // ViewRender Matrix Ptr Offset inside ViewRender object
 #define APX_VIEWRENDER_MATRIX_OFF       0x1B3BD0u
 
-// Safe memory helpers implemented in apex_features_world.cpp / plugin_entry.c
+// Safe memory & runtime Orbis API helpers (dynamic dlsym so no extra DT_NEEDED)
+int  apex_resolve_runtime_apis(void);
 bool apex_safe_read(const void* src, void* dst, size_t size);
 bool apex_safe_write_rw(void* dst, const void* src, size_t size);
 bool apex_is_valid_ptr(const void* p);

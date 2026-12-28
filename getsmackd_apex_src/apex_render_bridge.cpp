@@ -2,6 +2,7 @@
 // C++17 / apex_render_bridge.cpp / PS4 Orbis PRX / #GetSmackd Apex Legends
 
 #include "apex_render_bridge.h"
+#include "apex_offsets.h"
 #include "apex_state.h"
 #include "imgui/imgui.h"
 #include <math.h>
@@ -225,11 +226,20 @@ void apex_bridge_end_frame(void* video_surface_addr, uint32_t pitch_px) {
     if (!g_ready) return;
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
-    if (!dd || !video_surface_addr || pitch_px == 0) return;
+    if (!dd || !video_surface_addr || pitch_px < 640u || pitch_px > 4096u) return;
 
-    uint8_t* fb = reinterpret_cast<uint8_t*>(video_surface_addr);
     uint32_t w = (uint32_t)g_apex_screen_w;
     uint32_t h = (uint32_t)g_apex_screen_h;
+    if (w < 640u || w > 3840u || h < 480u || h > 2160u) return;
+
+    // Probe start & end of surface via sceKernelVirtualQuery before touching pixels
+    uint32_t probe = 0;
+    uint8_t* fb = reinterpret_cast<uint8_t*>(video_surface_addr);
+    size_t surface_bytes = (size_t)h * (size_t)pitch_px * 4u;
+    if (!apex_safe_read(fb, &probe, sizeof(probe)) ||
+        !apex_safe_read(fb + surface_bytes - 4u, &probe, sizeof(probe))) {
+        return;
+    }
 
     for (int n = 0; n < dd->CmdListsCount; ++n) {
         const ImDrawList* cl = dd->CmdLists[n];

@@ -53,7 +53,7 @@ ld.lld -m elf_x86_64 -pie -e _init --no-rosegment --script "$T/link.x" --eh-fram
   build/apex_features_combat.o build/apex_features_world.o \
   build/apex_render_bridge.o build/apex_menu_ui.o \
   build/imgui.o build/imgui_draw.o build/imgui_tables.o build/imgui_widgets.o \
-  -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule -lSceUserService -lScePad -lSceNet \
+  -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule \
   -o build/getsmackd_apex.elf
 
 rm -f build/getsmackd_apex.oelf build/getsmackd_apex.prx build/getsmackd_apex.sprx

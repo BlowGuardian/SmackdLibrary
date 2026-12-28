@@ -11,16 +11,31 @@
 #include <math.h>
 
 extern "C" {
-int32_t sceKernelVirtualQuery(const void* addr, int32_t flags, ApexVirtualQueryInfo* info, size_t infoSize);
-int32_t sceNetSocket(const char* name, int32_t domain, int32_t type, int32_t protocol);
-int32_t sceNetBind(int32_t s, const void* addr, uint32_t addrlen);
-int32_t sceNetListen(int32_t s, int32_t backlog);
-int32_t sceNetAccept(int32_t s, void* addr, uint32_t* addrlen);
-int32_t sceNetRecv(int32_t s, void* buf, size_t len, int32_t flags);
-int32_t sceNetSend(int32_t s, const void* buf, size_t len, int32_t flags);
-int32_t sceNetSocketClose(int32_t s);
-int32_t sceNetSetsockopt(int32_t s, int32_t level, int32_t optname, const void* optval, uint32_t optlen);
+int32_t sceKernelLoadStartModule(const char* moduleFileName, size_t args, const void* argp, uint32_t flags, const void* opt, int32_t* res);
+int32_t sceKernelDlsym(int32_t handle, const char* symbol, void** addrp);
+int32_t sceKernelMprotect(const void* addr, size_t len, int32_t prot);
 }
+
+typedef int32_t (*fn_vq_t)(const void*, int32_t, ApexVirtualQueryInfo*, size_t);
+typedef int32_t (*fn_net_socket_t)(const char*, int32_t, int32_t, int32_t);
+typedef int32_t (*fn_net_bind_t)(int32_t, const void*, uint32_t);
+typedef int32_t (*fn_net_listen_t)(int32_t, int32_t);
+typedef int32_t (*fn_net_accept_t)(int32_t, void*, uint32_t*);
+typedef int32_t (*fn_net_recv_t)(int32_t, void*, size_t, int32_t);
+typedef int32_t (*fn_net_send_t)(int32_t, const void*, size_t, int32_t);
+typedef int32_t (*fn_net_close_t)(int32_t);
+typedef int32_t (*fn_net_setsockopt_t)(int32_t, int32_t, int32_t, const void*, uint32_t);
+
+static fn_vq_t             p_sceKernelVirtualQuery = nullptr;
+static fn_net_socket_t     p_sceNetSocket          = nullptr;
+static fn_net_bind_t       p_sceNetBind            = nullptr;
+static fn_net_listen_t     p_sceNetListen          = nullptr;
+static fn_net_accept_t     p_sceNetAccept          = nullptr;
+static fn_net_recv_t       p_sceNetRecv            = nullptr;
+static fn_net_send_t       p_sceNetSend            = nullptr;
+static fn_net_close_t      p_sceNetSocketClose     = nullptr;
+static fn_net_setsockopt_t p_sceNetSetsockopt      = nullptr;
+static bool                g_apis_resolved         = false;
 
 extern "C" void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float* view_proj, uint64_t now_us, uint32_t pad_mask);
 
@@ -606,6 +621,28 @@ static void step_movement_and_auto_swap(uintptr_t eboot_base, uintptr_t local_pl
 
 extern "C" {
 
+int apex_resolve_runtime_apis(void) {
+    if (g_apis_resolved) return p_sceKernelVirtualQuery ? 0 : -1;
+    g_apis_resolved = true;
+
+    int32_t kmod = sceKernelLoadStartModule("libkernel.sprx", 0, nullptr, 0, nullptr, nullptr);
+    if (kmod < 0) kmod = 0x2001; // standard Orbis libkernel handle fallback
+    sceKernelDlsym(kmod, "sceKernelVirtualQuery", reinterpret_cast<void**>(&p_sceKernelVirtualQuery));
+
+    int32_t nmod = sceKernelLoadStartModule("libSceNet.sprx", 0, nullptr, 0, nullptr, nullptr);
+    if (nmod >= 0) {
+        sceKernelDlsym(nmod, "sceNetSocket",      reinterpret_cast<void**>(&p_sceNetSocket));
+        sceKernelDlsym(nmod, "sceNetBind",        reinterpret_cast<void**>(&p_sceNetBind));
+        sceKernelDlsym(nmod, "sceNetListen",      reinterpret_cast<void**>(&p_sceNetListen));
+        sceKernelDlsym(nmod, "sceNetAccept",      reinterpret_cast<void**>(&p_sceNetAccept));
+        sceKernelDlsym(nmod, "sceNetRecv",        reinterpret_cast<void**>(&p_sceNetRecv));
+        sceKernelDlsym(nmod, "sceNetSend",        reinterpret_cast<void**>(&p_sceNetSend));
+        sceKernelDlsym(nmod, "sceNetSocketClose", reinterpret_cast<void**>(&p_sceNetSocketClose));
+        sceKernelDlsym(nmod, "sceNetSetsockopt",  reinterpret_cast<void**>(&p_sceNetSetsockopt));
+    }
+    return p_sceKernelVirtualQuery ? 0 : -1;
+}
+
 bool apex_is_valid_ptr(const void* p) {
     uintptr_t a = (uintptr_t)p;
     return a >= 0x10000ull && a < 0x800000000000ull;
@@ -614,8 +651,9 @@ bool apex_is_valid_ptr(const void* p) {
 bool apex_safe_read(const void* src, void* dst, size_t size) {
     uintptr_t a = (uintptr_t)src;
     if (!apex_is_valid_ptr(src) || !dst || size == 0 || a > (0x800000000000ull - size)) return false;
+    if (!p_sceKernelVirtualQuery) return false;
     ApexVirtualQueryInfo info{};
-    if (sceKernelVirtualQuery(src, 0, &info, sizeof(info)) != 0) return false;
+    if (p_sceKernelVirtualQuery(src, 0, &info, sizeof(info)) != 0) return false;
     if ((info.protection & 1) == 0) return false;
     if (a < info.start || a + size > info.end) return false;
     memcpy(dst, src, size);
@@ -625,8 +663,9 @@ bool apex_safe_read(const void* src, void* dst, size_t size) {
 bool apex_safe_write_rw(void* dst, const void* src, size_t size) {
     uintptr_t a = (uintptr_t)dst;
     if (!apex_is_valid_ptr(dst) || !src || size == 0 || a > (0x800000000000ull - size)) return false;
+    if (!p_sceKernelVirtualQuery) return false;
     ApexVirtualQueryInfo info{};
-    if (sceKernelVirtualQuery(dst, 0, &info, sizeof(info)) != 0) return false;
+    if (p_sceKernelVirtualQuery(dst, 0, &info, sizeof(info)) != 0) return false;
     if ((info.protection & 3) != 3) return false;
     if (a < info.start || a + size > info.end) return false;
     memcpy(dst, src, size);
@@ -655,6 +694,7 @@ void apex_features_probe_offsets(void) {
 
 void apex_features_init(uintptr_t eboot_base) {
     g_apex_telem.eboot_base = eboot_base;
+    apex_resolve_runtime_apis();
     apex_features_probe_offsets();
 }
 
@@ -724,21 +764,27 @@ void apex_restore_all_game_state(void) {
 
 int apex_install_game_vtable_hooks(void) {
     uintptr_t base = g_apex_telem.eboot_base;
-    if (!apex_is_valid_ptr((const void*)base)) return -1;
+    if (!apex_is_valid_ptr((const void*)base) || !g_apex_telem.offsets_verified) return -1;
 
     uintptr_t* hl_slot = reinterpret_cast<uintptr_t*>(base + APX_RVA_HIGHLIGHT_VTABLE_PTR);
     uintptr_t hl_orig = 0;
     if (apex_safe_read(hl_slot, &hl_orig, sizeof(hl_orig)) && apex_is_valid_ptr((const void*)hl_orig)) {
-        if (cas_uintptr(hl_slot, hl_orig, (uintptr_t)hook_highlight_stub) == hl_orig) {
-            g_vtable_highlight = { hl_slot, hl_orig, (uintptr_t)hook_highlight_stub, true };
+        uintptr_t pg = reinterpret_cast<uintptr_t>(hl_slot) & ~uintptr_t(0x3FFF);
+        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7) == 0) {
+            if (cas_uintptr(hl_slot, hl_orig, (uintptr_t)hook_highlight_stub) == hl_orig) {
+                g_vtable_highlight = { hl_slot, hl_orig, (uintptr_t)hook_highlight_stub, true };
+            }
         }
     }
 
     uintptr_t* tp_slot = reinterpret_cast<uintptr_t*>(base + APX_RVA_THIRDPERSON_SLOT_PTR);
     uintptr_t tp_orig = 0;
     if (apex_safe_read(tp_slot, &tp_orig, sizeof(tp_orig)) && apex_is_valid_ptr((const void*)tp_orig)) {
-        if (cas_uintptr(tp_slot, tp_orig, (uintptr_t)hook_thirdperson_check) == tp_orig) {
-            g_vtable_thirdperson = { tp_slot, tp_orig, (uintptr_t)hook_thirdperson_check, true };
+        uintptr_t pg = reinterpret_cast<uintptr_t>(tp_slot) & ~uintptr_t(0x3FFF);
+        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7) == 0) {
+            if (cas_uintptr(tp_slot, tp_orig, (uintptr_t)hook_thirdperson_check) == tp_orig) {
+                g_vtable_thirdperson = { tp_slot, tp_orig, (uintptr_t)hook_thirdperson_check, true };
+            }
         }
     }
     return (g_vtable_highlight.installed || g_vtable_thirdperson.installed) ? 0 : -1;
@@ -746,10 +792,14 @@ int apex_install_game_vtable_hooks(void) {
 
 void apex_remove_game_vtable_hooks(void) {
     if (g_vtable_highlight.installed && apex_is_valid_ptr(g_vtable_highlight.slot)) {
+        uintptr_t pg = reinterpret_cast<uintptr_t>(g_vtable_highlight.slot) & ~uintptr_t(0x3FFF);
+        sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7);
         cas_uintptr(g_vtable_highlight.slot, g_vtable_highlight.detour, g_vtable_highlight.orig);
         g_vtable_highlight.installed = false;
     }
     if (g_vtable_thirdperson.installed && apex_is_valid_ptr(g_vtable_thirdperson.slot)) {
+        uintptr_t pg = reinterpret_cast<uintptr_t>(g_vtable_thirdperson.slot) & ~uintptr_t(0x3FFF);
+        sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7);
         cas_uintptr(g_vtable_thirdperson.slot, g_vtable_thirdperson.detour, g_vtable_thirdperson.orig);
         g_vtable_thirdperson.installed = false;
     }
@@ -852,33 +902,38 @@ int apex_http_start_or_poll(uint64_t now_us) {
         apex_http_stop();
         return 0;
     }
+    apex_resolve_runtime_apis();
+    if (!p_sceNetSocket || !p_sceNetBind || !p_sceNetListen || !p_sceNetAccept ||
+        !p_sceNetRecv || !p_sceNetSend || !p_sceNetSocketClose || !p_sceNetSetsockopt) {
+        return -1;
+    }
     if (g_http_listen_fd < 0) {
         struct { uint8_t len; uint8_t fam; uint16_t port; uint32_t addr; uint8_t zero[8]; } sa{};
         sa.len = 16;
         sa.fam = 2; // AF_INET
         for (int p = 9080; p <= 9087; ++p) {
-            int fd = sceNetSocket("apx_http", 2, 1, 0);
+            int fd = p_sceNetSocket("apx_http", 2, 1, 0);
             if (fd < 0) continue;
             int nb = 1;
-            sceNetSetsockopt(fd, 0xFFFF, 0x1200, &nb, sizeof(nb));
+            p_sceNetSetsockopt(fd, 0xFFFF, 0x1200, &nb, sizeof(nb));
             sa.port = (uint16_t)(((p & 0xFF) << 8) | ((p >> 8) & 0xFF));
             sa.addr = 0;
-            if (sceNetBind(fd, &sa, sizeof(sa)) == 0 && sceNetListen(fd, 4) == 0) {
+            if (p_sceNetBind(fd, &sa, sizeof(sa)) == 0 && p_sceNetListen(fd, 4) == 0) {
                 g_http_listen_fd            = fd;
                 g_http_port                 = p;
                 g_apex_telem.http_bound_port = p;
                 break;
             }
-            sceNetSocketClose(fd);
+            p_sceNetSocketClose(fd);
         }
         if (g_http_listen_fd < 0) return -1;
     }
 
-    int client = sceNetAccept(g_http_listen_fd, nullptr, nullptr);
+    int client = p_sceNetAccept(g_http_listen_fd, nullptr, nullptr);
     if (client < 0) return 0;
 
     char req[512]{};
-    sceNetRecv(client, req, sizeof(req) - 1, 0);
+    p_sceNetRecv(client, req, sizeof(req) - 1, 0);
 
     bool allowed = true;
     if (now_us - g_rl_window_us >= 10000000ULL) {
@@ -914,15 +969,15 @@ int apex_http_start_or_poll(uint64_t now_us) {
     int n = snprintf(resp, sizeof(resp),
         "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n%s",
         status, st_txt, strlen(body), body);
-    if (n > 0) sceNetSend(client, resp, (size_t)n, 0);
-    sceNetSocketClose(client);
+    if (n > 0) p_sceNetSend(client, resp, (size_t)n, 0);
+    p_sceNetSocketClose(client);
     (void)g_http_port;
     return 0;
 }
 
 void apex_http_stop(void) {
-    if (g_http_listen_fd >= 0) {
-        sceNetSocketClose(g_http_listen_fd);
+    if (g_http_listen_fd >= 0 && p_sceNetSocketClose) {
+        p_sceNetSocketClose(g_http_listen_fd);
         g_http_listen_fd            = -1;
         g_http_port                 = 0;
         g_apex_telem.http_bound_port = 0;

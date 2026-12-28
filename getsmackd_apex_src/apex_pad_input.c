@@ -9,15 +9,10 @@
 #include <string.h>
 #include <math.h>
 #include <Common.h>
+#include <Detour.h>
 #include <orbis/libkernel.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
-
-#ifndef PROT_READ
-#define PROT_READ  1
-#define PROT_WRITE 2
-#define PROT_EXEC  4
-#endif
 
 static const uint32_t kBindPresets[] = {
     APX_PAD_L1 | APX_PAD_R1,
@@ -39,13 +34,39 @@ static float    g_cursor_x       = 960.0f;
 static float    g_cursor_y       = 540.0f;
 static uint64_t g_last_cursor_us = 0;
 
-// Inline scePadReadState hook via GoldHEN Detour SDK
+// Dynamic UserService & Pad imports (avoid static DT_NEEDED for unloaded game modules)
+typedef int32_t (*fn_user_get_initial_t)(OrbisUserServiceUserId* userId);
+typedef int32_t (*fn_pad_get_handle_t)(OrbisUserServiceUserId userId, int32_t type, int32_t index);
+typedef int32_t (*fn_pad_open_t)(OrbisUserServiceUserId userId, int32_t type, int32_t index, const void* param);
+typedef int32_t (*fn_pad_read_state_t)(int32_t handle, OrbisPadData* data);
+
+static fn_user_get_initial_t p_sceUserServiceGetInitialUser = NULL;
+static fn_pad_get_handle_t   p_scePadGetHandle              = NULL;
+static fn_pad_open_t         p_scePadOpen                   = NULL;
+static fn_pad_read_state_t   p_scePadReadState              = NULL;
+static void*                 p_scePadReadState_addr         = NULL;
+
 static Detour g_pad_detour;
 static int    g_pad_state_hooked = 0;
-typedef int32_t (*sce_pad_read_t)(int32_t handle, OrbisPadData* data);
+
+static void ensure_pad_apis(void) {
+    if (!p_sceUserServiceGetInitialUser) {
+        int32_t us = sceKernelLoadStartModule("libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
+        if (us >= 0) sceKernelDlsym(us, "sceUserServiceGetInitialUser", (void**)&p_sceUserServiceGetInitialUser);
+    }
+    if (!p_scePadReadState) {
+        int32_t pm = sceKernelLoadStartModule("libScePad.sprx", 0, NULL, 0, NULL, NULL);
+        if (pm >= 0) {
+            sceKernelDlsym(pm, "scePadGetHandle", (void**)&p_scePadGetHandle);
+            sceKernelDlsym(pm, "scePadOpen", (void**)&p_scePadOpen);
+            sceKernelDlsym(pm, "scePadReadState", &p_scePadReadState_addr);
+            p_scePadReadState = (fn_pad_read_state_t)p_scePadReadState_addr;
+        }
+    }
+}
 
 static int32_t hook_scePadReadState(int32_t handle, OrbisPadData* data) {
-    int32_t rc = Detour_Stub(&g_pad_detour, sce_pad_read_t, handle, data);
+    int32_t rc = Detour_Stub(&g_pad_detour, fn_pad_read_state_t, handle, data);
     if (rc == 0 && data) {
         uint64_t now = sceKernelGetProcessTime();
         apex_pad_feed_sample(data->buttons, data->leftStick.x, data->leftStick.y,
@@ -56,11 +77,10 @@ static int32_t hook_scePadReadState(int32_t handle, OrbisPadData* data) {
 
 int apex_pad_install_hooks(void) {
     if (g_pad_state_hooked) return 0;
-    void* fn_addr = NULL;
-    int32_t handle = sceKernelLoadStartModule("libScePad.sprx", 0, NULL, 0, NULL, NULL);
-    if (handle >= 0 && sceKernelDlsym(handle, "scePadReadState", &fn_addr) == 0 && fn_addr) {
+    ensure_pad_apis();
+    if (p_scePadReadState_addr) {
         Detour_Construct(&g_pad_detour, DetourMode_x64);
-        Detour_DetourFunction(&g_pad_detour, (uint64_t)(uintptr_t)fn_addr, (void*)hook_scePadReadState);
+        Detour_DetourFunction(&g_pad_detour, (uint64_t)(uintptr_t)p_scePadReadState_addr, (void*)hook_scePadReadState);
         g_pad_state_hooked = 1;
         return 0;
     }
@@ -77,10 +97,12 @@ void apex_pad_remove_hooks(void) {
 
 void apex_pad_init(void) {
     if (g_pad_handle >= 0) return;
+    ensure_pad_apis();
+    if (!p_sceUserServiceGetInitialUser) return;
     OrbisUserServiceUserId user_id = -1;
-    if (sceUserServiceGetInitialUser(&user_id) == 0 && user_id >= 0) {
-        int32_t h = scePadGetHandle(user_id, 0, 0);
-        if (h < 0) h = scePadOpen(user_id, 0, 0, NULL);
+    if (p_sceUserServiceGetInitialUser(&user_id) == 0 && user_id >= 0) {
+        int32_t h = p_scePadGetHandle ? p_scePadGetHandle(user_id, 0, 0) : -1;
+        if (h < 0 && p_scePadOpen) h = p_scePadOpen(user_id, 0, 0, NULL);
         if (h >= 0) {
             g_pad_handle = h;
         }
@@ -182,9 +204,10 @@ void apex_pad_poll_and_dispatch(uint64_t now_us) {
         apex_pad_init();
         if (g_pad_handle < 0) return;
     }
+    if (!p_scePadReadState) return;
     OrbisPadData pad;
     memset(&pad, 0, sizeof(pad));
-    if (scePadReadState(g_pad_handle, &pad) != 0) return;
+    if (p_scePadReadState(g_pad_handle, &pad) != 0) return;
     apex_pad_feed_sample(pad.buttons, pad.leftStick.x, pad.leftStick.y,
                          pad.analogButtons.l2, pad.analogButtons.r2, now_us);
 }
