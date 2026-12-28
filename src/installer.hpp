@@ -56,4 +56,10 @@ InstallPollInfo InstallerPollTask(int taskId);
 bool InstallerLaunchTitle(const std::string& titleId, std::string& outError);
 bool InstallerUninstallTitle(const std::string& titleId, std::string& outError);
 
+// Installs a local PKG over an already installed app with the direct AppInstUtil overwrite
+// path (sceAppInstUtilAppPrepareOverwritePkg + sceAppInstUtilAppInstallPkg). BGFT refuses
+// an app PKG while the same app is installed (0x80990088), so in-app self-update uses this.
+// expectedTitleId: title the PKG must contain; empty to skip the check.
+bool InstallerOverwriteLocal(const std::string& localPkgPath, const std::string& expectedTitleId, std::string& outMessage);
+
 } // namespace smkd

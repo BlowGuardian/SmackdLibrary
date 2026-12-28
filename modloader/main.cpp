@@ -122,7 +122,8 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.32";
+constexpr const char* kAppVersion = "01.33";
+constexpr const char* kLoaderTitleId = "SMKD00003";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -161,6 +162,7 @@ struct Ui {
     bool updDone = false;
     bool updFailed = false;
     bool updBgftStarted = false;
+    bool updInstalled = false;
     int updPercent = 0;
     std::string updVersion;
     std::string updPkgName;
@@ -186,6 +188,7 @@ struct UpdateShared {
     bool done = false;
     bool failed = false;
     bool bgftStarted = false;
+    bool installed = false; // new PKG installed in place over the running app
     int percent = 0;
     std::string version;
     std::string pkgName;
@@ -325,6 +328,8 @@ void StartUpdateDownload() {
         gUpd.downloading = true;
         gUpd.done = false;
         gUpd.failed = false;
+        gUpd.bgftStarted = false;
+        gUpd.installed = false;
         gUpd.percent = 0;
         gUpd.msg.clear();
     }
@@ -389,16 +394,26 @@ void StartUpdateDownload() {
         }
         if (!ok) std::remove(partPath.c_str());
         bool bgftStarted = false;
+        bool installed = false;
         if (ok) {
             LogMessage(LogLevel::Info, "Update downloaded and verified: %s", finalPath.c_str());
-            if (InstallerInit()) {
-                const InstallRegisterResult reg = InstallerRegisterLocal(
-                    finalPath, "Smackd Mod Loader v" + version, "");
-                if (reg.ok) {
-                    bgftStarted = true;
-                    LogMessage(LogLevel::Info, "Update registered with PS4 BGFT installer (taskId=%d)", reg.taskId);
-                } else {
-                    LogMessage(LogLevel::Warn, "Update BGFT register fallback: %s", reg.message.c_str());
+            // BGFT refuses an app PKG while the same app is installed (0x80990088), so install
+            // the new PKG directly over the current app first. No Package Installer, no uninstall.
+            std::string overMsg;
+            if (InstallerInit() && InstallerOverwriteLocal(finalPath, kLoaderTitleId, overMsg)) {
+                installed = true;
+                LogMessage(LogLevel::Info, "Update installed in place (no reinstall): %s", finalPath.c_str());
+            } else {
+                LogMessage(LogLevel::Warn, "Update in-place install failed: %s; trying BGFT", overMsg.c_str());
+                if (InstallerInit()) {
+                    const InstallRegisterResult reg = InstallerRegisterLocal(
+                        finalPath, "Smackd Mod Loader v" + version, "");
+                    if (reg.ok) {
+                        bgftStarted = true;
+                        LogMessage(LogLevel::Info, "Update registered with PS4 BGFT installer (taskId=%d)", reg.taskId);
+                    } else {
+                        LogMessage(LogLevel::Warn, "Update BGFT register fallback: %s", reg.message.c_str());
+                    }
                 }
             }
         }
@@ -407,6 +422,7 @@ void StartUpdateDownload() {
         gUpd.done = ok;
         gUpd.failed = !ok;
         gUpd.bgftStarted = bgftStarted;
+        gUpd.installed = installed;
         gUpd.percent = ok ? 100 : pct.load();
         gUpd.msg = ok ? std::string() : gotMsg;
     });
@@ -419,6 +435,7 @@ void SyncUpdateIntoUi(Ui& ui) {
     ui.updDone = gUpd.done;
     ui.updFailed = gUpd.failed;
     ui.updBgftStarted = gUpd.bgftStarted;
+    ui.updInstalled = gUpd.installed;
     ui.updPercent = gUpd.percent;
     ui.updVersion = gUpd.version;
     ui.updPkgName = gUpd.pkgName;
@@ -893,7 +910,16 @@ void DrawUpdateModal(Canvas& c, const Ui& ui) {
         ty += 62;
         p.Text("Keep the app open. The new PKG goes to /data/pkg/.", tx, ty, 20, pal::kSub, tw);
     } else if (ui.updDone) {
-        if (ui.updBgftStarted) {
+        if (ui.updInstalled) {
+            p.Text("UPDATE INSTALLED  ·  v" + ui.updVersion, tx, ty, 32, pal::kOk, tw);
+            ty += 62;
+            p.Text("The new version is already on this PS4. No Package Installer.", tx, ty, 23, pal::kText, tw);
+            ty += 44;
+            p.Text("Close the app and open Smackd Mod Loader again to use it.", tx, ty, 20, pal::kSub, tw);
+            ty += 36;
+            p.Text("Your mods and settings stay on the console.", tx, ty, 20, pal::kSub, tw);
+            p.Text("Cross: Close app now     Circle: Continue using old version", tx, y + h - 38, 22, pal::kCyan, tw, hintA);
+        } else if (ui.updBgftStarted) {
             p.Text("UPDATE INSTALLING  ·  v" + ui.updVersion, tx, ty, 32, pal::kOk, tw);
             ty += 62;
             p.Text("Queued directly in PS4 Notifications / Downloads.", tx, ty, 23, pal::kText, tw);
@@ -1640,7 +1666,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.32 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.33 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

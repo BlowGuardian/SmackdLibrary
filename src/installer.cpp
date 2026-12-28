@@ -79,6 +79,8 @@ using FnBgftRegEx = int (*)(BgftDownloadParamEx*, int*);
 using FnAppFreeSize = int (*)(const char*, uint64_t*);
 using FnAppUninstall = int (*)(const char*);
 using FnAppTitleFromPkg = int (*)(const char*, char*, int*);
+using FnAppInstallPkg = int (*)(const char*, void*);
+using FnAppPrepareOverwrite = int (*)(const char*);
 
 FnBgftInit g_bgftInit = nullptr;
 FnVoid g_bgftTerm = nullptr;
@@ -94,6 +96,8 @@ FnAppFreeSize g_appFreeSize = nullptr;
 FnAppFreeSize g_appGetSize = nullptr;
 FnAppUninstall g_appUninstall = nullptr;
 FnAppTitleFromPkg g_appTitleFromPkg = nullptr;
+FnAppInstallPkg g_appInstallPkg = nullptr;
+FnAppPrepareOverwrite g_appPrepareOverwrite = nullptr;
 
 BgftInitParams g_bgftParams{};
 bool g_bgftReady = false;
@@ -130,6 +134,8 @@ bool InstallerInit() {
         ResolveSym(appMod, "sceAppInstUtilAppGetSize", g_appGetSize);
         ResolveSym(appMod, "sceAppInstUtilAppUnInstall", g_appUninstall);
         ResolveSym(appMod, "sceAppInstUtilGetTitleIdFromPkg", g_appTitleFromPkg);
+        ResolveSym(appMod, "sceAppInstUtilAppInstallPkg", g_appInstallPkg);
+        ResolveSym(appMod, "sceAppInstUtilAppPrepareOverwritePkg", g_appPrepareOverwrite);
         if (g_appInit) {
             int rc = g_appInit();
             g_appInstReady = (rc == 0);
@@ -462,6 +468,57 @@ bool InstallerLaunchTitle(const std::string& titleId, std::string& outError) {
 #else
     (void)titleId;
     outError.clear();
+    return true;
+#endif
+}
+
+bool InstallerOverwriteLocal(const std::string& localPkgPath, const std::string& expectedTitleId, std::string& outMessage) {
+    outMessage.clear();
+    struct stat st{};
+    if (stat(localPkgPath.c_str(), &st) != 0 || st.st_size <= 0) {
+        outMessage = "Local package not found: " + localPkgPath;
+        return false;
+    }
+    if (!IsValidPkgMagic(localPkgPath)) {
+        outMessage = "Invalid package header (expected \\x7FCNT)";
+        return false;
+    }
+#ifdef __ORBIS__
+    std::lock_guard<std::mutex> lock(g_instMutex);
+    if (!g_appInstReady || !g_appInstallPkg || !g_appPrepareOverwrite) {
+        outMessage = "AppInstUtil overwrite install is unavailable";
+        return false;
+    }
+    if (!expectedTitleId.empty() && g_appTitleFromPkg) {
+        char title[32]{};
+        int isApp = 0;
+        const int trc = g_appTitleFromPkg(localPkgPath.c_str(), title, &isApp);
+        if (trc != 0 || expectedTitleId != title) {
+            LogMessage(LogLevel::Warn, "Overwrite install: title mismatch rc=%s tid=%s",
+                       FormatHexCode(trc).c_str(), title);
+            outMessage = std::string("Package title id does not match (") + title + ")";
+            return false;
+        }
+    }
+    int rc = g_appPrepareOverwrite(localPkgPath.c_str());
+    LogMessage(rc == 0 ? LogLevel::Info : LogLevel::Warn,
+               "sceAppInstUtilAppPrepareOverwritePkg(%s) -> %s", localPkgPath.c_str(), FormatHexCode(rc).c_str());
+    if (rc != 0) {
+        outMessage = "Prepare overwrite failed (" + FormatHexCode(rc) + ")";
+        return false;
+    }
+    rc = g_appInstallPkg(localPkgPath.c_str(), nullptr);
+    LogMessage(rc == 0 ? LogLevel::Info : LogLevel::Warn,
+               "sceAppInstUtilAppInstallPkg(%s) -> %s", localPkgPath.c_str(), FormatHexCode(rc).c_str());
+    if (rc != 0) {
+        outMessage = "Install package failed (" + FormatHexCode(rc) + ")";
+        return false;
+    }
+    outMessage = "Installed over the current app (no reinstall)";
+    return true;
+#else
+    (void)expectedTitleId;
+    outMessage = "Host simulated overwrite install";
     return true;
 #endif
 }
