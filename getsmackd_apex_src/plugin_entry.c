@@ -51,10 +51,175 @@ static char             g_pending_title[16];
 static uint32_t         g_trace_frames          = 0;
 static uint32_t         g_trace_regbufs         = 0;
 
+typedef void (*fn_vgui_paint_t)(void* this_ptr, int32_t mode, uintptr_t a2, uintptr_t a3);
+typedef void (*fn_vgui_get_screen_t)(void* surf, int32_t* out_w, int32_t* out_h);
+typedef uint64_t (*fn_vgui_get_font_t)(void* surf);
+
+static uintptr_t*      g_vgui_paint_slot       = NULL;
+static uintptr_t       g_vgui_paint_orig_addr  = 0;
+static int             g_vgui_hook_installed   = 0;
+static volatile int    g_vgui_in_paint         = 0;
+static uint32_t        g_vgui_trace_frames     = 0;
+
 void apex_menu_render_frame(uint64_t now_us);
 
 typedef int32_t (*sce_vo_reg_bufs_t)(int32_t handle, int32_t startIndex, void* const* addresses, int32_t bufferNum, const void* attribute);
 typedef int32_t (*sce_vo_submit_flip_t)(int32_t handle, int32_t bufferIndex, int32_t flipMode, int64_t flipArg);
+
+static void render_tick_on_vgui(void* surf, uint32_t width, uint32_t height, uint16_t default_font) {
+    if (!g_overlay_started || !surf) return;
+
+    int trace = (g_vgui_trace_frames < 3u);
+    if (trace) {
+        char fmsg[96];
+        snprintf(fmsg, sizeof(fmsg), "frame=%u w=%u h=%u font=%u surf=0x%llX",
+                 (unsigned)g_vgui_trace_frames, (unsigned)width, (unsigned)height,
+                 (unsigned)default_font, (unsigned long long)(uintptr_t)surf);
+        apex_crashlog_step("VGUI_FRAME_ENTER", fmsg);
+    }
+
+    uint64_t now = sceKernelGetProcessTime();
+    float dt = (g_last_frame_us > 0 && now > g_last_frame_us)
+             ? (float)(now - g_last_frame_us) * 1e-6f : (1.0f / 60.0f);
+    g_last_frame_us = now;
+    g_apex_frame_count++;
+    g_apex_telem.hook_frames = g_apex_frame_count;
+
+    apex_pad_poll_and_dispatch(now);
+    apex_http_start_or_poll(now);
+
+    char bind_lbl[48];
+    apex_pad_format_combo(g_apex.menu_bind_mask, bind_lbl, sizeof(bind_lbl));
+    apex_notify_boot_sequence_tick(now, bind_lbl, g_apex_telem.title_id, g_apex_telem.offsets_verified);
+
+    apex_bridge_begin_frame(width > 0 ? width : 1920u, height > 0 ? height : 1080u, dt);
+    apex_features_tick(now, apex_pad_get_held_mask());
+    apex_menu_render_frame(now);
+    apex_bridge_end_frame_vgui(g_pending_base, surf, default_font);
+
+    if (trace) {
+        apex_crashlog_step("VGUI_FRAME_EXIT", "");
+        g_vgui_trace_frames++;
+    }
+}
+
+static void hook_engine_vgui_paint(void* this_ptr, int32_t mode, uintptr_t a2, uintptr_t a3) {
+    fn_vgui_paint_t orig = (fn_vgui_paint_t)(uintptr_t)g_vgui_paint_orig_addr;
+    if (orig) {
+        orig(this_ptr, mode, a2, a3);
+    }
+
+    if (!g_overlay_started || g_worker_stop || !g_pending_base) return;
+
+    uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
+    if (ret_addr != g_pending_base + APX_RVA_VGUI_PAINT_RET_ADDR) return;
+
+    if (__sync_lock_test_and_set(&g_vgui_in_paint, 1) != 0) return;
+
+    void* surf = NULL;
+    if (apex_safe_read((const void*)(g_pending_base + APX_RVA_VGUI_SURFACE_PTR), &surf, sizeof(surf)) &&
+        apex_is_valid_ptr(surf)) {
+        int32_t saved_x = 0, saved_y = 0;
+        float   saved_a = 1.0f;
+        uint8_t* sp = (uint8_t*)surf;
+        apex_safe_read(sp + 0x10u, &saved_x, sizeof(saved_x));
+        apex_safe_read(sp + 0x14u, &saved_y, sizeof(saved_y));
+        apex_safe_read(sp + 0x18u, &saved_a, sizeof(saved_a));
+
+        int32_t zero = 0;
+        float   one  = 1.0f;
+        apex_safe_write_rw(sp + 0x10u, &zero, sizeof(zero));
+        apex_safe_write_rw(sp + 0x14u, &zero, sizeof(zero));
+        apex_safe_write_rw(sp + 0x18u, &one,  sizeof(one));
+
+        int32_t sw = 0, sh = 0;
+        apex_safe_read((const void*)(g_pending_base + APX_RVA_VGUI_SCREEN_W), &sw, sizeof(sw));
+        apex_safe_read((const void*)(g_pending_base + APX_RVA_VGUI_SCREEN_H), &sh, sizeof(sh));
+        if (sw < 640 || sw > 3840 || sh < 480 || sh > 2160) {
+            fn_vgui_get_screen_t fn_gs = NULL;
+            if (apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_GET_SCREEN_SIZE), &fn_gs, sizeof(fn_gs)) &&
+                apex_is_valid_ptr((const void*)fn_gs)) {
+                fn_gs(surf, &sw, &sh);
+            }
+            if (sw < 640 || sw > 3840 || sh < 480 || sh > 2160) {
+                sw = 1920;
+                sh = 1080;
+            }
+        }
+
+        uint16_t def_font = 0;
+        fn_vgui_get_font_t fn_gf = NULL;
+        if (apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_GET_DEFAULT_FONT), &fn_gf, sizeof(fn_gf)) &&
+            apex_is_valid_ptr((const void*)fn_gf)) {
+            def_font = (uint16_t)(fn_gf(surf) & 0xFFFFu);
+        }
+
+        render_tick_on_vgui(surf, (uint32_t)sw, (uint32_t)sh, def_font);
+
+        apex_safe_write_rw(sp + 0x10u, &saved_x, sizeof(saved_x));
+        apex_safe_write_rw(sp + 0x14u, &saved_y, sizeof(saved_y));
+        apex_safe_write_rw(sp + 0x18u, &saved_a, sizeof(saved_a));
+    }
+
+    __sync_lock_release(&g_vgui_in_paint);
+}
+
+static int install_vgui_paint_hook(int log_probe) {
+    if (g_vgui_hook_installed) return 0;
+    if (!g_pending_base) return -1;
+
+    uintptr_t slot_addr = g_pending_base + APX_RVA_VGUI_PAINT_SLOT;
+    uintptr_t expected  = g_pending_base + APX_RVA_VGUI_PAINT_EXPECTED;
+    uintptr_t cur_fn    = 0;
+    uintptr_t cvar_ptr  = 0;
+    void*     surf_ptr  = NULL;
+
+    int ok_slot = apex_safe_read((const void*)slot_addr, &cur_fn, sizeof(cur_fn));
+    int ok_cvar = apex_safe_read((const void*)(g_pending_base + APX_RVA_VGUI_CVAR_CHECK_PTR), &cvar_ptr, sizeof(cvar_ptr));
+    int ok_surf = apex_safe_read((const void*)(g_pending_base + APX_RVA_VGUI_SURFACE_PTR), &surf_ptr, sizeof(surf_ptr));
+
+    if (log_probe) {
+        char pbuf[160];
+        snprintf(pbuf, sizeof(pbuf), "slot=0x%llX(ok=%d) exp=0x%llX cvar=0x%llX(ok=%d) surf=0x%llX(ok=%d)",
+                 (unsigned long long)cur_fn, ok_slot,
+                 (unsigned long long)expected,
+                 (unsigned long long)cvar_ptr, ok_cvar,
+                 (unsigned long long)(uintptr_t)surf_ptr, ok_surf);
+        apex_crashlog_step("VGUI_PROBE", pbuf);
+    }
+
+    if (!ok_slot || cur_fn != expected || !ok_surf || !apex_is_valid_ptr(surf_ptr)) {
+        return -1;
+    }
+
+    uintptr_t page = slot_addr & ~(uintptr_t)0x3FFFull;
+    if (sceKernelMprotect((const void*)page, 0x4000, 7) != 0) {
+        apex_crashlog_step("VGUI_MPROTECT_FAIL", "");
+        return -1;
+    }
+
+    uintptr_t* slot = (uintptr_t*)slot_addr;
+    uintptr_t prev = __sync_val_compare_and_swap(slot, expected, (uintptr_t)hook_engine_vgui_paint);
+    if (prev != expected) {
+        apex_crashlog_step("VGUI_CAS_FAIL", "");
+        return -1;
+    }
+
+    g_vgui_paint_slot      = slot;
+    g_vgui_paint_orig_addr = expected;
+    g_vgui_hook_installed  = 1;
+    apex_crashlog_step("VGUI_HOOK_OK", "EngineVGui::Paint hooked");
+    return 0;
+}
+
+static void remove_vgui_paint_hook(void) {
+    if (g_vgui_hook_installed && g_vgui_paint_slot) {
+        uintptr_t page = ((uintptr_t)g_vgui_paint_slot) & ~(uintptr_t)0x3FFFull;
+        sceKernelMprotect((const void*)page, 0x4000, 7);
+        __sync_val_compare_and_swap(g_vgui_paint_slot, (uintptr_t)hook_engine_vgui_paint, g_vgui_paint_orig_addr);
+        g_vgui_hook_installed = 0;
+    }
+}
 
 static void render_tick_on_surface(void* surface_addr, uint32_t width, uint32_t height, uint32_t pitch, int32_t tiling) {
     if (!g_overlay_started) return;
@@ -227,6 +392,7 @@ static void* apex_worker_thread(void* arg) {
 
     apex_crashlog_step("W3_PAD_INIT", "");
     apex_pad_init();
+    apex_pad_install_hooks();
 
     apex_crashlog_step("W4_BRIDGE_SETUP", "");
     apex_bridge_setup();
@@ -245,13 +411,18 @@ static void* apex_worker_thread(void* arg) {
 
     apex_crashlog_step("W7_VTABLE_HOOKS", "");
     apex_install_game_vtable_hooks();
+    install_vgui_paint_hook(1);
     install_video_hooks();
     apex_crashlog_step("W9_WATCHDOG_ENTER", "");
 
-    // Watchdog loop drives notifications & pad polling if flip hook isn't invoked by title
+    // Watchdog loop retries VGUI hook + drives notifications & fallback pad polling
     uint64_t prev_frames = g_apex_frame_count;
+    uint32_t retry_ticks = 0;
     while (!g_worker_stop) {
         sceKernelUsleep(16000);
+        if (!g_vgui_hook_installed && (++retry_ticks % 30u) == 0u) {
+            install_vgui_paint_hook(retry_ticks <= 90u ? 1 : 0);
+        }
         if (g_apex_frame_count == prev_frames) {
             uint64_t t = sceKernelGetProcessTime();
             char bind_lbl[48];
@@ -329,6 +500,7 @@ attr_public int32_t plugin_unload(int32_t argc, const char* argv[]) {
     (void)argv;
     apex_crashlog_step("UNLOAD_ENTER", "");
     g_worker_stop = 1;
+    remove_vgui_paint_hook();
     remove_video_hooks();
     apex_features_shutdown();
     if (g_overlay_started) {

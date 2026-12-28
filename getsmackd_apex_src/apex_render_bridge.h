@@ -13,7 +13,8 @@ extern "C" {
 typedef enum ApexRenderBackend {
     APEX_BACKEND_NONE = 0,
     APEX_BACKEND_SOFTWARE_FB = 1,
-    APEX_BACKEND_GNM_HOOK = 2
+    APEX_BACKEND_GNM_HOOK = 2,
+    APEX_BACKEND_VGUI_SURFACE = 3
 } ApexRenderBackend;
 
 int  apex_bridge_setup(void);
@@ -24,6 +25,7 @@ float apex_bridge_dpi_scale(void);
 
 void apex_bridge_begin_frame(uint32_t width, uint32_t height, float delta_sec);
 void apex_bridge_end_frame(void* video_surface_addr, uint32_t pitch_px);
+void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t default_font);
 
 // Direct ImDrawList overlay helpers (ABGR uint32)
 void apex_overlay_line(float x1, float y1, float x2, float y2, uint32_t abgr, float thickness);

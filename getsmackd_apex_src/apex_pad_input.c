@@ -5,6 +5,7 @@
 #include "apex_state.h"
 #include "apex_notify.h"
 #include "apex_offsets.h"
+#include "apex_crashlog.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -39,28 +40,36 @@ typedef int32_t (*fn_user_get_initial_t)(OrbisUserServiceUserId* userId);
 typedef int32_t (*fn_pad_get_handle_t)(OrbisUserServiceUserId userId, int32_t type, int32_t index);
 typedef int32_t (*fn_pad_open_t)(OrbisUserServiceUserId userId, int32_t type, int32_t index, const void* param);
 typedef int32_t (*fn_pad_read_state_t)(int32_t handle, OrbisPadData* data);
+typedef int32_t (*fn_pad_read_t)(int32_t handle, OrbisPadData* data, int32_t count);
 
 static fn_user_get_initial_t p_sceUserServiceGetInitialUser = NULL;
 static fn_pad_get_handle_t   p_scePadGetHandle              = NULL;
 static fn_pad_open_t         p_scePadOpen                   = NULL;
 static fn_pad_read_state_t   p_scePadReadState              = NULL;
+static fn_pad_read_t         p_scePadRead                   = NULL;
 static void*                 p_scePadReadState_addr         = NULL;
+static void*                 p_scePadRead_addr              = NULL;
 
-static Detour g_pad_detour;
-static int    g_pad_state_hooked = 0;
+static Detour   g_pad_detour;
+static Detour   g_pad_read_detour;
+static int      g_pad_state_hooked = 0;
+static int      g_pad_read_hooked  = 0;
+static uint64_t g_last_hook_feed_us = 0;
 
 static void ensure_pad_apis(void) {
     if (!p_sceUserServiceGetInitialUser) {
         int32_t us = sceKernelLoadStartModule("libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
         if (us >= 0) sceKernelDlsym(us, "sceUserServiceGetInitialUser", (void**)&p_sceUserServiceGetInitialUser);
     }
-    if (!p_scePadReadState) {
+    if (!p_scePadReadState || !p_scePadRead) {
         int32_t pm = sceKernelLoadStartModule("libScePad.sprx", 0, NULL, 0, NULL, NULL);
         if (pm >= 0) {
             sceKernelDlsym(pm, "scePadGetHandle", (void**)&p_scePadGetHandle);
             sceKernelDlsym(pm, "scePadOpen", (void**)&p_scePadOpen);
             sceKernelDlsym(pm, "scePadReadState", &p_scePadReadState_addr);
+            sceKernelDlsym(pm, "scePadRead", &p_scePadRead_addr);
             p_scePadReadState = (fn_pad_read_state_t)p_scePadReadState_addr;
+            p_scePadRead      = (fn_pad_read_t)p_scePadRead_addr;
         }
     }
 }
@@ -69,19 +78,43 @@ static int32_t hook_scePadReadState(int32_t handle, OrbisPadData* data) {
     int32_t rc = Detour_Stub(&g_pad_detour, fn_pad_read_state_t, handle, data);
     if (rc == 0 && data) {
         uint64_t now = sceKernelGetProcessTime();
+        if (g_pad_handle < 0 && handle >= 0) g_pad_handle = handle;
+        g_last_hook_feed_us = now;
         apex_pad_feed_sample(data->buttons, data->leftStick.x, data->leftStick.y,
                              data->analogButtons.l2, data->analogButtons.r2, now);
     }
     return rc;
 }
 
+static int32_t hook_scePadRead(int32_t handle, OrbisPadData* data, int32_t count) {
+    int32_t rc = Detour_Stub(&g_pad_read_detour, fn_pad_read_t, handle, data, count);
+    if (rc > 0 && data) {
+        uint64_t now = sceKernelGetProcessTime();
+        if (g_pad_handle < 0 && handle >= 0) g_pad_handle = handle;
+        g_last_hook_feed_us = now;
+        apex_pad_feed_sample(data[0].buttons, data[0].leftStick.x, data[0].leftStick.y,
+                             data[0].analogButtons.l2, data[0].analogButtons.r2, now);
+    }
+    return rc;
+}
+
 int apex_pad_install_hooks(void) {
-    if (g_pad_state_hooked) return 0;
     ensure_pad_apis();
-    if (p_scePadReadState_addr) {
+    if (!g_pad_state_hooked && p_scePadReadState_addr) {
         Detour_Construct(&g_pad_detour, DetourMode_x64);
         Detour_DetourFunction(&g_pad_detour, (uint64_t)(uintptr_t)p_scePadReadState_addr, (void*)hook_scePadReadState);
         g_pad_state_hooked = 1;
+    }
+    if (!g_pad_read_hooked && p_scePadRead_addr) {
+        Detour_Construct(&g_pad_read_detour, DetourMode_x64);
+        Detour_DetourFunction(&g_pad_read_detour, (uint64_t)(uintptr_t)p_scePadRead_addr, (void*)hook_scePadRead);
+        g_pad_read_hooked = 1;
+    }
+    if (g_pad_state_hooked || g_pad_read_hooked) {
+        char pmsg[64];
+        snprintf(pmsg, sizeof(pmsg), "readState=%d read=%d handle=%d",
+                 g_pad_state_hooked, g_pad_read_hooked, (int)g_pad_handle);
+        apex_crashlog_step("PAD_HOOKS", pmsg);
         return 0;
     }
     return -1;
@@ -92,6 +125,11 @@ void apex_pad_remove_hooks(void) {
         Detour_RestoreFunction(&g_pad_detour);
         Detour_Destroy(&g_pad_detour);
         g_pad_state_hooked = 0;
+    }
+    if (g_pad_read_hooked) {
+        Detour_RestoreFunction(&g_pad_read_detour);
+        Detour_Destroy(&g_pad_read_detour);
+        g_pad_read_hooked = 0;
     }
 }
 
@@ -178,6 +216,9 @@ void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t 
             g_combo_armed    = 1;
             g_last_toggle_us = now_us;
             g_apex.menu_open = !g_apex.menu_open;
+            char mmsg[48];
+            snprintf(mmsg, sizeof(mmsg), "open=%d bind=0x%X", (int)g_apex.menu_open, (unsigned)bind);
+            apex_crashlog_step("PAD_MENU_TOGGLE", mmsg);
         }
     } else {
         g_combo_armed = 0;
@@ -200,6 +241,10 @@ void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t 
 }
 
 void apex_pad_poll_and_dispatch(uint64_t now_us) {
+    if ((g_pad_state_hooked || g_pad_read_hooked) &&
+        g_last_hook_feed_us > 0 && (now_us - g_last_hook_feed_us) < 150000ULL) {
+        return;
+    }
     if (g_pad_handle < 0) {
         apex_pad_init();
         if (g_pad_handle < 0) return;

@@ -259,6 +259,245 @@ void apex_bridge_end_frame(void* video_surface_addr, uint32_t pitch_px) {
     }
 }
 
+typedef void (*fn_vgui_set_color_t)(void* surf, int r, int g, int b, int a);
+typedef void (*fn_vgui_rect_t)(void* surf, int x0, int y0, int x1, int y1);
+typedef void (*fn_vgui_line_t)(void* surf, int x0, int y0, int x1, int y1);
+
+struct VguiSurfaceApi {
+    void*               surf;
+    fn_vgui_set_color_t set_color;
+    fn_vgui_rect_t      filled_rect;
+    uint32_t            cached_col;
+    int                 has_col;
+};
+
+static inline void vgui_set_color(VguiSurfaceApi* api, uint32_t col_abgr) {
+    if (!api->has_col || api->cached_col != col_abgr) {
+        api->cached_col = col_abgr;
+        api->has_col = 1;
+        api->set_color(api->surf,
+            (int)(col_abgr & 0xFFu),
+            (int)((col_abgr >> 8) & 0xFFu),
+            (int)((col_abgr >> 16) & 0xFFu),
+            (int)((col_abgr >> 24) & 0xFFu));
+    }
+}
+
+static inline void vgui_fill_rect(VguiSurfaceApi* api, int x0, int y0, int x1, int y1, uint32_t col_abgr) {
+    uint8_t a = (uint8_t)((col_abgr >> 24) & 0xFFu);
+    if (a < 4 || x1 <= x0 || y1 <= y0) return;
+    vgui_set_color(api, col_abgr);
+    api->filled_rect(api->surf, x0, y0, x1, y1);
+}
+
+static bool is_axis_aligned_quad(
+    const ImDrawVert& a0, const ImDrawVert& a1, const ImDrawVert& a2,
+    const ImDrawVert& b0, const ImDrawVert& b1, const ImDrawVert& b2,
+    float& x0, float& y0, float& x1, float& y1,
+    float& u0, float& v0, float& u1, float& v1,
+    bool& uniform_col) {
+    const ImDrawVert* vs[6] = { &a0, &a1, &a2, &b0, &b1, &b2 };
+    uint32_t c0 = a0.col;
+    uniform_col = true;
+    x0 = x1 = a0.pos.x;
+    y0 = y1 = a0.pos.y;
+    u0 = u1 = a0.uv.x;
+    v0 = v1 = a0.uv.y;
+    for (int i = 1; i < 6; ++i) {
+        if (vs[i]->col != c0) uniform_col = false;
+        if (vs[i]->pos.x < x0) x0 = vs[i]->pos.x;
+        if (vs[i]->pos.x > x1) x1 = vs[i]->pos.x;
+        if (vs[i]->pos.y < y0) y0 = vs[i]->pos.y;
+        if (vs[i]->pos.y > y1) y1 = vs[i]->pos.y;
+        if (vs[i]->uv.x  < u0) u0 = vs[i]->uv.x;
+        if (vs[i]->uv.x  > u1) u1 = vs[i]->uv.x;
+        if (vs[i]->uv.y  < v0) v0 = vs[i]->uv.y;
+        if (vs[i]->uv.y  > v1) v1 = vs[i]->uv.y;
+    }
+    for (int i = 0; i < 6; ++i) {
+        bool x_edge = (fabsf(vs[i]->pos.x - x0) < 0.05f) || (fabsf(vs[i]->pos.x - x1) < 0.05f);
+        bool y_edge = (fabsf(vs[i]->pos.y - y0) < 0.05f) || (fabsf(vs[i]->pos.y - y1) < 0.05f);
+        if (!x_edge || !y_edge) return false;
+    }
+    return (x1 - x0) >= 0.5f && (y1 - y0) >= 0.5f;
+}
+
+static void vgui_draw_textured_quad(
+    VguiSurfaceApi* api,
+    int cx0, int cy0, int cx1, int cy1,
+    float x0, float y0, float x1, float y1,
+    float u0, float v0, float u1, float v1,
+    uint32_t col_abgr) {
+    if (!g_atlas_rgba || g_atlas_w <= 0 || g_atlas_h <= 0) return;
+    int ix0 = (int)floorf(x0); if (ix0 < cx0) ix0 = cx0;
+    int iy0 = (int)floorf(y0); if (iy0 < cy0) iy0 = cy0;
+    int ix1 = (int)ceilf (x1); if (ix1 > cx1) ix1 = cx1;
+    int iy1 = (int)ceilf (y1); if (iy1 > cy1) iy1 = cy1;
+    if (ix1 <= ix0 || iy1 <= iy0) return;
+
+    float inv_w = 1.0f / (x1 - x0);
+    float inv_h = 1.0f / (y1 - y0);
+    uint8_t base_a = (uint8_t)((col_abgr >> 24) & 0xFFu);
+    uint32_t rgb = col_abgr & 0x00FFFFFFu;
+
+    for (int y = iy0; y < iy1; ++y) {
+        float fy = ((float)y + 0.5f - y0) * inv_h;
+        float v  = v0 + (v1 - v0) * fy;
+        int ty = (int)(v * (float)g_atlas_h);
+        if (ty < 0 || ty >= g_atlas_h) continue;
+        const uint8_t* row_tp = g_atlas_rgba + (size_t)ty * (size_t)g_atlas_w * 4u;
+
+        int run_start = -1;
+        uint32_t run_col = 0;
+        for (int x = ix0; x < ix1; ++x) {
+            float fx = ((float)x + 0.5f - x0) * inv_w;
+            float u  = u0 + (u1 - u0) * fx;
+            int tx = (int)(u * (float)g_atlas_w);
+            uint8_t ta = (tx >= 0 && tx < g_atlas_w) ? row_tp[(size_t)tx * 4u + 3u] : 0;
+            uint8_t eff_a = (uint8_t)(((uint32_t)base_a * (uint32_t)ta) / 255u);
+            if (eff_a >= 36u) {
+                uint8_t q_a = (eff_a > 210u) ? base_a : (uint8_t)((eff_a + 16u) & 0xE0u);
+                if (q_a < 40u) q_a = 40u;
+                uint32_t pcol = ((uint32_t)q_a << 24) | rgb;
+                if (run_start < 0) {
+                    run_start = x;
+                    run_col   = pcol;
+                } else if (pcol != run_col) {
+                    vgui_fill_rect(api, run_start, y, x, y + 1, run_col);
+                    run_start = x;
+                    run_col   = pcol;
+                }
+            } else if (run_start >= 0) {
+                vgui_fill_rect(api, run_start, y, x, y + 1, run_col);
+                run_start = -1;
+            }
+        }
+        if (run_start >= 0) {
+            vgui_fill_rect(api, run_start, y, ix1, y + 1, run_col);
+        }
+    }
+}
+
+static void vgui_draw_solid_triangle(
+    VguiSurfaceApi* api,
+    int cx0, int cy0, int cx1, int cy1,
+    const ImDrawVert& v0, const ImDrawVert& v1, const ImDrawVert& v2) {
+    int y_min = (int)floorf(fminf(v0.pos.y, fminf(v1.pos.y, v2.pos.y)));
+    int y_max = (int)ceilf (fmaxf(v0.pos.y, fmaxf(v1.pos.y, v2.pos.y)));
+    if (y_min < cy0) y_min = cy0;
+    if (y_max > cy1) y_max = cy1;
+    if (y_min >= y_max) return;
+
+    const ImVec2 p[3] = { v0.pos, v1.pos, v2.pos };
+    for (int y = y_min; y < y_max; ++y) {
+        float sy = (float)y + 0.5f;
+        float min_x = 1e9f, max_x = -1e9f;
+        int hits = 0;
+        for (int e = 0; e < 3; ++e) {
+            ImVec2 a = p[e];
+            ImVec2 b = p[(e + 1) % 3];
+            if ((a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy)) {
+                float ix = a.x + ((sy - a.y) / (b.y - a.y)) * (b.x - a.x);
+                if (ix < min_x) min_x = ix;
+                if (ix > max_x) max_x = ix;
+                hits++;
+            }
+        }
+        if (hits >= 2) {
+            int ix0 = (int)floorf(min_x); if (ix0 < cx0) ix0 = cx0;
+            int ix1 = (int)ceilf (max_x); if (ix1 > cx1) ix1 = cx1;
+            if (ix1 > ix0) vgui_fill_rect(api, ix0, y, ix1, y + 1, v0.col);
+        }
+    }
+}
+
+void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t default_font) {
+    (void)default_font;
+    if (!g_ready || !apex_is_valid_ptr(surf) || !apex_is_valid_ptr((const void*)eboot_base)) return;
+
+    ImGui::Render();
+    ImDrawData* dd = ImGui::GetDrawData();
+    if (!dd) return;
+
+    fn_vgui_set_color_t fn_col  = nullptr;
+    fn_vgui_rect_t      fn_rect = nullptr;
+    if (!apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_SET_COLOR), &fn_col, sizeof(fn_col)) ||
+        !apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FILLED_RECT), &fn_rect, sizeof(fn_rect))) {
+        return;
+    }
+    if (!apex_is_valid_ptr((const void*)fn_col) || !apex_is_valid_ptr((const void*)fn_rect)) return;
+
+    VguiSurfaceApi api{ surf, fn_col, fn_rect, 0u, 0 };
+    g_backend = APEX_BACKEND_VGUI_SURFACE;
+    snprintf(g_status, sizeof(g_status), "VGUI Active");
+
+    ImVec2 wp = ImGui::GetIO().Fonts->TexUvWhitePixel;
+    int fb_w = (int)g_apex_screen_w;
+    int fb_h = (int)g_apex_screen_h;
+
+    for (int n = 0; n < dd->CmdListsCount; ++n) {
+        const ImDrawList* cl = dd->CmdLists[n];
+        for (int cmd_i = 0; cmd_i < cl->CmdBuffer.Size; ++cmd_i) {
+            const ImDrawCmd& cmd = cl->CmdBuffer[cmd_i];
+            if (cmd.UserCallback) {
+                cmd.UserCallback(cl, &cmd);
+                continue;
+            }
+            int cx0 = (int)cmd.ClipRect.x; if (cx0 < 0) cx0 = 0;
+            int cy0 = (int)cmd.ClipRect.y; if (cy0 < 0) cy0 = 0;
+            int cx1 = (int)cmd.ClipRect.z; if (cx1 > fb_w) cx1 = fb_w;
+            int cy1 = (int)cmd.ClipRect.w; if (cy1 > fb_h) cy1 = fb_h;
+            if (cx1 <= cx0 || cy1 <= cy0) continue;
+
+            for (unsigned int idx = 0; idx + 2 < cmd.ElemCount; ) {
+                const ImDrawVert& v0 = cl->VtxBuffer[cmd.VtxOffset + cl->IdxBuffer[cmd.IdxOffset + idx + 0]];
+                const ImDrawVert& v1 = cl->VtxBuffer[cmd.VtxOffset + cl->IdxBuffer[cmd.IdxOffset + idx + 1]];
+                const ImDrawVert& v2 = cl->VtxBuffer[cmd.VtxOffset + cl->IdxBuffer[cmd.IdxOffset + idx + 2]];
+
+                if (idx + 5 < cmd.ElemCount) {
+                    const ImDrawVert& w0 = cl->VtxBuffer[cmd.VtxOffset + cl->IdxBuffer[cmd.IdxOffset + idx + 3]];
+                    const ImDrawVert& w1 = cl->VtxBuffer[cmd.VtxOffset + cl->IdxBuffer[cmd.IdxOffset + idx + 4]];
+                    const ImDrawVert& w2 = cl->VtxBuffer[cmd.VtxOffset + cl->IdxBuffer[cmd.IdxOffset + idx + 5]];
+                    float qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1;
+                    bool uniform = false;
+                    if (is_axis_aligned_quad(v0, v1, v2, w0, w1, w2, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, uniform) && uniform) {
+                        bool white = (fabsf(qu0 - wp.x) < 0.004f && fabsf(qu1 - wp.x) < 0.004f &&
+                                      fabsf(qv0 - wp.y) < 0.004f && fabsf(qv1 - wp.y) < 0.004f);
+                        if (white) {
+                            int rx0 = (int)floorf(qx0 + 0.25f); if (rx0 < cx0) rx0 = cx0;
+                            int ry0 = (int)floorf(qy0 + 0.25f); if (ry0 < cy0) ry0 = cy0;
+                            int rx1 = (int)ceilf (qx1 - 0.25f); if (rx1 > cx1) rx1 = cx1;
+                            int ry1 = (int)ceilf (qy1 - 0.25f); if (ry1 > cy1) ry1 = cy1;
+                            vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
+                        } else {
+                            vgui_draw_textured_quad(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
+                        }
+                        idx += 6;
+                        continue;
+                    }
+                }
+
+                bool white_tri = (fabsf(v0.uv.x - wp.x) < 0.004f && fabsf(v1.uv.x - wp.x) < 0.004f && fabsf(v2.uv.x - wp.x) < 0.004f &&
+                                  fabsf(v0.uv.y - wp.y) < 0.004f && fabsf(v1.uv.y - wp.y) < 0.004f && fabsf(v2.uv.y - wp.y) < 0.004f);
+                if (white_tri) {
+                    vgui_draw_solid_triangle(&api, cx0, cy0, cx1, cy1, v0, v1, v2);
+                } else if (g_atlas_rgba && g_atlas_w > 0 && g_atlas_h > 0) {
+                    float tx0 = fminf(v0.pos.x, fminf(v1.pos.x, v2.pos.x));
+                    float tx1 = fmaxf(v0.pos.x, fmaxf(v1.pos.x, v2.pos.x));
+                    float ty0 = fminf(v0.pos.y, fminf(v1.pos.y, v2.pos.y));
+                    float ty1 = fmaxf(v0.pos.y, fmaxf(v1.pos.y, v2.pos.y));
+                    float tu0 = fminf(v0.uv.x,  fminf(v1.uv.x,  v2.uv.x));
+                    float tu1 = fmaxf(v0.uv.x,  fmaxf(v1.uv.x,  v2.uv.x));
+                    float tv0 = fminf(v0.uv.y,  fminf(v1.uv.y,  v2.uv.y));
+                    float tv1 = fmaxf(v0.uv.y,  fmaxf(v1.uv.y,  v2.uv.y));
+                    vgui_draw_textured_quad(&api, cx0, cy0, cx1, cy1, tx0, ty0, tx1, ty1, tu0, tv0, tu1, tv1, v0.col);
+                }
+                idx += 3;
+            }
+        }
+    }
+}
+
 void apex_overlay_line(float x1, float y1, float x2, float y2, uint32_t abgr, float thickness) {
     if (!g_ready) return;
     ImGui::GetBackgroundDrawList()->AddLine(ImVec2(x1, y1), ImVec2(x2, y2), abgr, thickness);
