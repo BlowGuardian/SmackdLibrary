@@ -211,8 +211,8 @@ jobs:
         with:
           name: SmackdModLoader-pkg
           path: |
-            dist/SmackdModLoader_v01.35.pkg
-            dist/SmackdModLoader_v01.35.pkg.sha256
+            dist/SmackdModLoader_v01.36.pkg
+            dist/SmackdModLoader_v01.36.pkg.sha256
             modloader/relaunch/relaunch.elf
             smackdfpsunlock/build/SmackdFPSUnlock.prx
             smackdfpsunlock/build/SmackdFPSUnlock.elf

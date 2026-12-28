@@ -126,7 +126,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.35";
+constexpr const char* kAppVersion = "01.36";
 constexpr const char* kLoaderTitleId = "SMKD00003";
 
 uint32_t ModeColor(const std::string& mode) {
@@ -205,93 +205,10 @@ std::mutex gUpdMutex;
 UpdateShared gUpd;
 
 #ifdef __ORBIS__
-// ---- relaunch helper (GoldHEN PayLoader) ----
-// After an in-place update the new version must start with no app open. This app sends a
-// small helper ELF (assets/relaunch.elf) to GoldHEN's PayLoader on 127.0.0.1:9090 and then
-// closes itself. GoldHEN runs the helper in a system process, which stays alive; the helper
-// waits until this app is fully closed, then opens the new version.
-// The ELF is read from the PKG before the sandbox escape (after it, /app0 is gone).
-std::string gHelperElf;
-constexpr const char* kHelperDir = "/data/GetSmackd";
-
-bool TryHelperLaunch(const std::string& titleId, std::string& outDetail) {
-    const std::string reqPath = std::string(kHelperDir) + "/relaunch.txt";
-    const std::string ackPath = std::string(kHelperDir) + "/relaunch.ack";
-    // A stale answer from an older try must never count.
-    unlink(ackPath.c_str());
-
-    if (gHelperElf.size() < 64) {
-        outDetail = "helper file missing";
-        return false;
-    }
-    int32_t userId = -1;
-    if (sceUserServiceGetForegroundUser(&userId) < 0 || userId < 0) {
-        if (sceUserServiceGetInitialUser(&userId) < 0 || userId < 0) {
-            outDetail = "no active PS4 user";
-            return false;
-        }
-    }
-
-    char req[160];
-    const int reqLen = std::snprintf(req, sizeof(req), "pid=%d\nuser=%u\ntitle=%s\n",
-                                     static_cast<int>(getpid()), static_cast<unsigned>(userId),
-                                     titleId.c_str());
-    const std::string tmpPath = reqPath + ".tmp";
-    if (reqLen <= 0 || static_cast<size_t>(reqLen) >= sizeof(req) || !EnsureDirectoryTree(kHelperDir) ||
-        !WriteWholeFile(tmpPath, std::string(req, static_cast<size_t>(reqLen))) ||
-        std::rename(tmpPath.c_str(), reqPath.c_str()) != 0) {
-        outDetail = "request file write failed";
-        return false;
-    }
-
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
-        outDetail = "socket failed";
-        return false;
-    }
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(9090);
-    addr.sin_addr.s_addr = htonl(0x7F000001u); // 127.0.0.1
-    bool sent = connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
-    if (sent) {
-        size_t off = 0;
-        while (off < gHelperElf.size()) {
-            const ssize_t w = send(fd, gHelperElf.data() + off, gHelperElf.size() - off, 0);
-            if (w <= 0) {
-                sent = false;
-                break;
-            }
-            off += static_cast<size_t>(w);
-        }
-        if (sent) shutdown(fd, SHUT_WR);
-    }
-    close(fd);
-    if (!sent) {
-        outDetail = "GoldHEN PayLoader (port 9090) not reachable";
-        return false;
-    }
-
-    // Wait for the helper to confirm that it runs and found the launch function.
-    for (int i = 0; i < 60; ++i) {
-        std::string ack;
-        if (ReadWholeFile(ackPath, ack)) {
-            if (ack.find("ok=1") != std::string::npos) return true;
-            if (ack.find("ok=0") != std::string::npos) {
-                while (!ack.empty() && (ack.back() == '\n' || ack.back() == '\r')) ack.pop_back();
-                outDetail = "helper: " + ack;
-                return false;
-            }
-        }
-        sceKernelUsleep(50000);
-    }
-    outDetail = "helper did not answer";
-    return false;
-}
-
-// Close this app and keep the jailbreak until the process is gone. Restoring the sandbox
-// first can stop the exit, and the helper must still be able to open the new version after
-// this app is fully closed.
+// ---- close and relaunch ----
+// Close this app and keep the jailbreak until the process is gone, like the PS4 home-screen
+// launch tiles do: after a launch request the shell closes this app and then starts the target.
+// Restoring the sandbox first stops the exit, so it must not be called here.
 [[noreturn]] void CloseLoaderForLaunch() {
     LogMessage(LogLevel::Info, "Closing app process now");
     LogFlush();
@@ -458,6 +375,8 @@ void StartModSync(const std::vector<ml::GameEntry>& games, const ml::Paths& path
     SpawnLargeStackTask([games, paths]() { RunModSyncWork(games, paths); });
 }
 
+bool LaunchGame(const std::string& titleId, std::string& outErr);
+
 void StartUpdateDownload() {
     {
         std::lock_guard<std::mutex> lock(gUpdMutex);
@@ -542,14 +461,14 @@ void StartUpdateDownload() {
             if (InstallerInit() && InstallerOverwriteLocal(finalPath, kLoaderTitleId, overMsg)) {
                 installed = true;
                 LogMessage(LogLevel::Info, "Update installed in place (no reinstall): %s", finalPath.c_str());
-                // Start the helper now: after this app closes, the helper opens the new version.
+                // Ask the shell to start the mod loader again (new version), then close this app.
                 sceKernelUsleep(1500000);
-                std::string helperDetail;
-                if (TryHelperLaunch(kLoaderTitleId, helperDetail)) {
+                std::string relaunchErr;
+                if (LaunchGame(kLoaderTitleId, relaunchErr)) {
                     restart = true;
                     LogMessage(LogLevel::Info, "Update: new version opens automatically");
                 } else {
-                    LogMessage(LogLevel::Warn, "Update: auto-open not available (%s)", helperDetail.c_str());
+                    LogMessage(LogLevel::Warn, "Update: auto-open not available (%s)", relaunchErr.c_str());
                 }
             } else {
                 LogMessage(LogLevel::Warn, "Update in-place install failed: %s; trying BGFT", overMsg.c_str());
@@ -743,9 +662,21 @@ bool LaunchGame(const std::string& titleId, std::string& outErr) {
     param.crash_report = 0;
     param.LaunchAppCheck_flag = LaunchApp_SkipSystemUpdate;
 
+    // 0x80940010 (ALREADY_RUNNING_KILL_NEEDED): this app is the running app that must close.
+    // The launch request stays queued, the shell closes this app and then starts the target.
+    // 0x8094000C (ALREADY_RUNNING) and 0x80940011 (SUSPEND_NEEDED) are accepted too, as
+    // Itemzflow and etaHEN treat them.
+    constexpr uint32_t kAlreadyRunning = 0x8094000Cu;
+    constexpr uint32_t kAlreadyRunningSuspend = 0x80940011u;
+    constexpr uint32_t kAlreadyRunningKill = 0x80940010u;
+    auto accepted = [](int32_t rc) {
+        return rc >= 0 || static_cast<uint32_t>(rc) == kAlreadyRunning ||
+               static_cast<uint32_t>(rc) == kAlreadyRunningKill ||
+               static_cast<uint32_t>(rc) == kAlreadyRunningSuspend;
+    };
     const int32_t lncRc = sceLncUtilLaunchApp(titleId.c_str(), nullptr, &param);
-    if (lncRc >= 0) {
-        LogMessage(LogLevel::Info, "sceLncUtilLaunchApp(%s) -> 0x%08X",
+    if (accepted(lncRc)) {
+        LogMessage(LogLevel::Info, "sceLncUtilLaunchApp(%s) -> 0x%08X (closes app, then starts)",
                    titleId.c_str(), static_cast<unsigned>(lncRc));
         return true;
     }
@@ -755,8 +686,8 @@ bool LaunchGame(const std::string& titleId, std::string& outErr) {
     using FnSysLaunch = int32_t (*)(const char*, const char**, LncAppParam*);
     auto sysLaunch = reinterpret_cast<FnSysLaunch>(&sceSystemServiceLaunchApp);
     const int32_t sysRc = sysLaunch(titleId.c_str(), nullptr, &param);
-    if (sysRc >= 0) {
-        LogMessage(LogLevel::Info, "sceSystemServiceLaunchApp(%s) -> 0x%08X",
+    if (accepted(sysRc)) {
+        LogMessage(LogLevel::Info, "sceSystemServiceLaunchApp(%s) -> 0x%08X (closes app, then starts)",
                    titleId.c_str(), static_cast<unsigned>(sysRc));
         return true;
     }
@@ -1570,7 +1501,13 @@ bool HandleButton(Ui& ui, PlatformDisplay& display, Canvas& canvas, PadButton bu
         display.PresentPixels(canvas.Pixels());
         std::string err;
         if (LaunchGame(g.titleId, err)) {
+#ifdef __ORBIS__
+            // The launch is queued (0x80940010). Close now, without restoring the sandbox:
+            // the shell closes this app and then opens the game with no prompt.
+            CloseLoaderForLaunch();
+#else
             ExitApplication(0);
+#endif
         } else {
             SetStatus(ui, "ERROR: " + err, pal::kErr);
         }
@@ -1748,7 +1685,8 @@ int RunModLoader(const SystemAssets& assets) {
 
         SyncUpdateIntoUi(ui);
         {
-            // In-place update finished and the helper is ready: close now so it opens the new version.
+            // In-place update finished and the relaunch request was accepted: close now so the
+            // shell starts the new version.
             bool restart = false;
             {
                 std::lock_guard<std::mutex> lock(gUpdMutex);
@@ -1829,19 +1767,12 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "#GetSmackd Mods v01.35 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "#GetSmackd Mods v01.36 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
 #ifdef __ORBIS__
     PreloadBundledData();
-    // The relaunch helper ELF must be read now: after the sandbox escape /app0 is not reachable.
-    if (ReadWholeFile("/app0/assets/relaunch.elf", gHelperElf) && gHelperElf.size() > 64) {
-        LogMessage(LogLevel::Info, "Relaunch helper loaded (%zu bytes)", gHelperElf.size());
-    } else {
-        gHelperElf.clear();
-        LogMessage(LogLevel::Warn, "Relaunch helper missing from the package");
-    }
 #endif
 
     if (!smkd::EscapeSandbox()) {
