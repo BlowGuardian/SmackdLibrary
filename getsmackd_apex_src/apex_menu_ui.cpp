@@ -94,6 +94,9 @@ static uint32_t g_last_cursor_seq  = 0;
 static bool     g_slider_edit      = false;
 static uint32_t g_dpad_rep_btn     = 0;
 static uint64_t g_dpad_rep_next_us = 0;
+static int32_t  g_hud_drag_kind    = 0; // 0=none, 1=watermark, 2=fps_hud
+static float    g_hud_drag_ox      = 0.0f;
+static float    g_hud_drag_oy      = 0.0f;
 
 static inline uint32_t abgr_with_alpha(uint32_t c, uint8_t a) {
     return (c & 0x00FFFFFFu) | ((uint32_t)a << 24);
@@ -201,6 +204,13 @@ static void on_act_cycle_name(void) {
     idx = (idx + 1) % 4;
     snprintf(g_apex.name_spoof_text, sizeof(g_apex.name_spoof_text), "%s", kNames[idx]);
 }
+static void on_act_reset_hud(void) {
+    g_apex.watermark_x = -1.0f;
+    g_apex.watermark_y = -1.0f;
+    g_apex.fps_hud_x   = -1.0f;
+    g_apex.fps_hud_y   = -1.0f;
+    apex_toast_push(g_apex_colors.accent2, "HUD positions reset");
+}
 
 // ---------------------------------------------------------------------------
 // PlayStation Controller Button Badges, Watermark Pill, Startup Banner, Toasts
@@ -231,7 +241,7 @@ static void draw_ps_button_icon(ImDrawList* dl, float cx, float cy, float s, uin
     dl->AddText(ImVec2(cx - ts.x * 0.5f, cy - ts.y * 0.5f), IM_COL32(242, 244, 250, 255), lbl);
 }
 
-static void draw_watermark_pill(uint64_t now_us) {
+static void draw_watermark_pill(uint64_t now_us, float mx, float my, bool mouse_down, bool mouse_just_clicked, bool* click_consumed) {
     if (g_last_fps_us != 0 && now_us > g_last_fps_us) {
         float dt = (float)(now_us - g_last_fps_us) * 1e-6f;
         if (dt > 0.0005f && dt < 0.5f) {
@@ -268,13 +278,38 @@ static void draw_watermark_pill(uint64_t now_us) {
     float pad_y  = 7.0f * s;
     float pill_w = w_left + w_right + w_tail + pad_x * 2.0f;
     float pill_h = line_h + pad_y * 2.0f;
-    float x0     = (g_apex_screen_w - pill_w) * 0.5f;
-    float y0     = 12.0f * s;
+    float x0     = (g_apex.watermark_x >= 2.0f) ? g_apex.watermark_x : ((g_apex_screen_w - pill_w) * 0.5f);
+    float y0     = (g_apex.watermark_y >= 2.0f) ? g_apex.watermark_y : (12.0f * s);
     float round  = pill_h * 0.5f;
 
-    ImU32 border = (g_apex_telem.spectated && g_apex.hud_spectators) ? IM_COL32(255, 72, 92, 255) : g_apex_colors.accent;
+    if (x0 < 4.0f) x0 = 4.0f;
+    if (y0 < 4.0f) y0 = 4.0f;
+    if (x0 + pill_w > g_apex_screen_w - 4.0f) x0 = g_apex_screen_w - pill_w - 4.0f;
+    if (y0 + pill_h > g_apex_screen_h - 4.0f) y0 = g_apex_screen_h - pill_h - 4.0f;
+
+    bool hover = g_apex.menu_open && g_mouse_active && !g_picker_open && !g_win_dragging && g_drag_row_col < 0 &&
+                 point_in_rect(mx, my, x0, y0, x0 + pill_w, y0 + pill_h);
+    if (g_apex.menu_open && g_hud_drag_kind == 0 && hover && mouse_just_clicked && click_consumed && !*click_consumed) {
+        g_hud_drag_kind = 1;
+        g_hud_drag_ox   = mx - x0;
+        g_hud_drag_oy   = my - y0;
+        *click_consumed = true;
+    }
+    if (g_apex.menu_open && g_hud_drag_kind == 1 && mouse_down) {
+        x0 = mx - g_hud_drag_ox;
+        y0 = my - g_hud_drag_oy;
+        if (x0 < 4.0f) x0 = 4.0f;
+        if (y0 < 4.0f) y0 = 4.0f;
+        if (x0 + pill_w > g_apex_screen_w - 4.0f) x0 = g_apex_screen_w - pill_w - 4.0f;
+        if (y0 + pill_h > g_apex_screen_h - 4.0f) y0 = g_apex_screen_h - pill_h - 4.0f;
+        g_apex.watermark_x = x0;
+        g_apex.watermark_y = y0;
+    }
+
+    ImU32 border = (g_hud_drag_kind == 1 || hover) ? g_apex_colors.accent2
+                 : ((g_apex_telem.spectated && g_apex.hud_spectators) ? IM_COL32(255, 72, 92, 255) : g_apex_colors.accent);
     draw_ui_rect_filled(dl, x0, y0, x0 + pill_w, y0 + pill_h, g_apex_colors.pill_bg, round);
-    draw_rect_outline(dl, x0, y0, x0 + pill_w, y0 + pill_h, border, 1.5f * s, round, false);
+    draw_rect_outline(dl, x0, y0, x0 + pill_w, y0 + pill_h, border, (hover || g_hud_drag_kind == 1) ? 2.0f * s : 1.5f * s, round, false);
 
     float tx = x0 + pad_x;
     float ty = y0 + pad_y;
@@ -283,7 +318,7 @@ static void draw_watermark_pill(uint64_t now_us) {
     dl->AddText(ImVec2(tx + w_left + w_right, ty), g_apex_colors.text, tail);
 }
 
-static void draw_engine_fps_hud(void) {
+static void draw_engine_fps_hud(float mx, float my, bool mouse_down, bool mouse_just_clicked, bool* click_consumed) {
     if (!g_apex.scene_cl_showfps) return;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     if (!dl) return;
@@ -298,11 +333,38 @@ static void draw_engine_fps_hud(void) {
     float pad_x = 12.0f * s, pad_y = 6.0f * s;
     float bw = ts.x + pad_x * 2.0f;
     float bh = ts.y + pad_y * 2.0f;
-    float x0 = 14.0f * s, y0 = 14.0f * s;
+    float x0 = (g_apex.fps_hud_x >= 2.0f) ? g_apex.fps_hud_x : (14.0f * s);
+    float y0 = (g_apex.fps_hud_y >= 2.0f) ? g_apex.fps_hud_y : (14.0f * s);
     float r  = 8.0f * s;
+
+    if (x0 < 4.0f) x0 = 4.0f;
+    if (y0 < 4.0f) y0 = 4.0f;
+    if (x0 + bw > g_apex_screen_w - 4.0f) x0 = g_apex_screen_w - bw - 4.0f;
+    if (y0 + bh > g_apex_screen_h - 4.0f) y0 = g_apex_screen_h - bh - 4.0f;
+
+    bool hover = g_apex.menu_open && g_mouse_active && !g_picker_open && !g_win_dragging && g_drag_row_col < 0 &&
+                 point_in_rect(mx, my, x0, y0, x0 + bw, y0 + bh);
+    if (g_apex.menu_open && g_hud_drag_kind == 0 && hover && mouse_just_clicked && click_consumed && !*click_consumed) {
+        g_hud_drag_kind = 2;
+        g_hud_drag_ox   = mx - x0;
+        g_hud_drag_oy   = my - y0;
+        *click_consumed = true;
+    }
+    if (g_apex.menu_open && g_hud_drag_kind == 2 && mouse_down) {
+        x0 = mx - g_hud_drag_ox;
+        y0 = my - g_hud_drag_oy;
+        if (x0 < 4.0f) x0 = 4.0f;
+        if (y0 < 4.0f) y0 = 4.0f;
+        if (x0 + bw > g_apex_screen_w - 4.0f) x0 = g_apex_screen_w - bw - 4.0f;
+        if (y0 + bh > g_apex_screen_h - 4.0f) y0 = g_apex_screen_h - bh - 4.0f;
+        g_apex.fps_hud_x = x0;
+        g_apex.fps_hud_y = y0;
+    }
+
     ImU32 fcol = (fps >= 55.0f) ? IM_COL32(72, 232, 132, 255) : ((fps >= 35.0f) ? IM_COL32(255, 200, 72, 255) : IM_COL32(255, 76, 92, 255));
-    draw_ui_rect_filled(dl, x0, y0, x0 + bw, y0 + bh, IM_COL32(14, 16, 22, 220), r);
-    draw_rect_outline(dl, x0, y0, x0 + bw, y0 + bh, fcol, 1.2f, r, false);
+    ImU32 border = (g_hud_drag_kind == 2 || hover) ? g_apex_colors.accent2 : fcol;
+    draw_ui_rect_filled(dl, x0, y0, x0 + bw, y0 + bh, IM_COL32(14, 16, 22, 232), r);
+    draw_rect_outline(dl, x0, y0, x0 + bw, y0 + bh, border, (hover || g_hud_drag_kind == 2) ? 2.0f * s : 1.2f, r, false);
     dl->AddText(ImVec2(x0 + pad_x, y0 + pad_y), fcol, fbuf);
 }
 
@@ -451,21 +513,22 @@ static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float
     float legL_x0  = cx - 19.0f * s, legL_y0 = torso_y1 + 2.0f * s, legL_x1 = cx - 3.0f * s,  legL_y1 = by1 - 6.0f * s;
     float legR_x0  = cx + 3.0f * s,  legR_y0 = torso_y1 + 2.0f * s, legR_x1 = cx + 19.0f * s, legR_y1 = by1 - 6.0f * s;
 
+    if (g_apex.glow_enabled) {
+        float gp = 1.5f;
+        dl->AddRectFilled(ImVec2(head_x0 - gp, head_y0 - gp), ImVec2(head_x1 + gp, head_y1 + gp), glow_col);
+        dl->AddRectFilled(ImVec2(torso_x0 - gp, torso_y0 - gp), ImVec2(torso_x1 + gp, torso_y1 + gp), glow_col);
+        dl->AddRectFilled(ImVec2(armL_x0 - gp, armL_y0 - gp), ImVec2(armL_x1 + gp, armL_y1 + gp), glow_col);
+        dl->AddRectFilled(ImVec2(armR_x0 - gp, armR_y0 - gp), ImVec2(armR_x1 + gp, armR_y1 + gp), glow_col);
+        dl->AddRectFilled(ImVec2(legL_x0 - gp, legL_y0 - gp), ImVec2(legL_x1 + gp, legL_y1 + gp), glow_col);
+        dl->AddRectFilled(ImVec2(legR_x0 - gp, legR_y0 - gp), ImVec2(legR_x1 + gp, legR_y1 + gp), glow_col);
+    }
+
     dl->AddRectFilled(ImVec2(head_x0, head_y0), ImVec2(head_x1, head_y1), body_fill);
     dl->AddRectFilled(ImVec2(torso_x0, torso_y0), ImVec2(torso_x1, torso_y1), body_fill);
     dl->AddRectFilled(ImVec2(armL_x0, armL_y0), ImVec2(armL_x1, armL_y1), body_fill);
     dl->AddRectFilled(ImVec2(armR_x0, armR_y0), ImVec2(armR_x1, armR_y1), body_fill);
     dl->AddRectFilled(ImVec2(legL_x0, legL_y0), ImVec2(legL_x1, legL_y1), body_fill);
     dl->AddRectFilled(ImVec2(legR_x0, legR_y0), ImVec2(legR_x1, legR_y1), body_fill);
-
-    if (g_apex.glow_enabled) {
-        draw_rect_outline(dl, head_x0, head_y0, head_x1, head_y1, glow_col, 1.5f, 0.0f, true);
-        draw_rect_outline(dl, torso_x0, torso_y0, torso_x1, torso_y1, glow_col, 1.5f, 0.0f, true);
-        draw_rect_outline(dl, armL_x0, armL_y0, armL_x1, armL_y1, glow_col, 1.5f, 0.0f, true);
-        draw_rect_outline(dl, armR_x0, armR_y0, armR_x1, armR_y1, glow_col, 1.5f, 0.0f, true);
-        draw_rect_outline(dl, legL_x0, legL_y0, legL_x1, legL_y1, glow_col, 1.5f, 0.0f, true);
-        draw_rect_outline(dl, legR_x0, legR_y0, legR_x1, legR_y1, glow_col, 1.5f, 0.0f, true);
-    }
 
     if (g_apex.esp_enabled) {
         // 2. Full Box Fill (respects esp_full_box independently of box style)
@@ -674,6 +737,7 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             push({"Show Engine FPS",   ROW_BOOL,  false, &g_apex.scene_cl_showfps,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Watermark Pill",    ROW_BOOL,  false, &g_apex.show_watermark,      0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Live FPS Counter",  ROW_BOOL,  false, &g_apex.show_fps,            0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
+            push({"Reset HUD Pos",     ROW_ACTION,false, nullptr,                     0,0,0, 0,0,0, nullptr,0,nullptr,on_act_reset_hud,"RESET"});
             push({"Overlay Toasts",    ROW_BOOL,  false, &g_apex.show_toast_popups,   0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"PS4 Notifications", ROW_BOOL,  false, &g_apex.ps4_notifications_enabled,0,0,0,0,0,0,nullptr,0,nullptr,nullptr,nullptr});
             push({"Startup Bind Pill", ROW_BOOL,  false, &g_apex.show_startup_hint,   0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
@@ -766,12 +830,11 @@ static void draw_custom_row(
     bool selected, bool dragging, bool editing_slider, float mx, bool act_click, bool mouse_down) {
     float rh = 24.0f * s;
 
-    // 1. Selected / Hovered highlight strip + 3px rounded accent left bar
+    // 1. Selected / Hovered highlight strip + 3px accent left bar (flat single quad to preserve VGUI batch budget)
     if (selected) {
-        float rr = 6.0f * s;
         ImU32 bar_col = editing_slider ? g_apex_colors.accent2 : g_apex_colors.accent;
-        draw_ui_rect_filled(dl, rx, ry, rx + rw, ry + rh, abgr_with_alpha(bar_col, editing_slider ? 0x3A : 0x29), rr);
-        draw_ui_rect_filled(dl, rx + 1.0f, ry + 4.0f * s, rx + 4.0f * s, ry + 20.0f * s, bar_col, 1.5f * s);
+        dl->AddRectFilled(ImVec2(rx, ry), ImVec2(rx + rw, ry + rh), abgr_with_alpha(bar_col, editing_slider ? 0x3A : 0x29));
+        dl->AddRectFilled(ImVec2(rx + 1.0f, ry + 4.0f * s), ImVec2(rx + 4.0f * s, ry + 20.0f * s), bar_col);
     }
 
     // 2. Label text + optional RISKY pill badge
@@ -975,8 +1038,6 @@ static void draw_color_picker_popup(
 extern "C" void apex_menu_render_frame(uint64_t now_us) {
     if (!apex_bridge_is_ready()) return;
 
-    draw_watermark_pill(now_us);
-    draw_engine_fps_hud();
     draw_startup_bind_banner(now_us);
     draw_overlay_toasts(now_us);
 
@@ -986,10 +1047,14 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
 
     if (!g_apex.menu_open) {
         g_win_dragging  = false;
+        g_hud_drag_kind = 0;
         g_drag_row_col  = -1;
+        g_drag_row_idx  = -1;
         g_picker_open   = false;
         g_slider_edit   = false;
         g_dpad_rep_btn  = 0;
+        draw_watermark_pill(now_us, 0.0f, 0.0f, false, false, nullptr);
+        draw_engine_fps_hud(0.0f, 0.0f, false, false, nullptr);
         return;
     }
 
@@ -1011,7 +1076,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     // Arbitration between Left-Stick Mouse Cursor and D-Pad:
     // Moving stick activates mouse cursor; pressing D-Pad returns control cleanly to D-Pad
     uint32_t cseq = apex_pad_cursor_move_seq();
-    if (cseq != g_last_cursor_seq || g_win_dragging || g_drag_row_col >= 0 || g_picker_drag_ch >= 0) {
+    if (cseq != g_last_cursor_seq || g_win_dragging || g_hud_drag_kind != 0 || g_drag_row_col >= 0 || g_picker_drag_ch >= 0) {
         g_last_cursor_seq = cseq;
         g_mouse_active    = true;
         g_slider_edit     = false;
@@ -1022,6 +1087,12 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
 
     bool mouse_down         = g_mouse_active && ((held & (APX_PAD_CROSS | APX_PAD_R2)) != 0);
     bool mouse_just_clicked = g_mouse_active && ((rising & (APX_PAD_CROSS | APX_PAD_R2)) != 0);
+    if (!mouse_down) {
+        g_win_dragging  = false;
+        g_hud_drag_kind = 0;
+        g_drag_row_col  = -1;
+        g_drag_row_idx  = -1;
+    }
 
     // L1 / R1 Tab Switching (VA_CAVE_L1R1_6), disabled while Color Picker is open or bind combo held
     uint32_t bind = g_apex.menu_bind_mask & APX_PAD_ALLOWED_MASK;
@@ -1039,12 +1110,14 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         g_apex.active_tab = 0;
     }
     if (g_apex.active_tab != g_last_tab) {
-        g_last_tab     = g_apex.active_tab;
-        g_sel_col      = 0;
-        g_sel_row      = 0;
-        g_left_scroll  = 0;
-        g_right_scroll = 0;
-        g_slider_edit  = false;
+        g_last_tab      = g_apex.active_tab;
+        g_sel_col       = 0;
+        g_sel_row       = 0;
+        g_left_scroll   = 0;
+        g_right_scroll  = 0;
+        g_drag_row_col  = -1;
+        g_drag_row_idx  = -1;
+        g_slider_edit   = false;
     }
 
     float s = apex_bridge_dpi_scale();
@@ -1062,12 +1135,45 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     float my = apex_pad_cursor_y();
     bool  click_consumed = false;
 
-    // Drag window by top brand header strip (left of tabs)
-    if (!mouse_down) {
-        g_win_dragging = false;
-        g_drag_row_col = -1;
+    // Handle draggable Watermark & FPS HUD first if clicking on their bounds
+    if (mouse_just_clicked && !g_picker_open && g_hud_drag_kind == 0) {
+        // Check HUD hit boxes before window header drag
+        if (g_apex.scene_cl_showfps) {
+            float fps = (g_smoothed_fps > 1.0f) ? g_smoothed_fps : 60.0f;
+            char fbuf[48];
+            snprintf(fbuf, sizeof(fbuf), "%d FPS  (%.1f ms)", (int)(fps + 0.5f), 1000.0f / fps);
+            ImVec2 ts = ui_calc_text_size(fbuf);
+            float bw = ts.x + 24.0f * s, bh = ts.y + 12.0f * s;
+            float fx = (g_apex.fps_hud_x >= 2.0f) ? g_apex.fps_hud_x : (14.0f * s);
+            float fy = (g_apex.fps_hud_y >= 2.0f) ? g_apex.fps_hud_y : (14.0f * s);
+            if (point_in_rect(mx, my, fx, fy, fx + bw, fy + bh)) {
+                g_hud_drag_kind = 2;
+                g_hud_drag_ox   = mx - fx;
+                g_hud_drag_oy   = my - fy;
+                click_consumed  = true;
+            }
+        }
+        if (!click_consumed && g_apex.show_watermark) {
+            char tail[64];
+            if (g_apex_telem.spectated && g_apex.hud_spectators) snprintf(tail, sizeof(tail), " | %d FPS | SPEC: %d", (int)(g_smoothed_fps + 0.5f), g_apex_telem.spectator_count);
+            else if (g_apex.show_fps) snprintf(tail, sizeof(tail), " | %d FPS | %s", (int)(g_smoothed_fps + 0.5f), APEX_VERSION_STR);
+            else snprintf(tail, sizeof(tail), " | Apex | %s", APEX_VERSION_STR);
+            float pw = ui_calc_text_size(APEX_BRAND_LEFT).x + ui_calc_text_size(APEX_BRAND_RIGHT).x + ui_calc_text_size(tail).x + 36.0f * s;
+            float ph = ui_calc_text_size(APEX_BRAND_LEFT).y + 14.0f * s;
+            float wx = (g_apex.watermark_x >= 2.0f) ? g_apex.watermark_x : ((g_apex_screen_w - pw) * 0.5f);
+            float wy = (g_apex.watermark_y >= 2.0f) ? g_apex.watermark_y : (12.0f * s);
+            if (point_in_rect(mx, my, wx, wy, wx + pw, wy + ph)) {
+                g_hud_drag_kind = 1;
+                g_hud_drag_ox   = mx - wx;
+                g_hud_drag_oy   = my - wy;
+                click_consumed  = true;
+            }
+        }
     }
-    if (mouse_just_clicked && !g_picker_open && point_in_rect(mx, my, g_win_x, g_win_y, g_win_x + 128.0f * s, g_win_y + 46.0f * s)) {
+
+    // Drag window by top brand header strip (left of tabs)
+    if (mouse_just_clicked && !click_consumed && !g_picker_open &&
+        point_in_rect(mx, my, g_win_x, g_win_y, g_win_x + 128.0f * s, g_win_y + 46.0f * s)) {
         g_win_dragging = true;
         g_win_drag_ox = mx - g_win_x;
         g_win_drag_oy = my - g_win_y;
@@ -1112,8 +1218,8 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         float ty0 = g_win_y + 8.0f * s;
         float tx1 = tx0 + tab_w;
         float ty1 = ty0 + 28.0f * s;
-        bool hover_tab = g_mouse_active && !g_picker_open && point_in_rect(mx, my, tx0, ty0, tx1, ty1);
-        if (hover_tab && mouse_just_clicked) {
+        bool hover_tab = g_mouse_active && !g_picker_open && g_hud_drag_kind == 0 && point_in_rect(mx, my, tx0, ty0, tx1, ty1);
+        if (hover_tab && mouse_just_clicked && !click_consumed) {
             click_consumed = true;
             if (g_apex.active_tab != t) {
                 g_apex.active_tab = t;
@@ -1122,6 +1228,8 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
                 g_sel_row         = 0;
                 g_left_scroll     = 0;
                 g_right_scroll    = 0;
+                g_drag_row_col    = -1;
+                g_drag_row_idx    = -1;
                 g_slider_edit     = false;
             }
         }
@@ -1262,7 +1370,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         int drawn = 0;
         for (int i = scroll; i < cnt && drawn < vis_cap; ++i, ++drawn) {
             float ry = row_top + (float)drawn * row_step;
-            bool hover = g_mouse_active && !g_picker_open && !g_win_dragging &&
+            bool hover = g_mouse_active && !g_picker_open && !g_win_dragging && g_hud_drag_kind == 0 &&
                          point_in_rect(mx, my, row_x, ry, row_x + row_w, ry + row_step - 1.0f);
             if (hover) {
                 g_sel_col = col_idx;
@@ -1284,7 +1392,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         if (cnt > vis_cap) {
             float sb_x0 = cx1 - 8.0f * s, sb_x1 = cx1 - 2.0f * s;
             float sb_y0 = row_top, sb_y1 = row_top + (float)vis_cap * row_step - 4.0f * s;
-            if (g_mouse_active && !g_picker_open && !g_win_dragging && mouse_down &&
+            if (g_mouse_active && !g_picker_open && !g_win_dragging && g_hud_drag_kind == 0 && mouse_down &&
                 point_in_rect(mx, my, sb_x0 - 8.0f * s, sb_y0, sb_x1 + 4.0f * s, sb_y1)) {
                 float u = (my - sb_y0) / (sb_y1 - sb_y0);
                 if (u < 0.0f) u = 0.0f;
@@ -1325,6 +1433,10 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
                                 mx, my, mouse_down, mouse_just_clicked, rising, dpad_trig);
     }
 
-    // 7. Render Crosshair Mouse Cursor on screen while menu is open
+    // 7. Draggable Watermark Pill & FPS HUD (always rendered above menu so interactive dragging never clips behind)
+    draw_watermark_pill(now_us, mx, my, mouse_down, mouse_just_clicked, &click_consumed);
+    draw_engine_fps_hud(mx, my, mouse_down, mouse_just_clicked, &click_consumed);
+
+    // 8. Render Crosshair Mouse Cursor on screen while menu is open
     draw_crosshair_cursor(dl, mx, my, mouse_down, s);
 }

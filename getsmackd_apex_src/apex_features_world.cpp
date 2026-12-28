@@ -60,11 +60,16 @@ static bool    g_heirloom_warned_miss  = false;
 static float   g_esp_rainbow_phase     = 0.0f;
 static int     g_esp_probe_logged      = 0;
 static int     g_esp_probe_matrix_ok   = 0;
+static int     g_esp_probe_actor_ok    = 0;
 static int     g_esp_probe_target_ok   = 0;
 static int32_t g_npc_slots[64]{};
 static int32_t g_npc_slot_count        = 0;
 static int32_t g_npc_scan_cursor       = 129;
 static int     g_npc_initial_swept     = 0;
+static int32_t g_loot_slots[64]{};
+static int32_t g_loot_slot_count       = 0;
+static int32_t g_loot_scan_cursor      = 129;
+static int     g_loot_initial_swept    = 0;
 
 static constexpr uint32_t kHighlightFieldOffsets[12] = {
     0x228, 0x230, 0x238, 0x240, 0x250, 0x258, 0x25C, 0x29C, 0x2B8, 0x2C0, 0x2C8, 0x2D0
@@ -783,18 +788,56 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
     }
 
     uintptr_t list_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
+    int32_t sweep_end = !g_loot_initial_swept ? 4096 : (g_loot_scan_cursor + 512);
+    if (!g_loot_initial_swept) g_loot_scan_cursor = 129;
+    g_loot_initial_swept = 1;
+    ApexEntitySlot chunk[64]{};
+    for (int32_t cur = g_loot_scan_cursor; cur < sweep_end; cur += 64) {
+        int32_t sidx_base = 129 + ((cur - 129) % (4096 - 129 + 1));
+        int32_t nread = 4096 - sidx_base + 1;
+        if (nread > 64) nread = 64;
+        if (!apex_safe_read((const void*)(list_base + (size_t)sidx_base * sizeof(ApexEntitySlot)), chunk, (size_t)nread * sizeof(ApexEntitySlot))) {
+            continue;
+        }
+        for (int32_t j = 0; j < nread; ++j) {
+            if (!apex_is_valid_ptr((const void*)chunk[j].entityPtr)) continue;
+            char sig[24]{};
+            if (!read_entity_signifier(chunk[j].entityPtr, sig, sizeof(sig))) continue;
+            if (strcmp(sig, "prop_survival") != 0 && strcmp(sig, "prop_death_box") != 0) continue;
+            int32_t sidx = sidx_base + j;
+            bool seen = false;
+            for (int32_t k = 0; k < g_loot_slot_count; ++k) {
+                if (g_loot_slots[k] == sidx) { seen = true; break; }
+            }
+            if (!seen && g_loot_slot_count < 64) {
+                g_loot_slots[g_loot_slot_count++] = sidx;
+            }
+        }
+    }
+    g_loot_scan_cursor = 129 + ((sweep_end - 129) % (4096 - 129 + 1));
+
     int32_t shown = 0;
-    for (int32_t idx = 128; idx < 8192 && shown < 48; ++idx) {
+    for (int32_t k = 0; k < g_loot_slot_count && shown < 48; ++k) {
+        int32_t idx = g_loot_slots[k];
         ApexEntitySlot slot{};
-        if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot))) continue;
+        if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot)) ||
+            !apex_is_valid_ptr((const void*)slot.entityPtr)) {
+            g_loot_slots[k--] = g_loot_slots[--g_loot_slot_count];
+            continue;
+        }
         uintptr_t ent = slot.entityPtr;
-        if (!apex_is_valid_ptr((const void*)ent)) continue;
 
         char sig[24]{};
-        if (!read_entity_signifier(ent, sig, sizeof(sig))) continue;
+        if (!read_entity_signifier(ent, sig, sizeof(sig))) {
+            g_loot_slots[k--] = g_loot_slots[--g_loot_slot_count];
+            continue;
+        }
         bool is_loot = (strcmp(sig, "prop_survival") == 0);
         bool is_dbox = (!is_loot && strcmp(sig, "prop_death_box") == 0);
-        if (!is_loot && !is_dbox) continue;
+        if (!is_loot && !is_dbox) {
+            g_loot_slots[k--] = g_loot_slots[--g_loot_slot_count];
+            continue;
+        }
 
         ApexVec3 org{};
         if (!read_entity_origin(eboot_base, ent, org)) continue;
@@ -1229,19 +1272,23 @@ void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask) {
     apex_combat_step(base, local_player, has_matrix ? view_proj : nullptr, now_us, held_pad_mask);
     draw_crosshair_and_fov();
 
-    if (!g_esp_probe_logged || (vp_src != 0 && !g_esp_probe_matrix_ok)) {
-        const char* tag = (!g_esp_probe_logged) ? "ESP_FIRST_MATCH" : "ESP_MATRIX_OK";
+    if (!g_esp_probe_logged || (vp_src != 0 && !g_esp_probe_matrix_ok) ||
+        (!g_esp_probe_actor_ok && (g_apex_telem.tracked_players > 0 || g_npc_slot_count > 0))) {
+        const char* tag = (!g_esp_probe_logged) ? "ESP_FIRST_MATCH"
+                        : ((vp_src != 0 && !g_esp_probe_matrix_ok) ? "ESP_MATRIX_OK" : "ESP_FIRST_ACTOR");
         g_esp_probe_logged = 1;
         if (vp_src != 0) g_esp_probe_matrix_ok = 1;
-        char emsg[224];
+        if (g_apex_telem.tracked_players > 0 || g_npc_slot_count > 0) g_esp_probe_actor_ok = 1;
+        char emsg[256];
         snprintf(emsg, sizeof(emsg),
-                 "lp=0x%llX vp=%d sw=%.0f sh=%.0f m00=%.3f m03=%.1f m13=%.1f m33=%.1f vr=0x%llX pl=%d npc=%d",
-                 (unsigned long long)local_player, vp_src,
-                 g_apex_screen_w, g_apex_screen_h,
-                 has_matrix ? view_proj[0] : 0.0f,
-                 has_matrix ? view_proj[3] : 0.0f,
-                 has_matrix ? view_proj[7] : 0.0f,
-                 has_matrix ? view_proj[15] : 0.0f,
+                 "lp=0x%llX org=(%.0f,%.0f,%.0f) vp=%d sw=%.0f sh=%.0f r0=(%.2f,%.2f,%.2f,%.1f) r3=(%.2f,%.2f,%.2f,%.1f) vr=0x%llX pl=%d npc=%d",
+                 (unsigned long long)local_player,
+                 g_apex_telem.local_origin.x, g_apex_telem.local_origin.y, g_apex_telem.local_origin.z,
+                 vp_src, g_apex_screen_w, g_apex_screen_h,
+                 has_matrix ? view_proj[0] : 0.0f, has_matrix ? view_proj[1] : 0.0f,
+                 has_matrix ? view_proj[2] : 0.0f, has_matrix ? view_proj[3] : 0.0f,
+                 has_matrix ? view_proj[12] : 0.0f, has_matrix ? view_proj[13] : 0.0f,
+                 has_matrix ? view_proj[14] : 0.0f, has_matrix ? view_proj[15] : 0.0f,
                  (unsigned long long)dbg_vr,
                  (int)g_apex_telem.tracked_players, (int)g_npc_slot_count);
         apex_crashlog_step(tag, emsg);

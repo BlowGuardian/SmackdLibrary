@@ -282,6 +282,12 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->fov_changer_enabled       = 0;
     out->fov_changer_deg           = 110.0f;
 
+    // HUD Drag Positions (-1.0f = default anchored layout)
+    out->watermark_x               = -1.0f;
+    out->watermark_y               = -1.0f;
+    out->fps_hud_x                 = -1.0f;
+    out->fps_hud_y                 = -1.0f;
+
     out->heirloom_enabled          = 0;
     out->heirloom_id               = 0;
     out->skin_changer_enabled      = 0;
@@ -374,6 +380,10 @@ int apex_config_load(int32_t profile_idx) {
         if (g_apex.fov_changer_deg < 60.0f || g_apex.fov_changer_deg > 140.0f) {
             g_apex.fov_changer_deg = 110.0f;
         }
+        if (g_apex.watermark_x <= 0.0f || g_apex.watermark_x > 4000.0f) g_apex.watermark_x = -1.0f;
+        if (g_apex.watermark_y <= 0.0f || g_apex.watermark_y > 4000.0f) g_apex.watermark_y = -1.0f;
+        if (g_apex.fps_hud_x <= 0.0f   || g_apex.fps_hud_x > 4000.0f)   g_apex.fps_hud_x   = -1.0f;
+        if (g_apex.fps_hud_y <= 0.0f   || g_apex.fps_hud_y > 4000.0f)   g_apex.fps_hud_y   = -1.0f;
         apex_config_apply_colors();
         return 0;
     }

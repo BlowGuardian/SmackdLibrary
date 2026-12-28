@@ -257,16 +257,20 @@ static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t
 
         fn_pop(surf, panel);
 
-        if (g_vgui_trace_frames == 1u || (!g_vgui_menu_stats_logged && g_apex.menu_open != 0)) {
+        if (g_vgui_trace_frames == 1u ||
+            (g_vgui_menu_stats_logged == 0 && g_apex.menu_open != 0) ||
+            (g_vgui_menu_stats_logged == 1 && g_apex.menu_open != 0 && g_apex.active_tab == APEX_TAB_VISUALS)) {
             uint32_t rects = 0, texts = 0, apis = 0;
             apex_bridge_get_vgui_stats(&rects, &texts, &apis);
             char smsg[128];
-            snprintf(smsg, sizeof(smsg), "rva=0x%llX sc=%d rects=%u texts=%u apis=0x%X clip=%u menu=%d",
+            snprintf(smsg, sizeof(smsg), "rva=0x%llX sc=%d rects=%u texts=%u apis=0x%X tab=%d menu=%d",
                      (unsigned long long)caller_rva, (int)stack_cnt,
                      (unsigned)rects, (unsigned)texts, (unsigned)apis,
-                     (unsigned)saved_clip, (int)g_apex.menu_open);
+                     (int)g_apex.active_tab, (int)g_apex.menu_open);
             apex_crashlog_step("VGUI_DRAW_STATS", smsg);
-            if (g_apex.menu_open != 0) g_vgui_menu_stats_logged = 1;
+            if (g_apex.menu_open != 0) {
+                g_vgui_menu_stats_logged = (g_apex.active_tab == APEX_TAB_VISUALS) ? 2 : 1;
+            }
         }
 
         apex_safe_write_rw(sp + 0x10u, &saved_x, sizeof(saved_x));
@@ -309,8 +313,7 @@ static void hook_vgui_paint_8e(void* this_ptr, uintptr_t a1, uint64_t a2, uint64
     if (rva != APX_RVA_VGUI_PAINT_RET_ADDR) return;
 
     uint64_t now_us = sceKernelGetProcessTime();
-    if ((g_vgui_p2b_last_us != 0ULL && (now_us - g_vgui_p2b_last_us) < 50000ULL) ||
-        (g_vgui_retb_last_us != 0ULL && (now_us - g_vgui_retb_last_us) < 50000ULL)) {
+    if (g_vgui_p2b_last_us != 0ULL && (now_us - g_vgui_p2b_last_us) < 50000ULL) {
         return;
     }
 
@@ -349,12 +352,9 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
     }
 
     uint64_t now_us = sceKernelGetProcessTime();
-    // If Paint2 RET_B (0x404030) is already drawing last, skip PaintTraverse
-    if (g_vgui_p2b_last_us != 0ULL && (now_us - g_vgui_p2b_last_us) < 50000ULL) {
-        return;
-    }
-    // Let RET_B (0x12EEF0B) run EVEN when 0x403F35 is active so we render AFTER 0x404030 foreground panels
-    if (!is_ret_b && g_vgui_8e_active && (now_us - g_vgui_8e_last_us) < 100000ULL) {
+    // If Paint2 RET_B (0x404030) or Paint 0x403F35 is already drawing cleanly, skip PaintTraverse
+    if ((g_vgui_p2b_last_us != 0ULL && (now_us - g_vgui_p2b_last_us) < 50000ULL) ||
+        (g_vgui_8e_active && (now_us - g_vgui_8e_last_us) < 100000ULL)) {
         return;
     }
 

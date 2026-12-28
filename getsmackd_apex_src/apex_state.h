@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.10"
+#define APEX_VERSION_STR        "v2.11"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -236,8 +236,14 @@ typedef struct ApexTemplateState {
     int32_t fov_changer_enabled;
     float   fov_changer_deg;
 
+    // Draggable HUD Positions (-1.0f = default anchor)
+    float   watermark_x;
+    float   watermark_y;
+    float   fps_hud_x;
+    float   fps_hud_y;
+
     // Reserved for future upgrades without breaking profile binary magic
-    int32_t reserved[APEX_CONFIG_EXT_WORDS - 2];
+    int32_t reserved[APEX_CONFIG_EXT_WORDS - 6];
 } ApexTemplateState;
 
 typedef struct ApexPackedColors {
