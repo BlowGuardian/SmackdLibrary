@@ -61,6 +61,7 @@ static int             g_vgui_hook_installed   = 0;
 static volatile int    g_vgui_in_paint         = 0;
 static uint32_t        g_vgui_trace_frames     = 0;
 static volatile int    g_vgui_caller_logged    = 0;
+static int             g_vgui_menu_stats_logged = 0;
 
 void apex_menu_render_frame(uint64_t now_us);
 
@@ -129,18 +130,20 @@ static void hook_engine_vgui_paint(void* this_ptr, int32_t mode, uintptr_t a2, u
     void* surf = NULL;
     if (apex_safe_read((const void*)(g_pending_base + APX_RVA_VGUI_SURFACE_PTR), &surf, sizeof(surf)) &&
         apex_is_valid_ptr(surf)) {
-        int32_t saved_x = 0, saved_y = 0;
+        int32_t saved_x = 0, saved_y = 0, saved_clip = 0;
         float   saved_a = 1.0f;
         uint8_t* sp = (uint8_t*)surf;
         apex_safe_read(sp + 0x10u, &saved_x, sizeof(saved_x));
         apex_safe_read(sp + 0x14u, &saved_y, sizeof(saved_y));
         apex_safe_read(sp + 0x18u, &saved_a, sizeof(saved_a));
+        apex_safe_read(sp + 0xF0u, &saved_clip, sizeof(saved_clip));
 
         int32_t zero = 0;
         float   one  = 1.0f;
         apex_safe_write_rw(sp + 0x10u, &zero, sizeof(zero));
         apex_safe_write_rw(sp + 0x14u, &zero, sizeof(zero));
         apex_safe_write_rw(sp + 0x18u, &one,  sizeof(one));
+        apex_safe_write_rw(sp + 0xF0u, &zero, sizeof(zero));
 
         int32_t sw = 0, sh = 0;
         apex_safe_read((const void*)(g_pending_base + APX_RVA_VGUI_SCREEN_W), &sw, sizeof(sw));
@@ -166,9 +169,21 @@ static void hook_engine_vgui_paint(void* this_ptr, int32_t mode, uintptr_t a2, u
 
         render_tick_on_vgui(surf, (uint32_t)sw, (uint32_t)sh, def_font);
 
+        if (g_vgui_trace_frames == 1u || (!g_vgui_menu_stats_logged && g_apex.menu_open != 0)) {
+            uint32_t rects = 0, texts = 0, apis = 0;
+            apex_bridge_get_vgui_stats(&rects, &texts, &apis);
+            char smsg[96];
+            snprintf(smsg, sizeof(smsg), "rects=%u texts=%u apis=0x%X clip=%d menu=%d",
+                     (unsigned)rects, (unsigned)texts, (unsigned)apis,
+                     (int)saved_clip, (int)g_apex.menu_open);
+            apex_crashlog_step("VGUI_DRAW_STATS", smsg);
+            if (g_apex.menu_open != 0) g_vgui_menu_stats_logged = 1;
+        }
+
         apex_safe_write_rw(sp + 0x10u, &saved_x, sizeof(saved_x));
         apex_safe_write_rw(sp + 0x14u, &saved_y, sizeof(saved_y));
         apex_safe_write_rw(sp + 0x18u, &saved_a, sizeof(saved_a));
+        apex_safe_write_rw(sp + 0xF0u, &saved_clip, sizeof(saved_clip));
     }
 
     __sync_lock_release(&g_vgui_in_paint);

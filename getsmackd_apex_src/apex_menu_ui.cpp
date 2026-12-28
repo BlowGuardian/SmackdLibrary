@@ -104,13 +104,17 @@ static void draw_watermark_pill(uint64_t now_us) {
     float h = ts.y + 12.0f;
     float x = (g_apex_screen_w - w) * 0.5f;
     float y = 14.0f;
+    float round = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : (h * 0.5f);
     ImU32 border = g_apex_telem.spectated ? IM_COL32(255, 72, 92, 255) : g_apex_colors.border;
+    ImU32 bg     = (g_apex_colors.pill_bg & 0x00FFFFFFu) | 0xEA000000u;
 
-    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), g_apex_colors.pill_bg, h * 0.5f);
-    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), border, h * 0.5f, 0, 1.4f);
-    dl->AddCircleFilled(ImVec2(x + 11.0f, y + h * 0.5f), 4.0f,
-                        g_apex_telem.offsets_verified ? g_apex_colors.accent2 : IM_COL32(255, 190, 50, 255), 16);
-    dl->AddText(ImVec2(x + 20.0f, y + 6.0f), g_apex_colors.text, label);
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), bg, round);
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), border, round, 0, 1.0f);
+    dl->AddRectFilled(ImVec2(x + 8.0f, y + h * 0.5f - 4.0f),
+                      ImVec2(x + 16.0f, y + h * 0.5f + 4.0f),
+                      g_apex_telem.offsets_verified ? g_apex_colors.accent2 : IM_COL32(255, 190, 50, 255),
+                      0.0f);
+    dl->AddText(ImVec2(x + 22.0f, y + 6.0f), g_apex_colors.text, label);
 }
 
 static void draw_startup_bind_banner(uint64_t now_us) {
@@ -164,11 +168,16 @@ static void draw_overlay_toasts(uint64_t now_us) {
 
 static void apply_imgui_theme_style(void) {
     ImGuiStyle& st = ImGui::GetStyle();
-    st.WindowRounding    = 10.0f;
-    st.ChildRounding     = 8.0f;
-    st.FrameRounding     = 6.0f;
-    st.GrabRounding      = 6.0f;
-    st.WindowBorderSize  = 1.2f;
+    float r_win   = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : 10.0f;
+    float r_child = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : 8.0f;
+    float r_frame = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : 6.0f;
+    st.WindowRounding    = r_win;
+    st.ChildRounding     = r_child;
+    st.FrameRounding     = r_frame;
+    st.GrabRounding      = r_frame;
+    st.AntiAliasedLines  = (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE);
+    st.AntiAliasedFill   = (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE);
+    st.WindowBorderSize  = 1.0f;
     st.ChildBorderSize   = 1.0f;
     st.FrameBorderSize   = 1.0f;
     st.WindowPadding     = ImVec2(14.0f, 12.0f);

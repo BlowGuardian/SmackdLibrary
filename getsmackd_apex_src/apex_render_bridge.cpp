@@ -33,6 +33,16 @@ static int               g_atlas_w        = 0;
 static int               g_atlas_h        = 0;
 static char              g_status[64]     = "Init";
 
+struct GlyphUvEntry {
+    float u0, v0, u1, v1;
+    char  ch;
+};
+static GlyphUvEntry      g_glyph_uvs[APEX_FONT_COUNT * 112];
+static int               g_glyph_uv_count = 0;
+static uint32_t          g_vgui_last_rects = 0;
+static uint32_t          g_vgui_last_texts = 0;
+static uint32_t          g_vgui_last_apis  = 0;
+
 static inline void blend_pixel_bgra(uint8_t* dst_px, uint32_t col_abgr, float cov) {
     uint8_t src_a = (uint8_t)((col_abgr >> 24) & 0xFFu);
     float a = ((float)src_a / 255.0f) * cov;
@@ -175,8 +185,28 @@ int apex_bridge_setup(void) {
         io.Fonts->SetTexID((ImTextureID)(uintptr_t)1);
     }
 
+    g_glyph_uv_count = 0;
+    ImFont* seen_fonts[APEX_FONT_COUNT]{};
+    int seen_count = 0;
+    for (int fi = 0; fi < APEX_FONT_COUNT; ++fi) {
+        ImFont* f = g_fonts[fi];
+        if (!f) continue;
+        bool dup = false;
+        for (int sj = 0; sj < seen_count; ++sj) {
+            if (seen_fonts[sj] == f) { dup = true; break; }
+        }
+        if (dup) continue;
+        seen_fonts[seen_count++] = f;
+        for (int gi = 0; gi < f->Glyphs.Size && g_glyph_uv_count < (int)(sizeof(g_glyph_uvs) / sizeof(g_glyph_uvs[0])); ++gi) {
+            const ImFontGlyph& g = f->Glyphs[gi];
+            if (g.Codepoint >= 0x20 && g.Codepoint <= 0x7E && (g.U1 > g.U0 || g.V1 > g.V0)) {
+                g_glyph_uvs[g_glyph_uv_count++] = GlyphUvEntry{ g.U0, g.V0, g.U1, g.V1, (char)g.Codepoint };
+            }
+        }
+    }
+
     ImGui::StyleColorsDark();
-    g_backend = APEX_BACKEND_GNM_HOOK;
+    g_backend = APEX_BACKEND_VGUI_SURFACE;
     g_ready   = 1;
     snprintf(g_status, sizeof(g_status), "ImGui Ready");
     return 0;
@@ -262,13 +292,34 @@ void apex_bridge_end_frame(void* video_surface_addr, uint32_t pitch_px) {
 typedef void (*fn_vgui_set_color_t)(void* surf, int r, int g, int b, int a);
 typedef void (*fn_vgui_rect_t)(void* surf, int x0, int y0, int x1, int y1);
 typedef void (*fn_vgui_line_t)(void* surf, int x0, int y0, int x1, int y1);
+typedef void (*fn_vgui_colored_text_t)(void* surf, uint32_t font, int font_height, int x, int y, int r, int g, int b, int a, const char* fmt, ...);
+
+static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 1200u;
+static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 350u;
 
 struct VguiSurfaceApi {
-    void*               surf;
-    fn_vgui_set_color_t set_color;
-    fn_vgui_rect_t      filled_rect;
-    uint32_t            cached_col;
-    int                 has_col;
+    void*                  surf;
+    fn_vgui_set_color_t    set_color;
+    fn_vgui_rect_t         filled_rect;
+    fn_vgui_colored_text_t colored_text;
+    uint32_t               default_font;
+    uint32_t               cached_col;
+    int                    has_col;
+    uint32_t               rects_drawn;
+    uint32_t               texts_drawn;
+    int                    fb_w;
+    int                    fb_h;
+};
+
+struct VguiTextRun {
+    char     text[256];
+    int      len;
+    float    start_x;
+    float    min_y;
+    float    base_y;
+    float    last_x1;
+    uint32_t col_abgr;
+    int      cx0, cy0, cx1, cy1;
 };
 
 static inline void vgui_set_color(VguiSurfaceApi* api, uint32_t col_abgr) {
@@ -285,9 +336,90 @@ static inline void vgui_set_color(VguiSurfaceApi* api, uint32_t col_abgr) {
 
 static inline void vgui_fill_rect(VguiSurfaceApi* api, int x0, int y0, int x1, int y1, uint32_t col_abgr) {
     uint8_t a = (uint8_t)((col_abgr >> 24) & 0xFFu);
-    if (a < 4 || x1 <= x0 || y1 <= y0) return;
+    if (a < 8 || x1 <= x0 || y1 <= y0) return;
+    if (api->rects_drawn >= VGUI_MAX_RECTS_PER_FRAME) return;
+    api->rects_drawn++;
     vgui_set_color(api, col_abgr);
     api->filled_rect(api->surf, x0, y0, x1, y1);
+}
+
+static char vgui_find_glyph_char(float u0, float v0, float u1, float v1) {
+    float best_err = 0.008f;
+    char  best_ch  = 0;
+    for (int i = 0; i < g_glyph_uv_count; ++i) {
+        const GlyphUvEntry& e = g_glyph_uvs[i];
+        float err = fabsf(u0 - e.u0) + fabsf(v0 - e.v0) + fabsf(u1 - e.u1) + fabsf(v1 - e.v1);
+        if (err < best_err) {
+            best_err = err;
+            best_ch  = e.ch;
+            if (err < 0.0005f) break;
+        }
+    }
+    return best_ch;
+}
+
+static void vgui_flush_text_run(VguiSurfaceApi* api, VguiTextRun* run) {
+    if (run->len <= 0) return;
+    run->text[run->len] = '\0';
+    if (api->colored_text && api->default_font != 0 && api->texts_drawn < VGUI_MAX_TEXTS_PER_FRAME) {
+        int tx = (int)floorf(run->start_x);
+        int ty = (int)floorf(run->min_y) - 2;
+        if (tx < run->cx0) tx = run->cx0;
+        if (ty < run->cy0) ty = run->cy0;
+        if (tx >= 0 && tx < api->fb_w && ty >= 0 && ty < api->fb_h && tx < run->cx1 && ty < run->cy1) {
+            uint8_t r = (uint8_t)(run->col_abgr & 0xFFu);
+            uint8_t g = (uint8_t)((run->col_abgr >> 8) & 0xFFu);
+            uint8_t b = (uint8_t)((run->col_abgr >> 16) & 0xFFu);
+            uint8_t a = (uint8_t)((run->col_abgr >> 24) & 0xFFu);
+            if (a >= 8) {
+                api->colored_text(api->surf, api->default_font, 16, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", run->text);
+                api->texts_drawn++;
+            }
+        }
+    }
+    run->len = 0;
+}
+
+static void vgui_push_glyph_quad(
+    VguiSurfaceApi* api, VguiTextRun* run,
+    int cx0, int cy0, int cx1, int cy1,
+    float x0, float y0, float x1, float y1,
+    float u0, float v0, float u1, float v1,
+    uint32_t col_abgr) {
+    uint8_t a = (uint8_t)((col_abgr >> 24) & 0xFFu);
+    if (a < 8) return;
+
+    char ch = vgui_find_glyph_char(u0, v0, u1, v1);
+    if (!ch) return;
+
+    bool same_run = (run->len > 0) &&
+                    (run->col_abgr == col_abgr) &&
+                    (run->cx0 == cx0 && run->cy0 == cy0 && run->cx1 == cx1 && run->cy1 == cy1) &&
+                    (fabsf(y0 - run->base_y) <= 10.0f) &&
+                    (x0 >= run->last_x1 - 4.0f) &&
+                    (x0 <= run->last_x1 + 14.0f) &&
+                    (run->len + 2 < (int)sizeof(run->text));
+    if (same_run) {
+        if (x0 - run->last_x1 >= 3.2f) {
+            run->text[run->len++] = ' ';
+        }
+        run->text[run->len++] = ch;
+        if (y0 < run->min_y) run->min_y = y0;
+        run->last_x1 = x1;
+    } else {
+        vgui_flush_text_run(api, run);
+        run->text[0]  = ch;
+        run->len      = 1;
+        run->start_x  = x0;
+        run->min_y    = y0;
+        run->base_y   = y0;
+        run->last_x1  = x1;
+        run->col_abgr = col_abgr;
+        run->cx0      = cx0;
+        run->cy0      = cy0;
+        run->cx1      = cx1;
+        run->cy1      = cy1;
+    }
 }
 
 static bool is_axis_aligned_quad(
@@ -412,34 +544,41 @@ static void vgui_draw_solid_triangle(
 }
 
 void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t default_font) {
-    (void)default_font;
     if (!g_ready || !apex_is_valid_ptr(surf) || !apex_is_valid_ptr((const void*)eboot_base)) return;
 
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
     if (!dd) return;
 
-    fn_vgui_set_color_t fn_col  = nullptr;
-    fn_vgui_rect_t      fn_rect = nullptr;
+    fn_vgui_set_color_t    fn_col  = nullptr;
+    fn_vgui_rect_t         fn_rect = nullptr;
+    fn_vgui_colored_text_t fn_text = nullptr;
     if (!apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_SET_COLOR), &fn_col, sizeof(fn_col)) ||
         !apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FILLED_RECT), &fn_rect, sizeof(fn_rect))) {
         return;
     }
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_COLORED_TXT), &fn_text, sizeof(fn_text));
     if (!apex_is_valid_ptr((const void*)fn_col) || !apex_is_valid_ptr((const void*)fn_rect)) return;
+    if (!apex_is_valid_ptr((const void*)fn_text)) fn_text = nullptr;
 
-    VguiSurfaceApi api{ surf, fn_col, fn_rect, 0u, 0 };
+    int fb_w = (int)g_apex_screen_w;
+    int fb_h = (int)g_apex_screen_h;
+    uint32_t font_h = (uint32_t)default_font;
+    if (font_h == 0) font_h = 19u;
+
+    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text, font_h, 0u, 0, 0u, 0u, fb_w, fb_h };
+    VguiTextRun run{};
     g_backend = APEX_BACKEND_VGUI_SURFACE;
     snprintf(g_status, sizeof(g_status), "VGUI Active");
 
     ImVec2 wp = ImGui::GetIO().Fonts->TexUvWhitePixel;
-    int fb_w = (int)g_apex_screen_w;
-    int fb_h = (int)g_apex_screen_h;
 
     for (int n = 0; n < dd->CmdListsCount; ++n) {
         const ImDrawList* cl = dd->CmdLists[n];
         for (int cmd_i = 0; cmd_i < cl->CmdBuffer.Size; ++cmd_i) {
             const ImDrawCmd& cmd = cl->CmdBuffer[cmd_i];
             if (cmd.UserCallback) {
+                vgui_flush_text_run(&api, &run);
                 cmd.UserCallback(cl, &cmd);
                 continue;
             }
@@ -464,12 +603,15 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                         bool white = (fabsf(qu0 - wp.x) < 0.004f && fabsf(qu1 - wp.x) < 0.004f &&
                                       fabsf(qv0 - wp.y) < 0.004f && fabsf(qv1 - wp.y) < 0.004f);
                         if (white) {
+                            vgui_flush_text_run(&api, &run);
                             int rx0 = (int)floorf(qx0 + 0.25f); if (rx0 < cx0) rx0 = cx0;
                             int ry0 = (int)floorf(qy0 + 0.25f); if (ry0 < cy0) ry0 = cy0;
                             int rx1 = (int)ceilf (qx1 - 0.25f); if (rx1 > cx1) rx1 = cx1;
                             int ry1 = (int)ceilf (qy1 - 0.25f); if (ry1 > cy1) ry1 = cy1;
                             vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
-                        } else {
+                        } else if (fn_text) {
+                            vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
+                        } else if (api.rects_drawn < 600u) {
                             vgui_draw_textured_quad(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
                         }
                         idx += 6;
@@ -477,25 +619,27 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                     }
                 }
 
+                vgui_flush_text_run(&api, &run);
                 bool white_tri = (fabsf(v0.uv.x - wp.x) < 0.004f && fabsf(v1.uv.x - wp.x) < 0.004f && fabsf(v2.uv.x - wp.x) < 0.004f &&
                                   fabsf(v0.uv.y - wp.y) < 0.004f && fabsf(v1.uv.y - wp.y) < 0.004f && fabsf(v2.uv.y - wp.y) < 0.004f);
-                if (white_tri) {
+                if (white_tri && api.rects_drawn < VGUI_MAX_RECTS_PER_FRAME) {
                     vgui_draw_solid_triangle(&api, cx0, cy0, cx1, cy1, v0, v1, v2);
-                } else if (g_atlas_rgba && g_atlas_w > 0 && g_atlas_h > 0) {
-                    float tx0 = fminf(v0.pos.x, fminf(v1.pos.x, v2.pos.x));
-                    float tx1 = fmaxf(v0.pos.x, fmaxf(v1.pos.x, v2.pos.x));
-                    float ty0 = fminf(v0.pos.y, fminf(v1.pos.y, v2.pos.y));
-                    float ty1 = fmaxf(v0.pos.y, fmaxf(v1.pos.y, v2.pos.y));
-                    float tu0 = fminf(v0.uv.x,  fminf(v1.uv.x,  v2.uv.x));
-                    float tu1 = fmaxf(v0.uv.x,  fmaxf(v1.uv.x,  v2.uv.x));
-                    float tv0 = fminf(v0.uv.y,  fminf(v1.uv.y,  v2.uv.y));
-                    float tv1 = fmaxf(v0.uv.y,  fmaxf(v1.uv.y,  v2.uv.y));
-                    vgui_draw_textured_quad(&api, cx0, cy0, cx1, cy1, tx0, ty0, tx1, ty1, tu0, tv0, tu1, tv1, v0.col);
                 }
                 idx += 3;
             }
+            vgui_flush_text_run(&api, &run);
         }
     }
+
+    g_vgui_last_rects = api.rects_drawn;
+    g_vgui_last_texts = api.texts_drawn;
+    g_vgui_last_apis  = (fn_col ? 1u : 0u) | (fn_rect ? 2u : 0u) | (fn_text ? 4u : 0u);
+}
+
+void apex_bridge_get_vgui_stats(uint32_t* out_rects, uint32_t* out_texts, uint32_t* out_api_mask) {
+    if (out_rects)    *out_rects    = g_vgui_last_rects;
+    if (out_texts)    *out_texts    = g_vgui_last_texts;
+    if (out_api_mask) *out_api_mask = g_vgui_last_apis;
 }
 
 void apex_overlay_line(float x1, float y1, float x2, float y2, uint32_t abgr, float thickness) {

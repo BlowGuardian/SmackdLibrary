@@ -26,6 +26,7 @@ float apex_bridge_dpi_scale(void);
 void apex_bridge_begin_frame(uint32_t width, uint32_t height, float delta_sec);
 void apex_bridge_end_frame(void* video_surface_addr, uint32_t pitch_px);
 void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t default_font);
+void apex_bridge_get_vgui_stats(uint32_t* out_rects, uint32_t* out_texts, uint32_t* out_api_mask);
 
 // Direct ImDrawList overlay helpers (ABGR uint32)
 void apex_overlay_line(float x1, float y1, float x2, float y2, uint32_t abgr, float thickness);
