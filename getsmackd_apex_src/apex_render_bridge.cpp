@@ -70,8 +70,6 @@ static VguiShapeCmd      g_ui_shapes[VGUI_SHAPE_CAP];
 static uint32_t          g_ui_shape_count    = 0;
 static VguiStringTex     g_str_cache[VGUI_STR_CACHE_CAP]{};
 static uint32_t          g_str_frame_seq     = 0;
-static fn_vgui_create_tex_t   g_fn_create_tex   = nullptr;
-static fn_vgui_set_tex_rgba_t g_fn_set_tex_rgba = nullptr;
 
 static int               g_tex_init_tried    = 0;
 static int               g_tex_ready         = 0;
@@ -377,6 +375,9 @@ typedef int32_t (*fn_vgui_create_tex_t)(void* surf, int procedural);
 typedef void    (*fn_vgui_set_tex_rgba_t)(void* surf, int tex_id, const unsigned char* rgba, int w, int h);
 typedef void    (*fn_vgui_set_tex_t)(void* surf, int tex_id);
 typedef void    (*fn_vgui_tex_rect_t)(void* surf, int x0, int y0, int x1, int y1);
+
+static fn_vgui_create_tex_t   g_fn_create_tex   = nullptr;
+static fn_vgui_set_tex_rgba_t g_fn_set_tex_rgba = nullptr;
 
 static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 1024u;
 static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 1024u;
@@ -704,6 +705,108 @@ static bool vgui_draw_textured_glyph_tex(
     return true;
 }
 
+static void vgui_shape_noop_cb(const ImDrawList*, const ImDrawCmd*) {}
+
+static void vgui_flush_text_run(VguiSurfaceApi* api, VguiTextRun* run) {
+    if (run->len <= 0) return;
+    run->text[run->len] = '\0';
+    if (api->colored_text && api->default_font != 0 && api->texts_drawn < VGUI_MAX_TEXTS_PER_FRAME) {
+        int tx = (int)floorf(run->start_x);
+        int ty = (int)floorf(run->min_y) - 2;
+        if (tx < run->cx0) tx = run->cx0;
+        if (ty < run->cy0) ty = run->cy0;
+        if (tx >= 0 && tx < api->fb_w && ty >= 0 && ty < api->fb_h && tx < run->cx1 && ty < run->cy1) {
+            uint8_t r = (uint8_t)(run->col_abgr & 0xFFu);
+            uint8_t g = (uint8_t)((run->col_abgr >> 8) & 0xFFu);
+            uint8_t b = (uint8_t)((run->col_abgr >> 16) & 0xFFu);
+            uint8_t a = (uint8_t)((run->col_abgr >> 24) & 0xFFu);
+            if (a >= 8) {
+                int fh = (int)(15.0f * (float)api->fb_h / 1080.0f + 0.5f);
+                if (fh < 12) fh = 12;
+                if (fh > 24) fh = 24;
+                api->colored_text(api->surf, api->default_font, fh, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", run->text);
+                api->texts_drawn++;
+                api->has_col = 0;
+            }
+        }
+    }
+    run->len = 0;
+}
+
+static void vgui_push_glyph_quad(
+    VguiSurfaceApi* api, VguiTextRun* run,
+    int cx0, int cy0, int cx1, int cy1,
+    float x0, float y0, float x1, float y1,
+    float u0, float v0, float u1, float v1,
+    uint32_t col_abgr) {
+    uint8_t a = (uint8_t)((col_abgr >> 24) & 0xFFu);
+    if (a < 8) return;
+
+    char ch = vgui_find_glyph_char(u0, v0, u1, v1);
+    if (!ch) return;
+
+    bool same_run = (run->len > 0) &&
+                    (run->col_abgr == col_abgr) &&
+                    (run->cx0 == cx0 && run->cy0 == cy0 && run->cx1 == cx1 && run->cy1 == cy1) &&
+                    (fabsf(y0 - run->base_y) <= 10.0f) &&
+                    (x0 >= run->last_x1 - 4.0f) &&
+                    (x0 <= run->last_x1 + 14.0f) &&
+                    (run->len + 2 < (int)sizeof(run->text));
+    if (same_run) {
+        if (x0 - run->last_x1 >= 3.2f) {
+            run->text[run->len++] = ' ';
+        }
+        run->text[run->len++] = ch;
+        if (y0 < run->min_y) run->min_y = y0;
+        run->last_x1 = x1;
+    } else {
+        vgui_flush_text_run(api, run);
+        run->text[0]  = ch;
+        run->len      = 1;
+        run->start_x  = x0;
+        run->min_y    = y0;
+        run->base_y   = y0;
+        run->last_x1  = x1;
+        run->col_abgr = col_abgr;
+        run->cx0      = cx0;
+        run->cy0      = cy0;
+        run->cx1      = cx1;
+        run->cy1      = cy1;
+    }
+}
+
+static bool is_axis_aligned_quad(
+    const ImDrawVert& a0, const ImDrawVert& a1, const ImDrawVert& a2,
+    const ImDrawVert& b0, const ImDrawVert& b1, const ImDrawVert& b2,
+    float& x0, float& y0, float& x1, float& y1,
+    float& u0, float& v0, float& u1, float& v1,
+    bool& uniform_col) {
+    const ImDrawVert* vs[6] = { &a0, &a1, &a2, &b0, &b1, &b2 };
+    uint32_t c0 = a0.col;
+    uniform_col = true;
+    x0 = x1 = a0.pos.x;
+    y0 = y1 = a0.pos.y;
+    u0 = u1 = a0.uv.x;
+    v0 = v1 = a0.uv.y;
+    for (int i = 1; i < 6; ++i) {
+        if (vs[i]->col != c0) uniform_col = false;
+        if (vs[i]->pos.x < x0) x0 = vs[i]->pos.x;
+        if (vs[i]->pos.x > x1) x1 = vs[i]->pos.x;
+        if (vs[i]->pos.y < y0) y0 = vs[i]->pos.y;
+        if (vs[i]->pos.y > y1) y1 = vs[i]->pos.y;
+        if (vs[i]->uv.x  < u0) u0 = vs[i]->uv.x;
+        if (vs[i]->uv.x  > u1) u1 = vs[i]->uv.x;
+        if (vs[i]->uv.y  < v0) v0 = vs[i]->uv.y;
+        if (vs[i]->uv.y  > v1) v1 = vs[i]->uv.y;
+    }
+    for (int i = 0; i < 6; ++i) {
+        bool x_edge = (fabsf(vs[i]->pos.x - x0) < 0.05f) || (fabsf(vs[i]->pos.x - x1) < 0.05f);
+        bool y_edge = (fabsf(vs[i]->pos.y - y0) < 0.05f) || (fabsf(vs[i]->pos.y - y1) < 0.05f);
+        if (!x_edge || !y_edge) return false;
+    }
+    return (x1 - x0) >= 0.5f && (y1 - y0) >= 0.5f;
+}
+
 static uint32_t vgui_try_draw_cached_string_run(
     VguiSurfaceApi* api,
     const ImDrawList* cl,
@@ -745,7 +848,6 @@ static uint32_t vgui_try_draw_cached_string_run(
         int tidx = (int)(unsigned char)ge.ch - 0x20;
         if (tidx <= 0 || tidx >= 95 || ge.gw == 0 || ge.gh == 0) break;
 
-        // Dynamic numeric / arrow / indicator readouts fall through to single glyphs (no cache churn)
         if ((ge.ch >= '0' && ge.ch <= '9') || ge.ch == '<' || ge.ch == '>') break;
 
         if (n == 0) {
@@ -863,108 +965,6 @@ static uint32_t vgui_try_draw_cached_string_run(
     api->tex_rect(api->surf, bx0, by0, bx0 + chosen.w, by0 + chosen.h);
     api->texts_drawn++;
     return (uint32_t)n * 6u;
-}
-
-static void vgui_shape_noop_cb(const ImDrawList*, const ImDrawCmd*) {}
-
-static void vgui_flush_text_run(VguiSurfaceApi* api, VguiTextRun* run) {
-    if (run->len <= 0) return;
-    run->text[run->len] = '\0';
-    if (api->colored_text && api->default_font != 0 && api->texts_drawn < VGUI_MAX_TEXTS_PER_FRAME) {
-        int tx = (int)floorf(run->start_x);
-        int ty = (int)floorf(run->min_y) - 2;
-        if (tx < run->cx0) tx = run->cx0;
-        if (ty < run->cy0) ty = run->cy0;
-        if (tx >= 0 && tx < api->fb_w && ty >= 0 && ty < api->fb_h && tx < run->cx1 && ty < run->cy1) {
-            uint8_t r = (uint8_t)(run->col_abgr & 0xFFu);
-            uint8_t g = (uint8_t)((run->col_abgr >> 8) & 0xFFu);
-            uint8_t b = (uint8_t)((run->col_abgr >> 16) & 0xFFu);
-            uint8_t a = (uint8_t)((run->col_abgr >> 24) & 0xFFu);
-            if (a >= 8) {
-                int fh = (int)(15.0f * (float)api->fb_h / 1080.0f + 0.5f);
-                if (fh < 12) fh = 12;
-                if (fh > 24) fh = 24;
-                api->colored_text(api->surf, api->default_font, fh, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", run->text);
-                api->texts_drawn++;
-                api->has_col = 0;
-            }
-        }
-    }
-    run->len = 0;
-}
-
-static void vgui_push_glyph_quad(
-    VguiSurfaceApi* api, VguiTextRun* run,
-    int cx0, int cy0, int cx1, int cy1,
-    float x0, float y0, float x1, float y1,
-    float u0, float v0, float u1, float v1,
-    uint32_t col_abgr) {
-    uint8_t a = (uint8_t)((col_abgr >> 24) & 0xFFu);
-    if (a < 8) return;
-
-    char ch = vgui_find_glyph_char(u0, v0, u1, v1);
-    if (!ch) return;
-
-    bool same_run = (run->len > 0) &&
-                    (run->col_abgr == col_abgr) &&
-                    (run->cx0 == cx0 && run->cy0 == cy0 && run->cx1 == cx1 && run->cy1 == cy1) &&
-                    (fabsf(y0 - run->base_y) <= 10.0f) &&
-                    (x0 >= run->last_x1 - 4.0f) &&
-                    (x0 <= run->last_x1 + 14.0f) &&
-                    (run->len + 2 < (int)sizeof(run->text));
-    if (same_run) {
-        if (x0 - run->last_x1 >= 3.2f) {
-            run->text[run->len++] = ' ';
-        }
-        run->text[run->len++] = ch;
-        if (y0 < run->min_y) run->min_y = y0;
-        run->last_x1 = x1;
-    } else {
-        vgui_flush_text_run(api, run);
-        run->text[0]  = ch;
-        run->len      = 1;
-        run->start_x  = x0;
-        run->min_y    = y0;
-        run->base_y   = y0;
-        run->last_x1  = x1;
-        run->col_abgr = col_abgr;
-        run->cx0      = cx0;
-        run->cy0      = cy0;
-        run->cx1      = cx1;
-        run->cy1      = cy1;
-    }
-}
-
-static bool is_axis_aligned_quad(
-    const ImDrawVert& a0, const ImDrawVert& a1, const ImDrawVert& a2,
-    const ImDrawVert& b0, const ImDrawVert& b1, const ImDrawVert& b2,
-    float& x0, float& y0, float& x1, float& y1,
-    float& u0, float& v0, float& u1, float& v1,
-    bool& uniform_col) {
-    const ImDrawVert* vs[6] = { &a0, &a1, &a2, &b0, &b1, &b2 };
-    uint32_t c0 = a0.col;
-    uniform_col = true;
-    x0 = x1 = a0.pos.x;
-    y0 = y1 = a0.pos.y;
-    u0 = u1 = a0.uv.x;
-    v0 = v1 = a0.uv.y;
-    for (int i = 1; i < 6; ++i) {
-        if (vs[i]->col != c0) uniform_col = false;
-        if (vs[i]->pos.x < x0) x0 = vs[i]->pos.x;
-        if (vs[i]->pos.x > x1) x1 = vs[i]->pos.x;
-        if (vs[i]->pos.y < y0) y0 = vs[i]->pos.y;
-        if (vs[i]->pos.y > y1) y1 = vs[i]->pos.y;
-        if (vs[i]->uv.x  < u0) u0 = vs[i]->uv.x;
-        if (vs[i]->uv.x  > u1) u1 = vs[i]->uv.x;
-        if (vs[i]->uv.y  < v0) v0 = vs[i]->uv.y;
-        if (vs[i]->uv.y  > v1) v1 = vs[i]->uv.y;
-    }
-    for (int i = 0; i < 6; ++i) {
-        bool x_edge = (fabsf(vs[i]->pos.x - x0) < 0.05f) || (fabsf(vs[i]->pos.x - x1) < 0.05f);
-        bool y_edge = (fabsf(vs[i]->pos.y - y0) < 0.05f) || (fabsf(vs[i]->pos.y - y1) < 0.05f);
-        if (!x_edge || !y_edge) return false;
-    }
-    return (x1 - x0) >= 0.5f && (y1 - y0) >= 0.5f;
 }
 
 static void vgui_draw_textured_quad(
