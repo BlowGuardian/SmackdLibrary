@@ -180,15 +180,18 @@ void apex_pad_feed_sample(uint32_t raw_buttons, uint8_t lx, uint8_t ly, uint8_t 
     }
 
     if (g_apex.menu_open && g_apex.controller_nav) {
-        uint32_t rising = g_held_buttons & ~g_prev_buttons;
-        if (rising & APX_PAD_L1) {
-            g_apex.active_tab = (g_apex.active_tab + 3) % 4;
-        }
-        if (rising & APX_PAD_R1) {
-            g_apex.active_tab = (g_apex.active_tab + 1) % 4;
-        }
-        if (rising & APX_PAD_CIRCLE) {
-            g_apex.menu_open = 0;
+        if ((g_held_buttons & bind) != bind &&
+            (g_held_buttons & (APX_PAD_L1 | APX_PAD_R1)) != (APX_PAD_L1 | APX_PAD_R1)) {
+            uint32_t rising = g_held_buttons & ~g_prev_buttons;
+            if (rising & APX_PAD_L1) {
+                g_apex.active_tab = (g_apex.active_tab + APEX_TAB_COUNT - 1) % APEX_TAB_COUNT;
+            }
+            if (rising & APX_PAD_R1) {
+                g_apex.active_tab = (g_apex.active_tab + 1) % APEX_TAB_COUNT;
+            }
+            if (rising & APX_PAD_CIRCLE) {
+                g_apex.menu_open = 0;
+            }
         }
         update_analog_cursor(lx, ly, now_us);
     }

@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.0"
+#define APEX_VERSION_STR        "v2.1"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -32,7 +32,7 @@ extern "C" {
 #define APEX_ICON_STAGE_PATH    APEX_DATA_DIR "/apex_logo.png"
 
 #define APEX_CFG_MAGIC          0x41505831u // 'APX1'
-#define APEX_CFG_VERSION        1u
+#define APEX_CFG_VERSION        2u
 #define APEX_AUTOLOAD_MAGIC     0x4150414Cu // 'APAL'
 
 #define APEX_NUM_PROFILES       3
@@ -41,8 +41,11 @@ extern "C" {
 typedef enum ApexTabId {
     APEX_TAB_COMBAT   = 0,
     APEX_TAB_VISUALS  = 1,
-    APEX_TAB_MISC     = 2,
-    APEX_TAB_SETTINGS = 3
+    APEX_TAB_PLAYERS  = 2,
+    APEX_TAB_WORLD    = 3,
+    APEX_TAB_FPS      = 4,
+    APEX_TAB_SETTINGS = 5,
+    APEX_TAB_COUNT    = 6
 } ApexTabId;
 
 typedef enum ApexThemeId {
@@ -104,11 +107,15 @@ typedef struct ApexTemplateState {
     int32_t font_id;
     float   font_scale;
     int32_t show_watermark;
+    int32_t border_enabled;
     int32_t show_fps;
     int32_t show_startup_hint;
     int32_t startup_hint_secs;
     int32_t show_toast_popups;
     int32_t ps4_notifications_enabled;
+    int32_t esp_full_box;
+    int32_t esp_outlines;
+    int32_t esp_rainbow;
 
     // Live RGBA Palette
     float col_accent[4];
@@ -232,6 +239,7 @@ typedef struct ApexTemplateState {
 typedef struct ApexPackedColors {
     uint32_t accent;
     uint32_t accent2;
+    uint32_t tab_dim;
     uint32_t bg;
     uint32_t card;
     uint32_t text;

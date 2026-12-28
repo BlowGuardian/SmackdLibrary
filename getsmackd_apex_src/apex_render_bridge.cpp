@@ -294,8 +294,8 @@ typedef void (*fn_vgui_rect_t)(void* surf, int x0, int y0, int x1, int y1);
 typedef void (*fn_vgui_line_t)(void* surf, int x0, int y0, int x1, int y1);
 typedef void (*fn_vgui_colored_text_t)(void* surf, uint32_t font, int font_height, int x, int y, int r, int g, int b, int a, const char* fmt, ...);
 
-static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 1200u;
-static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 350u;
+static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 2400u;
+static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 500u;
 
 struct VguiSurfaceApi {
     void*                  surf;

@@ -37,45 +37,45 @@ typedef struct ApexLootBlob {
 } ApexLootBlob;
 
 static const ApexThemePreset kApexThemes[APEX_THEME_COUNT] = {
-    { // 0: Smackd Neon (Purple / Cyan)
-        { 0.56f, 0.25f, 1.00f, 1.00f },
-        { 0.00f, 0.85f, 1.00f, 1.00f },
-        { 0.06f, 0.06f, 0.09f, 0.96f },
-        { 0.09f, 0.09f, 0.14f, 0.98f },
-        { 0.96f, 0.97f, 1.00f, 1.00f },
-        { 0.56f, 0.25f, 1.00f, 0.45f },
+    { // 0: Smackd Neon (#Get Hot Pink + Electric Blue on Dark Grey, matching getsmackd_fn.prx)
+        { 255.0f/255.0f,  62.0f/255.0f, 166.0f/255.0f, 1.00f },
+        {  56.0f/255.0f, 168.0f/255.0f, 255.0f/255.0f, 1.00f },
+        {  21.0f/255.0f,  23.0f/255.0f,  30.0f/255.0f, 0.94f },
+        {  28.0f/255.0f,  31.0f/255.0f,  40.0f/255.0f, 1.00f },
+        { 242.0f/255.0f, 244.0f/255.0f, 250.0f/255.0f, 1.00f },
+        {  59.0f/255.0f, 130.0f/255.0f, 246.0f/255.0f, 1.00f },
     },
     { // 1: Midnight Blue
-        { 0.22f, 0.55f, 1.00f, 1.00f },
-        { 0.35f, 0.82f, 1.00f, 1.00f },
-        { 0.05f, 0.07f, 0.12f, 0.96f },
-        { 0.08f, 0.11f, 0.18f, 0.98f },
-        { 0.94f, 0.97f, 1.00f, 1.00f },
-        { 0.22f, 0.55f, 1.00f, 0.45f },
+        {  59.0f/255.0f, 130.0f/255.0f, 246.0f/255.0f, 1.00f },
+        { 125.0f/255.0f, 211.0f/255.0f, 252.0f/255.0f, 1.00f },
+        {  15.0f/255.0f,  20.0f/255.0f,  32.0f/255.0f, 0.94f },
+        {  22.0f/255.0f,  29.0f/255.0f,  46.0f/255.0f, 1.00f },
+        { 238.0f/255.0f, 244.0f/255.0f, 255.0f/255.0f, 1.00f },
+        {  56.0f/255.0f, 168.0f/255.0f, 255.0f/255.0f, 1.00f },
     },
     { // 2: Crimson
-        { 0.96f, 0.22f, 0.28f, 1.00f },
-        { 1.00f, 0.55f, 0.20f, 1.00f },
-        { 0.09f, 0.05f, 0.06f, 0.96f },
-        { 0.14f, 0.08f, 0.09f, 0.98f },
-        { 1.00f, 0.95f, 0.96f, 1.00f },
-        { 0.96f, 0.22f, 0.28f, 0.45f },
+        { 244.0f/255.0f,  63.0f/255.0f,  94.0f/255.0f, 1.00f },
+        { 251.0f/255.0f, 146.0f/255.0f,  60.0f/255.0f, 1.00f },
+        {  24.0f/255.0f,  17.0f/255.0f,  22.0f/255.0f, 0.94f },
+        {  33.0f/255.0f,  23.0f/255.0f,  30.0f/255.0f, 1.00f },
+        { 248.0f/255.0f, 240.0f/255.0f, 242.0f/255.0f, 1.00f },
+        { 225.0f/255.0f,  29.0f/255.0f,  72.0f/255.0f, 1.00f },
     },
     { // 3: Emerald
-        { 0.12f, 0.88f, 0.52f, 1.00f },
-        { 0.30f, 0.96f, 0.82f, 1.00f },
-        { 0.04f, 0.09f, 0.07f, 0.96f },
-        { 0.07f, 0.13f, 0.10f, 0.98f },
-        { 0.93f, 1.00f, 0.96f, 1.00f },
-        { 0.12f, 0.88f, 0.52f, 0.45f },
+        {  16.0f/255.0f, 185.0f/255.0f, 129.0f/255.0f, 1.00f },
+        {  52.0f/255.0f, 211.0f/255.0f, 153.0f/255.0f, 1.00f },
+        {  16.0f/255.0f,  24.0f/255.0f,  21.0f/255.0f, 0.94f },
+        {  22.0f/255.0f,  34.0f/255.0f,  29.0f/255.0f, 1.00f },
+        { 238.0f/255.0f, 250.0f/255.0f, 244.0f/255.0f, 1.00f },
+        {  16.0f/255.0f, 185.0f/255.0f, 129.0f/255.0f, 1.00f },
     },
     { // 4: Monochrome
-        { 0.88f, 0.88f, 0.92f, 1.00f },
-        { 0.62f, 0.62f, 0.68f, 1.00f },
-        { 0.07f, 0.07f, 0.08f, 0.96f },
-        { 0.11f, 0.11f, 0.12f, 0.98f },
-        { 0.96f, 0.96f, 0.98f, 1.00f },
-        { 0.78f, 0.78f, 0.84f, 0.40f },
+        { 228.0f/255.0f, 228.0f/255.0f, 231.0f/255.0f, 1.00f },
+        { 161.0f/255.0f, 161.0f/255.0f, 170.0f/255.0f, 1.00f },
+        {  18.0f/255.0f,  18.0f/255.0f,  20.0f/255.0f, 0.94f },
+        {  27.0f/255.0f,  27.0f/255.0f,  30.0f/255.0f, 1.00f },
+        { 244.0f/255.0f, 244.0f/255.0f, 245.0f/255.0f, 1.00f },
+        { 113.0f/255.0f, 113.0f/255.0f, 122.0f/255.0f, 1.00f },
     },
 };
 
@@ -123,14 +123,21 @@ uint32_t apex_crc32(const void* data, size_t len) {
 }
 
 void apex_config_apply_colors(void) {
+    float dim_rgba[4] = {
+        0.5f * (g_apex.col_accent[0] + g_apex.col_text[0]),
+        0.5f * (g_apex.col_accent[1] + g_apex.col_text[1]),
+        0.5f * (g_apex.col_accent[2] + g_apex.col_text[2]),
+        1.0f
+    };
     g_apex_colors.accent  = pack_rgba_to_abgr(g_apex.col_accent);
     g_apex_colors.accent2 = pack_rgba_to_abgr(g_apex.col_accent2);
+    g_apex_colors.tab_dim = pack_rgba_to_abgr(dim_rgba);
     g_apex_colors.bg      = pack_rgba_to_abgr(g_apex.col_bg);
     g_apex_colors.card    = pack_rgba_to_abgr(g_apex.col_card);
     g_apex_colors.text    = pack_rgba_to_abgr(g_apex.col_text);
     g_apex_colors.border  = pack_rgba_to_abgr(g_apex.col_border);
     g_apex_colors.muted   = 0xFFA4A8B8u;
-    g_apex_colors.pill_bg = 0xDC101018u;
+    g_apex_colors.pill_bg = (g_apex_colors.bg & 0x00FFFFFFu) | 0xEC000000u;
 }
 
 void apex_config_apply_theme_preset(int32_t theme_id) {
@@ -162,14 +169,18 @@ void apex_config_write_defaults(ApexTemplateState* out) {
 
     out->theme_id                  = APEX_THEME_SMACKD_NEON;
     out->layout_id                 = APEX_LAYOUT_STANDARD;
-    out->font_id                   = APEX_FONT_SATOSHI;
+    out->font_id                   = APEX_FONT_RAJDHANI;
     out->font_scale                = 1.0f;
     out->show_watermark            = 1;
+    out->border_enabled            = 1;
     out->show_fps                  = 1;
     out->show_startup_hint         = 1;
     out->startup_hint_secs         = 12;
     out->show_toast_popups         = 1;
     out->ps4_notifications_enabled = 1;
+    out->esp_full_box              = 0;
+    out->esp_outlines              = 1;
+    out->esp_rainbow               = 0;
 
     memcpy(out->col_accent,     kApexThemes[0].accent,  sizeof(out->col_accent));
     memcpy(out->col_accent2,    kApexThemes[0].accent2, sizeof(out->col_accent2));
