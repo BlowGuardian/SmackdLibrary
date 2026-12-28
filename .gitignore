@@ -28,3 +28,13 @@ toolchain/
 __pycache__/
 *.log
 .env
+*.exe
+*.obj
+webkit_host/build/
+webkit_host/third_party/
+webkit_host/host_config.ini
+
+.vercel
+
+# Relaunch helper payload build output
+modloader/relaunch/*.elf

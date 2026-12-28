@@ -151,7 +151,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang-18 lld-18 llvm-18 make cmake g++ curl git file python3 python3-pil \
+            clang-18 lld-18 llvm-18 make cmake g++ curl git file unzip python3 python3-pil \
             pkg-config libfreetype-dev dotnet-sdk-8.0 ca-certificates zlib1g zlib1g-dev
           for t in clang clang++ ld.lld llvm-ar llvm-ranlib llvm-strip; do
             sudo ln -sf "$(command -v ${t}-18)" "/usr/local/bin/${t}"
@@ -176,6 +176,24 @@ jobs:
       - name: Setup GoldHEN Plugin SDK
         run: bash tools/ci/setup_goldhen_sdk.sh
 
+      - name: Setup ps4-payload-sdk (relaunch helper)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ps4-payload-sdk.zip" \
+            "https://github.com/ps4-payload-dev/sdk/releases/download/v0.9/ps4-payload-sdk.zip"
+          echo "3190e88255a72161e5ce2f22a8ae8f638a2c5a9d1ff1e0209ed692d36b4d9ec5  $RUNNER_TEMP/ps4-payload-sdk.zip" | sha256sum -c -
+          rm -rf "$RUNNER_TEMP/ps4sdk"
+          unzip -q "$RUNNER_TEMP/ps4-payload-sdk.zip" -d "$RUNNER_TEMP/ps4sdk"
+          test -f "$RUNNER_TEMP/ps4sdk/ps4-payload-sdk/toolchain/orbis.mk"
+          echo "PS4_PAYLOAD_SDK=$RUNNER_TEMP/ps4sdk/ps4-payload-sdk" >> "$GITHUB_ENV"
+
+      - name: Build Mod Loader relaunch helper payload
+        run: |
+          set -euo pipefail
+          make -C modloader/relaunch PS4_PAYLOAD_SDK="$PS4_PAYLOAD_SDK"
+          file modloader/relaunch/relaunch.elf
+          test -s modloader/relaunch/relaunch.elf
+
       - name: Build #Get Smackd menu for bundling
         run: bash smackdmenu/build.sh
 
@@ -193,8 +211,9 @@ jobs:
         with:
           name: SmackdModLoader-pkg
           path: |
-            dist/SmackdModLoader_v01.34.pkg
-            dist/SmackdModLoader_v01.34.pkg.sha256
+            dist/SmackdModLoader_v01.35.pkg
+            dist/SmackdModLoader_v01.35.pkg.sha256
+            modloader/relaunch/relaunch.elf
             smackdfpsunlock/build/SmackdFPSUnlock.prx
             smackdfpsunlock/build/SmackdFPSUnlock.elf
           retention-days: 30

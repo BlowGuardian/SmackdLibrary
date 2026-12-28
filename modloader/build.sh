@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.34"
+VERSION="01.35"
 TITLE="#GetSmackd Mods"
 TITLE_ID="SMKD00003"
 CONTENT_ID="IV0000-SMKD00003_00-SMACKDMODLOADER0"
@@ -125,6 +125,14 @@ fi
 mkdir -p "$STAGE/assets"
 cp "$ROOT/modloader/bundled/plugin_hashes.txt" "$STAGE/assets/plugin_hashes.txt"
 EXTRA_FILES+=(assets/plugin_hashes.txt)
+
+# Relaunch helper ELF (built by `make -C modloader/relaunch`, sent to GoldHEN PayLoader).
+if [ ! -s "$ROOT/modloader/relaunch/relaunch.elf" ]; then
+    echo "modloader/relaunch/relaunch.elf missing: build the relaunch helper first (make -C modloader/relaunch)" >&2
+    exit 1
+fi
+cp "$ROOT/modloader/relaunch/relaunch.elf" "$STAGE/assets/relaunch.elf"
+EXTRA_FILES+=(assets/relaunch.elf)
 
 RIGHT_PATH="$(find "$TC" -name right.sprx 2>/dev/null | head -n1 || true)"
 if [ -z "$RIGHT_PATH" ]; then

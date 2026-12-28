@@ -26,10 +26,13 @@
 #include <vector>
 
 #ifdef __ORBIS__
+#include <netinet/in.h>
 #include <orbis/SystemService.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
+#include <sys/socket.h>
+#include <unistd.h>
 extern "C" int32_t sceLncUtilInitialize(void);
 #endif
 
@@ -123,7 +126,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.34";
+constexpr const char* kAppVersion = "01.35";
 constexpr const char* kLoaderTitleId = "SMKD00003";
 
 uint32_t ModeColor(const std::string& mode) {
@@ -190,6 +193,7 @@ struct UpdateShared {
     bool failed = false;
     bool bgftStarted = false;
     bool installed = false; // new PKG installed in place over the running app
+    bool restart = false;   // new PKG installed and the helper will open it automatically
     int percent = 0;
     std::string version;
     std::string pkgName;
@@ -199,6 +203,109 @@ struct UpdateShared {
 };
 std::mutex gUpdMutex;
 UpdateShared gUpd;
+
+#ifdef __ORBIS__
+// ---- relaunch helper (GoldHEN PayLoader) ----
+// After an in-place update the new version must start with no app open. This app sends a
+// small helper ELF (assets/relaunch.elf) to GoldHEN's PayLoader on 127.0.0.1:9090 and then
+// closes itself. GoldHEN runs the helper in a system process, which stays alive; the helper
+// waits until this app is fully closed, then opens the new version.
+// The ELF is read from the PKG before the sandbox escape (after it, /app0 is gone).
+std::string gHelperElf;
+constexpr const char* kHelperDir = "/data/GetSmackd";
+
+bool TryHelperLaunch(const std::string& titleId, std::string& outDetail) {
+    const std::string reqPath = std::string(kHelperDir) + "/relaunch.txt";
+    const std::string ackPath = std::string(kHelperDir) + "/relaunch.ack";
+    // A stale answer from an older try must never count.
+    unlink(ackPath.c_str());
+
+    if (gHelperElf.size() < 64) {
+        outDetail = "helper file missing";
+        return false;
+    }
+    int32_t userId = -1;
+    if (sceUserServiceGetForegroundUser(&userId) < 0 || userId < 0) {
+        if (sceUserServiceGetInitialUser(&userId) < 0 || userId < 0) {
+            outDetail = "no active PS4 user";
+            return false;
+        }
+    }
+
+    char req[160];
+    const int reqLen = std::snprintf(req, sizeof(req), "pid=%d\nuser=%u\ntitle=%s\n",
+                                     static_cast<int>(getpid()), static_cast<unsigned>(userId),
+                                     titleId.c_str());
+    const std::string tmpPath = reqPath + ".tmp";
+    if (reqLen <= 0 || static_cast<size_t>(reqLen) >= sizeof(req) || !EnsureDirectoryTree(kHelperDir) ||
+        !WriteWholeFile(tmpPath, std::string(req, static_cast<size_t>(reqLen))) ||
+        std::rename(tmpPath.c_str(), reqPath.c_str()) != 0) {
+        outDetail = "request file write failed";
+        return false;
+    }
+
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        outDetail = "socket failed";
+        return false;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(9090);
+    addr.sin_addr.s_addr = htonl(0x7F000001u); // 127.0.0.1
+    bool sent = connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+    if (sent) {
+        size_t off = 0;
+        while (off < gHelperElf.size()) {
+            const ssize_t w = send(fd, gHelperElf.data() + off, gHelperElf.size() - off, 0);
+            if (w <= 0) {
+                sent = false;
+                break;
+            }
+            off += static_cast<size_t>(w);
+        }
+        if (sent) shutdown(fd, SHUT_WR);
+    }
+    close(fd);
+    if (!sent) {
+        outDetail = "GoldHEN PayLoader (port 9090) not reachable";
+        return false;
+    }
+
+    // Wait for the helper to confirm that it runs and found the launch function.
+    for (int i = 0; i < 60; ++i) {
+        std::string ack;
+        if (ReadWholeFile(ackPath, ack)) {
+            if (ack.find("ok=1") != std::string::npos) return true;
+            if (ack.find("ok=0") != std::string::npos) {
+                while (!ack.empty() && (ack.back() == '\n' || ack.back() == '\r')) ack.pop_back();
+                outDetail = "helper: " + ack;
+                return false;
+            }
+        }
+        sceKernelUsleep(50000);
+    }
+    outDetail = "helper did not answer";
+    return false;
+}
+
+// Close this app and keep the jailbreak until the process is gone. Restoring the sandbox
+// first can stop the exit, and the helper must still be able to open the new version after
+// this app is fully closed.
+[[noreturn]] void CloseLoaderForLaunch() {
+    LogMessage(LogLevel::Info, "Closing app process now");
+    LogFlush();
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SYSTEM_SERVICE);
+    for (int i = 0; i < 3; ++i) {
+        const int rc = sceSystemServiceLoadExec("exit", nullptr);
+        LogMessage(LogLevel::Warn, "sceSystemServiceLoadExec(exit) -> 0x%08X",
+                   static_cast<unsigned>(rc));
+        LogFlush();
+        sceKernelUsleep(100000);
+    }
+    for (;;) sceKernelUsleep(1000000);
+}
+#endif
 
 // ---- GitHub mod catalog sync (background worker) ----
 struct SyncShared {
@@ -360,6 +467,7 @@ void StartUpdateDownload() {
         gUpd.failed = false;
         gUpd.bgftStarted = false;
         gUpd.installed = false;
+        gUpd.restart = false;
         gUpd.percent = 0;
         gUpd.msg.clear();
     }
@@ -425,6 +533,7 @@ void StartUpdateDownload() {
         if (!ok) std::remove(partPath.c_str());
         bool bgftStarted = false;
         bool installed = false;
+        bool restart = false;
         if (ok) {
             LogMessage(LogLevel::Info, "Update downloaded and verified: %s", finalPath.c_str());
             // BGFT refuses an app PKG while the same app is installed (0x80990088), so install
@@ -433,6 +542,15 @@ void StartUpdateDownload() {
             if (InstallerInit() && InstallerOverwriteLocal(finalPath, kLoaderTitleId, overMsg)) {
                 installed = true;
                 LogMessage(LogLevel::Info, "Update installed in place (no reinstall): %s", finalPath.c_str());
+                // Start the helper now: after this app closes, the helper opens the new version.
+                sceKernelUsleep(1500000);
+                std::string helperDetail;
+                if (TryHelperLaunch(kLoaderTitleId, helperDetail)) {
+                    restart = true;
+                    LogMessage(LogLevel::Info, "Update: new version opens automatically");
+                } else {
+                    LogMessage(LogLevel::Warn, "Update: auto-open not available (%s)", helperDetail.c_str());
+                }
             } else {
                 LogMessage(LogLevel::Warn, "Update in-place install failed: %s; trying BGFT", overMsg.c_str());
                 if (InstallerInit()) {
@@ -453,6 +571,7 @@ void StartUpdateDownload() {
         gUpd.failed = !ok;
         gUpd.bgftStarted = bgftStarted;
         gUpd.installed = installed;
+        gUpd.restart = restart;
         gUpd.percent = ok ? 100 : pct.load();
         gUpd.msg = ok ? std::string() : gotMsg;
     });
@@ -1629,6 +1748,21 @@ int RunModLoader(const SystemAssets& assets) {
 
         SyncUpdateIntoUi(ui);
         {
+            // In-place update finished and the helper is ready: close now so it opens the new version.
+            bool restart = false;
+            {
+                std::lock_guard<std::mutex> lock(gUpdMutex);
+                restart = gUpd.restart;
+                gUpd.restart = false;
+            }
+            if (restart) {
+                SetStatus(ui, "Update installed. Opening the new version...", pal::kOk);
+                DrawUi(canvas, ui);
+                display.PresentPixels(canvas.Pixels());
+                CloseLoaderForLaunch();
+            }
+        }
+        {
             uint32_t doneGen = 0;
             bool dirty = false;
             std::string smsg;
@@ -1695,12 +1829,19 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "#GetSmackd Mods v01.34 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "#GetSmackd Mods v01.35 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
 #ifdef __ORBIS__
     PreloadBundledData();
+    // The relaunch helper ELF must be read now: after the sandbox escape /app0 is not reachable.
+    if (ReadWholeFile("/app0/assets/relaunch.elf", gHelperElf) && gHelperElf.size() > 64) {
+        LogMessage(LogLevel::Info, "Relaunch helper loaded (%zu bytes)", gHelperElf.size());
+    } else {
+        gHelperElf.clear();
+        LogMessage(LogLevel::Warn, "Relaunch helper missing from the package");
+    }
 #endif
 
     if (!smkd::EscapeSandbox()) {
