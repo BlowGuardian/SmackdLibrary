@@ -174,7 +174,8 @@ static void apply_player_glow(uintptr_t eboot_base, uintptr_t ent, int slot_idx,
 
 static bool validate_utf8_name(const char* s, bool allow_empty) {
     if (!s) return false;
-    size_t len = strnlen(s, 64);
+    size_t len = 0;
+    while (len < 64 && s[len] != '\0') ++len;
     if (len == 0) return allow_empty;
     if (len >= 64) return false;
     bool visible = false;
