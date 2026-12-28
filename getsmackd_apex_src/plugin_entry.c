@@ -103,7 +103,7 @@ static void render_tick_on_vgui(void* surf, uint32_t width, uint32_t height, uin
     apex_notify_boot_sequence_tick(now, bind_lbl, g_apex_telem.title_id, g_apex_telem.offsets_verified);
 
     apex_bridge_begin_frame(width > 0 ? width : 1920u, height > 0 ? height : 1080u, dt);
-    apex_features_tick(now, apex_pad_get_held_mask());
+    apex_features_tick(now, g_apex.menu_open ? 0u : apex_pad_get_held_mask());
     apex_menu_render_frame(now);
     apex_bridge_end_frame_vgui(g_pending_base, surf, default_font);
 
@@ -382,7 +382,7 @@ static void render_tick_on_surface(void* surface_addr, uint32_t width, uint32_t 
     if (trace) apex_crashlog_step("F1_BRIDGE_BEGIN", "");
     apex_bridge_begin_frame(width > 0 ? width : 1920u, height > 0 ? height : 1080u, dt);
     if (trace) apex_crashlog_step("F2_FEATURES_TICK", "");
-    apex_features_tick(now, apex_pad_get_held_mask());
+    apex_features_tick(now, g_apex.menu_open ? 0u : apex_pad_get_held_mask());
     if (trace) apex_crashlog_step("F3_MENU_UI", "");
     apex_menu_render_frame(now);
     if (trace) apex_crashlog_step("F4_BRIDGE_END", (tiling == 1) ? "linear_fb" : "tiled_skip");

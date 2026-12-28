@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.2"
+#define APEX_VERSION_STR        "v2.3"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -32,7 +32,7 @@ extern "C" {
 #define APEX_ICON_STAGE_PATH    APEX_DATA_DIR "/apex_logo.png"
 
 #define APEX_CFG_MAGIC          0x41505831u // 'APX1'
-#define APEX_CFG_VERSION        2u
+#define APEX_CFG_VERSION        3u
 #define APEX_AUTOLOAD_MAGIC     0x4150414Cu // 'APAL'
 
 #define APEX_NUM_PROFILES       3

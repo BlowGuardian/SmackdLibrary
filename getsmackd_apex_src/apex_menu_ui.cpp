@@ -87,6 +87,13 @@ static const char* g_picker_title  = "Color Picker";
 static float*   g_picker_rgb       = nullptr;
 static bool     g_picker_is_theme  = false;
 static int32_t  g_picker_drag_ch   = -1;
+static int32_t  g_picker_sel_ch    = 0;
+static int32_t  g_last_tab         = -1;
+static bool     g_mouse_active     = false;
+static uint32_t g_last_cursor_seq  = 0;
+static bool     g_slider_edit      = false;
+static uint32_t g_dpad_rep_btn     = 0;
+static uint64_t g_dpad_rep_next_us = 0;
 
 static inline uint32_t abgr_with_alpha(uint32_t c, uint8_t a) {
     return (c & 0x00FFFFFFu) | ((uint32_t)a << 24);
@@ -101,6 +108,42 @@ static inline uint32_t float_rgb_to_abgr(const float c[4]) {
 
 static inline bool point_in_rect(float px, float py, float x0, float y0, float x1, float y1) {
     return px >= x0 && px <= x1 && py >= y0 && py <= y1;
+}
+
+static ImVec2 ui_calc_text_size(const char* text) {
+    if (!text || !text[0]) return ImVec2(0.0f, 0.0f);
+    ImVec2 im = ImGui::CalcTextSize(text);
+    if (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE) return im;
+
+    float s = apex_bridge_dpi_scale();
+    float vw = 0.0f;
+    for (const unsigned char* p = (const unsigned char*)text; *p; ++p) {
+        unsigned char c = *p;
+        if (c == ' ' || c == '|' || c == '.' || c == ',' || c == ':' || c == ';' || c == '!' || c == 'i' || c == 'l' || c == 'I') {
+            vw += 5.5f * s;
+        } else if (c == 'm' || c == 'w' || c == 'M' || c == 'W' || c == '#' || c == '%' || c == '@') {
+            vw += 12.0f * s;
+        } else if ((c >= 'A' && c <= 'Z') || c == '&' || c == '+') {
+            vw += 10.2f * s;
+        } else {
+            vw += 8.6f * s;
+        }
+    }
+    float vh = fmaxf(im.y, 16.0f * s);
+    return ImVec2(fmaxf(im.x, vw), vh);
+}
+
+static void draw_rect_outline(ImDrawList* dl, float x0, float y0, float x1, float y1, ImU32 col, float thickness, float rounding, bool flat_vgui) {
+    if (!dl) return;
+    if (!flat_vgui) {
+        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col, rounding, 0, thickness);
+        return;
+    }
+    float t = (thickness >= 1.0f) ? thickness : 1.0f;
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + t), col);
+    dl->AddRectFilled(ImVec2(x0, y1 - t), ImVec2(x1, y1), col);
+    dl->AddRectFilled(ImVec2(x0, y0 + t), ImVec2(x0 + t, y1 - t), col);
+    dl->AddRectFilled(ImVec2(x1 - t, y0 + t), ImVec2(x1, y1 - t), col);
 }
 
 static void on_act_save_cfg(void) {
@@ -169,9 +212,9 @@ static void draw_ps_button_icon(ImDrawList* dl, float cx, float cy, float s, uin
     float r = flat_vgui ? 0.0f : (3.6f * s);
     ImU32 border = (btn_bit & 0x0006u) ? g_apex_colors.accent : g_apex_colors.accent2;
     dl->AddRectFilled(ImVec2(cx - 11.5f * s, cy - 6.5f * s), ImVec2(cx + 11.5f * s, cy + 6.5f * s), IM_COL32(32, 36, 40, 255), r);
-    dl->AddRect(ImVec2(cx - 11.5f * s, cy - 6.5f * s), ImVec2(cx + 11.5f * s, cy + 6.5f * s), border, r, 0, 1.2f);
+    draw_rect_outline(dl, cx - 11.5f * s, cy - 6.5f * s, cx + 11.5f * s, cy + 6.5f * s, border, 1.2f, r, flat_vgui);
     const char* lbl = apex_pad_button_short_label(btn_bit);
-    ImVec2 ts = ImGui::CalcTextSize(lbl);
+    ImVec2 ts = ui_calc_text_size(lbl);
     dl->AddText(ImVec2(cx - ts.x * 0.5f, cy - ts.y * 0.5f), IM_COL32(242, 244, 250, 255), lbl);
 }
 
@@ -191,6 +234,7 @@ static void draw_watermark_pill(uint64_t now_us) {
     if (!dl) return;
 
     float s = apex_bridge_dpi_scale();
+    bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
     char tail[64];
     if (g_apex_telem.spectated && g_apex.hud_spectators) {
         snprintf(tail, sizeof(tail), " | %d FPS | SPEC: %d", (int)(g_smoothed_fps + 0.5f), g_apex_telem.spectator_count);
@@ -200,22 +244,25 @@ static void draw_watermark_pill(uint64_t now_us) {
         snprintf(tail, sizeof(tail), " | Apex | %s", APEX_VERSION_STR);
     }
 
-    float w_left  = ImGui::CalcTextSize(APEX_BRAND_LEFT).x;
-    float w_right = ImGui::CalcTextSize(APEX_BRAND_RIGHT).x;
-    float w_tail  = ImGui::CalcTextSize(tail).x;
-    float line_h  = ImGui::CalcTextSize(APEX_BRAND_LEFT).y;
+    ImVec2 sz_left  = ui_calc_text_size(APEX_BRAND_LEFT);
+    ImVec2 sz_right = ui_calc_text_size(APEX_BRAND_RIGHT);
+    ImVec2 sz_tail  = ui_calc_text_size(tail);
+    float w_left  = sz_left.x;
+    float w_right = sz_right.x;
+    float w_tail  = sz_tail.x;
+    float line_h  = fmaxf(sz_left.y, fmaxf(sz_right.y, sz_tail.y));
 
-    float pad_x  = 14.0f * s;
+    float pad_x  = 16.0f * s;
     float pad_y  = 6.0f * s;
     float pill_w = w_left + w_right + w_tail + pad_x * 2.0f;
     float pill_h = line_h + pad_y * 2.0f;
     float x0     = (g_apex_screen_w - pill_w) * 0.5f;
     float y0     = 12.0f * s;
-    float round  = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : (pill_h * 0.5f);
+    float round  = flat_vgui ? 0.0f : (pill_h * 0.5f);
 
     ImU32 border = (g_apex_telem.spectated && g_apex.hud_spectators) ? IM_COL32(255, 72, 92, 255) : g_apex_colors.accent;
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + pill_w, y0 + pill_h), g_apex_colors.pill_bg, round);
-    dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + pill_w, y0 + pill_h), border, round, 0, 1.5f);
+    draw_rect_outline(dl, x0, y0, x0 + pill_w, y0 + pill_h, border, 1.5f * s, round, flat_vgui);
 
     float tx = x0 + pad_x;
     float ty = y0 + pad_y;
@@ -238,18 +285,19 @@ static void draw_startup_bind_banner(uint64_t now_us) {
     if (!dl) return;
 
     float s = apex_bridge_dpi_scale();
+    bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
     const char* prefix = "Open Menu With ";
-    float w_lbl  = ImGui::CalcTextSize(prefix).x;
-    float w_plus = (btn_cnt >= 2) ? (ImGui::CalcTextSize("+").x + 6.0f * s) : 0.0f;
+    float w_lbl  = ui_calc_text_size(prefix).x;
+    float w_plus = (btn_cnt >= 2) ? (ui_calc_text_size("+").x + 6.0f * s) : 0.0f;
     float icon_w = 24.0f * s;
     float tot_w  = 24.0f * s + w_lbl + icon_w + (btn_cnt >= 2 ? (w_plus + icon_w) : 0.0f);
     float pill_h = 26.0f * s;
     float x0     = (g_apex_screen_w - tot_w) * 0.5f;
     float y0     = 44.0f * s;
-    float round  = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : (pill_h * 0.5f);
+    float round  = flat_vgui ? 0.0f : (pill_h * 0.5f);
 
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + tot_w, y0 + pill_h), g_apex_colors.pill_bg, round);
-    dl->AddRect(ImVec2(x0, y0), ImVec2(x0 + tot_w, y0 + pill_h), g_apex_colors.accent, round, 0, 1.5f);
+    draw_rect_outline(dl, x0, y0, x0 + tot_w, y0 + pill_h, g_apex_colors.accent, 1.5f * s, round, flat_vgui);
 
     float cur_x   = x0 + 12.0f * s;
     float text_y  = y0 + 5.0f * s;
@@ -277,15 +325,16 @@ static void draw_overlay_toasts(uint64_t now_us) {
     if (!dl) return;
 
     float s = apex_bridge_dpi_scale();
-    float r = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : (7.0f * s);
+    bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
+    float r = flat_vgui ? 0.0f : (7.0f * s);
     float y = 20.0f * s;
     for (int i = 0; i < n; ++i) {
-        float box_w = 270.0f * s;
+        float box_w = fmaxf(270.0f * s, ui_calc_text_size(items[i].text).x + 28.0f * s);
         float box_h = 46.0f * s;
         float x0    = g_apex_screen_w - box_w - 20.0f * s;
 
         dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + box_w, y + box_h), g_apex_colors.pill_bg, r);
-        dl->AddRect(ImVec2(x0, y), ImVec2(x0 + box_w, y + box_h), items[i].accent_abgr, r, 0, 1.5f);
+        draw_rect_outline(dl, x0, y, x0 + box_w, y + box_h, items[i].accent_abgr, 1.5f, r, flat_vgui);
         dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + 4.0f * s, y + box_h), items[i].accent_abgr, 0.0f);
         dl->AddText(ImVec2(x0 + 12.0f * s, y + 6.0f * s), items[i].accent_abgr, APEX_FULL_TITLE);
         dl->AddText(ImVec2(x0 + 12.0f * s, y + 23.0f * s), g_apex_colors.text, items[i].text);
@@ -299,24 +348,26 @@ static void draw_overlay_toasts(uint64_t now_us) {
 
 static void draw_crosshair_cursor(ImDrawList* dl, float mx, float my, bool down, float s) {
     if (!dl) return;
-    float arm = (down ? 7.0f : 9.0f) * s;
-    float gap = (down ? 2.0f : 3.0f) * s;
-    float th  = 2.0f * s;
+    float cx  = floorf(mx + 0.5f);
+    float cy  = floorf(my + 0.5f);
+    float arm = floorf(((down ? 7.0f : 9.0f) * s) + 0.5f);
+    float gap = floorf(((down ? 2.0f : 3.0f) * s) + 0.5f);
+    float th  = 2.0f;
     ImU32 col_outer = IM_COL32(10, 12, 16, 235);
     ImU32 col_inner = down ? g_apex_colors.accent : g_apex_colors.accent2;
 
     // Dark outline ticks
-    dl->AddRectFilled(ImVec2(mx - arm - 1.0f, my - th * 0.5f - 1.0f), ImVec2(mx - gap + 1.0f, my + th * 0.5f + 1.0f), col_outer);
-    dl->AddRectFilled(ImVec2(mx + gap - 1.0f, my - th * 0.5f - 1.0f), ImVec2(mx + arm + 1.0f, my + th * 0.5f + 1.0f), col_outer);
-    dl->AddRectFilled(ImVec2(mx - th * 0.5f - 1.0f, my - arm - 1.0f), ImVec2(mx + th * 0.5f + 1.0f, my - gap + 1.0f), col_outer);
-    dl->AddRectFilled(ImVec2(mx - th * 0.5f - 1.0f, my + gap - 1.0f), ImVec2(mx + th * 0.5f + 1.0f, my + arm + 1.0f), col_outer);
+    dl->AddRectFilled(ImVec2(cx - arm - 1.0f, cy - 2.0f), ImVec2(cx - gap + 1.0f, cy + 2.0f), col_outer);
+    dl->AddRectFilled(ImVec2(cx + gap - 1.0f, cy - 2.0f), ImVec2(cx + arm + 1.0f, cy + 2.0f), col_outer);
+    dl->AddRectFilled(ImVec2(cx - 2.0f, cy - arm - 1.0f), ImVec2(cx + 2.0f, cy - gap + 1.0f), col_outer);
+    dl->AddRectFilled(ImVec2(cx - 2.0f, cy + gap - 1.0f), ImVec2(cx + 2.0f, cy + arm + 1.0f), col_outer);
 
-    // Colored crosshair ticks + crisp center dot
-    dl->AddRectFilled(ImVec2(mx - arm, my - th * 0.5f), ImVec2(mx - gap, my + th * 0.5f), col_inner);
-    dl->AddRectFilled(ImVec2(mx + gap, my - th * 0.5f), ImVec2(mx + arm, my + th * 0.5f), col_inner);
-    dl->AddRectFilled(ImVec2(mx - th * 0.5f, my - arm), ImVec2(mx + th * 0.5f, my - gap), col_inner);
-    dl->AddRectFilled(ImVec2(mx - th * 0.5f, my + gap), ImVec2(mx + th * 0.5f, my + arm), col_inner);
-    dl->AddRectFilled(ImVec2(mx - 1.5f * s, my - 1.5f * s), ImVec2(mx + 1.5f * s, my + 1.5f * s), IM_COL32(255, 255, 255, 255));
+    // Colored crosshair ticks + exact 2x2 center pixel dot at (cx, cy)
+    dl->AddRectFilled(ImVec2(cx - arm, cy - th * 0.5f), ImVec2(cx - gap, cy + th * 0.5f), col_inner);
+    dl->AddRectFilled(ImVec2(cx + gap, cy - th * 0.5f), ImVec2(cx + arm, cy + th * 0.5f), col_inner);
+    dl->AddRectFilled(ImVec2(cx - th * 0.5f, cy - arm), ImVec2(cx + th * 0.5f, cy - gap), col_inner);
+    dl->AddRectFilled(ImVec2(cx - th * 0.5f, cy + gap), ImVec2(cx + th * 0.5f, cy + arm), col_inner);
+    dl->AddRectFilled(ImVec2(cx - 1.0f, cy - 1.0f), ImVec2(cx + 1.0f, cy + 1.0f), IM_COL32(255, 255, 255, 255));
 }
 
 // ---------------------------------------------------------------------------
@@ -564,6 +615,8 @@ static void apply_row_step(const MenuRow& r, int dir) {
         if (p == &g_apex.theme_id) apex_config_apply_theme_preset(*p);
     } else if (r.kind == ROW_COLOR) {
         g_picker_open     = true;
+        g_picker_sel_ch   = 0;
+        g_picker_drag_ch  = -1;
         g_picker_title    = r.label;
         g_picker_rgb      = (float*)r.ptr;
         g_picker_is_theme = (r.ptr == g_apex.col_accent || r.ptr == g_apex.col_accent2 ||
@@ -577,28 +630,29 @@ static void apply_row_step(const MenuRow& r, int dir) {
 static void draw_custom_row(
     ImDrawList* dl, const MenuRow& r,
     float rx, float ry, float rw, float s,
-    bool selected, bool dragging, float mx, bool mouse_just_clicked, bool mouse_down) {
+    bool selected, bool dragging, bool editing_slider, float mx, bool act_click, bool mouse_down) {
     bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
     float rh = 24.0f * s;
 
     // 1. Selected / Hovered highlight strip + 3px solid accent left bar
     if (selected) {
         float rr = flat_vgui ? 0.0f : (5.0f * s);
-        dl->AddRectFilled(ImVec2(rx, ry), ImVec2(rx + rw, ry + rh), abgr_with_alpha(g_apex_colors.accent, 0x29), rr);
-        dl->AddRectFilled(ImVec2(rx, ry + 4.0f * s), ImVec2(rx + 3.0f * s, ry + 20.0f * s), g_apex_colors.accent);
+        ImU32 bar_col = editing_slider ? g_apex_colors.accent2 : g_apex_colors.accent;
+        dl->AddRectFilled(ImVec2(rx, ry), ImVec2(rx + rw, ry + rh), abgr_with_alpha(bar_col, editing_slider ? 0x3A : 0x29), rr);
+        dl->AddRectFilled(ImVec2(rx, ry + 4.0f * s), ImVec2(rx + 3.0f * s, ry + 20.0f * s), bar_col);
     }
 
     // 2. Label text + optional RISKY pill badge
     float tx = rx + 8.0f * s;
     float ty = ry + 4.0f * s;
-    ImU32 label_col = selected ? g_apex_colors.accent : g_apex_colors.text;
+    ImU32 label_col = selected ? (editing_slider ? g_apex_colors.accent2 : g_apex_colors.accent) : g_apex_colors.text;
     dl->AddText(ImVec2(tx, ty), label_col, r.label);
 
     if (r.risky) {
-        float tw = ImGui::CalcTextSize(r.label).x;
+        float tw = ui_calc_text_size(r.label).x;
         float bx0 = tx + tw + 6.0f * s;
         float by0 = ry + 4.0f * s;
-        float bx1 = bx0 + 38.0f * s;
+        float bx1 = bx0 + ui_calc_text_size("RISKY").x + 10.0f * s;
         float by1 = by0 + 16.0f * s;
         dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(255, 56, 72, 238), flat_vgui ? 0.0f : (6.0f * s));
         dl->AddText(ImVec2(bx0 + 5.0f * s, by0 + 1.0f * s), IM_COL32(255, 255, 255, 255), "RISKY");
@@ -618,7 +672,7 @@ static void draw_custom_row(
         float knob = 12.0f * s;
         float kx0 = on ? (x1 - m - knob) : (x0 + m);
         dl->AddRectFilled(ImVec2(kx0, y0 + m), ImVec2(kx0 + knob, y1 - m), g_apex_colors.text, flat_vgui ? 0.0f : (6.0f * s));
-        if (mouse_just_clicked && selected) apply_row_step(r, 1);
+        if (act_click && selected) apply_row_step(r, 1);
     } else if (r.kind == ROW_FLOAT || r.kind == ROW_INT) {
         float val_space = 46.0f * s;
         float bar_w = 76.0f * s;
@@ -627,6 +681,7 @@ static void draw_custom_row(
         float by0 = ry + 10.0f * s;
         float by1 = by0 + 5.0f * s;
         float t = 0.0f;
+        char num_buf[24];
         char vbuf[32];
         if (r.kind == ROW_FLOAT) {
             float* p = (float*)r.ptr;
@@ -637,7 +692,7 @@ static void draw_custom_row(
                 *p = r.fmin + u * (r.fmax - r.fmin);
             }
             t = (r.fmax > r.fmin) ? ((*p - r.fmin) / (r.fmax - r.fmin)) : 0.0f;
-            snprintf(vbuf, sizeof(vbuf), r.fmt ? r.fmt : "%.1f", *p);
+            snprintf(num_buf, sizeof(num_buf), r.fmt ? r.fmt : "%.1f", *p);
         } else {
             int32_t* p = (int32_t*)r.ptr;
             if (dragging && mouse_down && r.imax > r.imin) {
@@ -647,27 +702,35 @@ static void draw_custom_row(
                 *p = r.imin + (int32_t)(u * (float)(r.imax - r.imin) + 0.5f);
             }
             t = (r.imax > r.imin) ? ((float)(*p - r.imin) / (float)(r.imax - r.imin)) : 0.0f;
-            snprintf(vbuf, sizeof(vbuf), r.fmt ? r.fmt : "%d", (int)*p);
+            snprintf(num_buf, sizeof(num_buf), r.fmt ? r.fmt : "%d", (int)*p);
         }
         if (t < 0.0f) t = 0.0f;
         if (t > 1.0f) t = 1.0f;
         float fill_x = bx0 + bar_w * t;
         dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), IM_COL32(39, 43, 54, 255), flat_vgui ? 0.0f : (2.0f * s));
         if (fill_x > bx0 + 1.0f) {
-            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(fill_x, by1), g_apex_colors.accent, flat_vgui ? 0.0f : (2.0f * s));
+            dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(fill_x, by1),
+                              editing_slider ? g_apex_colors.accent2 : g_apex_colors.accent,
+                              flat_vgui ? 0.0f : (2.0f * s));
         }
-        dl->AddRectFilled(ImVec2(fill_x - 3.0f * s, by0 - 3.0f * s), ImVec2(fill_x + 3.0f * s, by1 + 3.0f * s), g_apex_colors.text);
-        dl->AddText(ImVec2(bx1 + 6.0f * s, ty), g_apex_colors.text, vbuf);
+        dl->AddRectFilled(ImVec2(fill_x - 3.0f * s, by0 - 3.0f * s), ImVec2(fill_x + 3.0f * s, by1 + 3.0f * s),
+                          editing_slider ? g_apex_colors.accent2 : g_apex_colors.text);
+        if (editing_slider) {
+            snprintf(vbuf, sizeof(vbuf), "<%s>", num_buf);
+        } else {
+            snprintf(vbuf, sizeof(vbuf), "%s", num_buf);
+        }
+        dl->AddText(ImVec2(bx1 + 6.0f * s, ty), editing_slider ? g_apex_colors.accent2 : g_apex_colors.text, vbuf);
     } else if (r.kind == ROW_CYCLE) {
         int32_t idx = *(int32_t*)r.ptr;
         if (idx < 0 || idx >= r.item_count) idx = 0;
         char cbuf[64];
         snprintf(cbuf, sizeof(cbuf), "< %s >", r.items[idx]);
-        float cw = ImGui::CalcTextSize(cbuf).x;
+        float cw = ui_calc_text_size(cbuf).x;
         float cx0 = rx + rw - pad_r - cw;
         dl->AddText(ImVec2(cx0, ty), g_apex_colors.accent2, cbuf);
-        if (mouse_just_clicked && selected) {
-            int dir = (mx < (cx0 + cw * 0.5f)) ? -1 : 1;
+        if (act_click && selected) {
+            int dir = (g_mouse_active && mx < (cx0 + cw * 0.5f)) ? -1 : 1;
             apply_row_step(r, dir);
         }
     } else if (r.kind == ROW_COLOR) {
@@ -678,32 +741,51 @@ static void draw_custom_row(
         float y0 = ry + 4.0f * s;
         float y1 = y0 + sw_h;
         dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), float_rgb_to_abgr(fc), flat_vgui ? 0.0f : (4.0f * s));
-        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), g_apex_colors.border, flat_vgui ? 0.0f : (4.0f * s), 0, 1.0f);
-        if (mouse_just_clicked && selected) apply_row_step(r, 1);
+        draw_rect_outline(dl, x0, y0, x1, y1, g_apex_colors.border, 1.0f, flat_vgui ? 0.0f : (4.0f * s), flat_vgui);
+        if (act_click && selected) apply_row_step(r, 1);
     } else if (r.kind == ROW_ACTION) {
         const char* tag = (r.action_tag && r.action_tag[0]) ? r.action_tag : "RUN";
-        float tw = ImGui::CalcTextSize(tag).x;
+        float tw = ui_calc_text_size(tag).x;
         float bw = tw + 14.0f * s;
         float x1 = rx + rw - pad_r;
         float x0 = x1 - bw;
         float y0 = ry + 3.0f * s;
         float y1 = y0 + 18.0f * s;
         dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), abgr_with_alpha(g_apex_colors.accent2, 0x38), flat_vgui ? 0.0f : (4.0f * s));
-        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), g_apex_colors.accent2, flat_vgui ? 0.0f : (4.0f * s), 0, 1.0f);
+        draw_rect_outline(dl, x0, y0, x1, y1, g_apex_colors.accent2, 1.0f, flat_vgui ? 0.0f : (4.0f * s), flat_vgui);
         dl->AddText(ImVec2(x0 + 7.0f * s, y0 + 1.0f * s), g_apex_colors.text, tag);
-        if (mouse_just_clicked && selected) apply_row_step(r, 1);
+        if (act_click && selected) apply_row_step(r, 1);
     }
 }
 
-static void draw_color_picker_popup(ImDrawList* dl, float cx, float cy, float s, float mx, float my, bool mouse_down, bool mouse_just_clicked, bool close_req) {
+static void draw_color_picker_popup(
+    ImDrawList* dl, float cx, float cy, float s,
+    float mx, float my, bool mouse_down, bool mouse_just_clicked,
+    uint32_t rising, uint32_t dpad_trig) {
     if (!g_picker_open || !g_picker_rgb) return;
     bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
     float pw = 280.0f * s, ph = 186.0f * s;
     float x0 = cx - pw * 0.5f, y0 = cy - ph * 0.5f;
     float x1 = x0 + pw, y1 = y0 + ph;
 
+    // D-Pad + L1/R1 RGB Picker Navigation (VA_CAVE_PICKER_INPUT)
+    if (dpad_trig & APX_PAD_UP)   g_picker_sel_ch = (g_picker_sel_ch + 2) % 3;
+    if (dpad_trig & APX_PAD_DOWN) g_picker_sel_ch = (g_picker_sel_ch + 1) % 3;
+    int delta255 = 0;
+    if (dpad_trig & APX_PAD_LEFT)  delta255 -= 5;
+    if (dpad_trig & APX_PAD_RIGHT) delta255 += 5;
+    if (rising & APX_PAD_L1)       delta255 -= 25;
+    if (rising & APX_PAD_R1)       delta255 += 25;
+    if (delta255 != 0) {
+        int val = (int)(g_picker_rgb[g_picker_sel_ch] * 255.0f + 0.5f) + delta255;
+        if (val < 0) val = 0;
+        if (val > 255) val = 255;
+        g_picker_rgb[g_picker_sel_ch] = (float)val / 255.0f;
+        if (g_picker_is_theme) apex_config_apply_colors();
+    }
+
     dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(20, 22, 30, 250), flat_vgui ? 0.0f : (8.0f * s));
-    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), g_apex_colors.accent, flat_vgui ? 0.0f : (8.0f * s), 0, 1.5f);
+    draw_rect_outline(dl, x0, y0, x1, y1, g_apex_colors.accent, 1.5f, flat_vgui ? 0.0f : (8.0f * s), flat_vgui);
     dl->AddText(ImVec2(x0 + 14.0f * s, y0 + 12.0f * s), g_apex_colors.accent, g_picker_title);
     dl->AddRectFilled(ImVec2(x1 - 44.0f * s, y0 + 10.0f * s), ImVec2(x1 - 14.0f * s, y0 + 28.0f * s), float_rgb_to_abgr(g_picker_rgb));
 
@@ -716,10 +798,17 @@ static void draw_color_picker_popup(ImDrawList* dl, float cx, float cy, float s,
         float bx0 = x0 + 36.0f * s;
         float bw  = pw - 86.0f * s;
         float bx1 = bx0 + bw;
-        dl->AddText(ImVec2(x0 + 14.0f * s, ry + 2.0f * s), g_apex_colors.text, kChNames[ch]);
+        bool  ch_sel = (g_picker_sel_ch == ch);
+        if (ch_sel) {
+            dl->AddRectFilled(ImVec2(x0 + 6.0f * s, ry - 2.0f * s), ImVec2(x1 - 6.0f * s, ry + 22.0f * s),
+                              abgr_with_alpha(g_apex_colors.accent, 0x22));
+            dl->AddRectFilled(ImVec2(x0 + 6.0f * s, ry), ImVec2(x0 + 9.0f * s, ry + 20.0f * s), g_apex_colors.accent);
+        }
+        dl->AddText(ImVec2(x0 + 14.0f * s, ry + 2.0f * s), ch_sel ? g_apex_colors.accent : g_apex_colors.text, kChNames[ch]);
         dl->AddRectFilled(ImVec2(bx0, ry + 6.0f * s), ImVec2(bx1, ry + 14.0f * s), IM_COL32(39, 43, 54, 255));
         if (mouse_just_clicked && point_in_rect(mx, my, bx0 - 8.0f, ry, bx1 + 8.0f, ry + 24.0f * s)) {
             g_picker_drag_ch = ch;
+            g_picker_sel_ch  = ch;
         }
         if (g_picker_drag_ch == ch && mouse_down) {
             float u = (mx - bx0) / bw;
@@ -737,18 +826,19 @@ static void draw_color_picker_popup(ImDrawList* dl, float cx, float cy, float s,
     }
 
     float dx0 = x0 + 80.0f * s, dy0 = y1 - 36.0f * s, dx1 = x1 - 80.0f * s, dy1 = y1 - 12.0f * s;
-    bool hover_done = point_in_rect(mx, my, dx0, dy0, dx1, dy1);
+    bool hover_done = g_mouse_active && point_in_rect(mx, my, dx0, dy0, dx1, dy1);
     dl->AddRectFilled(ImVec2(dx0, dy0), ImVec2(dx1, dy1), hover_done ? g_apex_colors.accent : abgr_with_alpha(g_apex_colors.accent, 0x44));
-    ImVec2 dts = ImGui::CalcTextSize("Done");
+    ImVec2 dts = ui_calc_text_size("Done");
     dl->AddText(ImVec2((dx0 + dx1 - dts.x) * 0.5f, dy0 + 3.0f * s), g_apex_colors.text, "Done");
-    if (close_req || (mouse_just_clicked && (hover_done || !point_in_rect(mx, my, x0, y0, x1, y1)))) {
-        g_picker_open = false;
+    bool close_pad = ((rising & APX_PAD_CIRCLE) != 0) || (!g_mouse_active && ((rising & APX_PAD_CROSS) != 0));
+    if (close_pad || (mouse_just_clicked && (hover_done || !point_in_rect(mx, my, x0, y0, x1, y1)))) {
+        g_picker_open    = false;
         g_picker_drag_ch = -1;
     }
 }
 
 // ---------------------------------------------------------------------------
-// Main Menu Render Entry (VA_CAVE_PC_MENU Pixel-Matched + Crosshair Mouse)
+// Main Menu Render Entry (VA_CAVE_PC_MENU Pixel-Matched + D-Pad & Crosshair)
 // ---------------------------------------------------------------------------
 
 extern "C" void apex_menu_render_frame(uint64_t now_us) {
@@ -758,21 +848,71 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     draw_startup_bind_banner(now_us);
     draw_overlay_toasts(now_us);
 
-    uint32_t held = apex_pad_get_held_mask();
+    uint32_t held   = apex_pad_get_held_mask();
     uint32_t rising = held & ~g_prev_ui_held;
-    bool mouse_down = (held & (APX_PAD_CROSS | APX_PAD_R2)) != 0;
-    bool mouse_just_clicked = (rising & (APX_PAD_CROSS | APX_PAD_R2)) != 0;
-    g_prev_ui_held = held;
+    g_prev_ui_held  = held;
 
     if (!g_apex.menu_open) {
-        g_win_dragging = false;
-        g_drag_row_col = -1;
-        g_picker_open  = false;
+        g_win_dragging  = false;
+        g_drag_row_col  = -1;
+        g_picker_open   = false;
+        g_slider_edit   = false;
+        g_dpad_rep_btn  = 0;
         return;
+    }
+
+    // D-Pad auto-repeat (320ms initial delay, 85ms hold repeat)
+    const uint32_t kDpadMask = APX_PAD_UP | APX_PAD_DOWN | APX_PAD_LEFT | APX_PAD_RIGHT;
+    uint32_t dpad_trig = rising & kDpadMask;
+    if (dpad_trig != 0u) {
+        g_dpad_rep_btn     = dpad_trig;
+        g_dpad_rep_next_us = now_us + 320000ULL;
+    } else if (g_dpad_rep_btn != 0u && (held & g_dpad_rep_btn) == g_dpad_rep_btn) {
+        if (now_us >= g_dpad_rep_next_us) {
+            dpad_trig          = g_dpad_rep_btn;
+            g_dpad_rep_next_us = now_us + 85000ULL;
+        }
+    } else {
+        g_dpad_rep_btn = 0u;
+    }
+
+    // Arbitration between Left-Stick Mouse Cursor and D-Pad:
+    // Moving stick activates mouse cursor; pressing D-Pad returns control cleanly to D-Pad
+    uint32_t cseq = apex_pad_cursor_move_seq();
+    if (cseq != g_last_cursor_seq || g_win_dragging || g_drag_row_col >= 0 || g_picker_drag_ch >= 0) {
+        g_last_cursor_seq = cseq;
+        g_mouse_active    = true;
+        g_slider_edit     = false;
+    }
+    if (dpad_trig != 0u) {
+        g_mouse_active = false;
+    }
+
+    bool mouse_down         = g_mouse_active && ((held & (APX_PAD_CROSS | APX_PAD_R2)) != 0);
+    bool mouse_just_clicked = g_mouse_active && ((rising & (APX_PAD_CROSS | APX_PAD_R2)) != 0);
+
+    // L1 / R1 Tab Switching (VA_CAVE_L1R1_6), disabled while Color Picker is open or bind combo held
+    uint32_t bind = g_apex.menu_bind_mask & APX_PAD_ALLOWED_MASK;
+    if (bind == 0u) bind = APX_PAD_L1 | APX_PAD_R1;
+    if (!g_picker_open && (held & bind) != bind && (held & (APX_PAD_L1 | APX_PAD_R1)) != (APX_PAD_L1 | APX_PAD_R1)) {
+        if (rising & APX_PAD_L1) {
+            g_apex.active_tab = (g_apex.active_tab + APEX_TAB_COUNT - 1) % APEX_TAB_COUNT;
+        }
+        if (rising & APX_PAD_R1) {
+            g_apex.active_tab = (g_apex.active_tab + 1) % APEX_TAB_COUNT;
+        }
     }
 
     if (g_apex.active_tab < 0 || g_apex.active_tab >= APEX_TAB_COUNT) {
         g_apex.active_tab = 0;
+    }
+    if (g_apex.active_tab != g_last_tab) {
+        g_last_tab     = g_apex.active_tab;
+        g_sel_col      = 0;
+        g_sel_row      = 0;
+        g_left_scroll  = 0;
+        g_right_scroll = 0;
+        g_slider_edit  = false;
     }
 
     float s = apex_bridge_dpi_scale();
@@ -788,8 +928,9 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
 
     float mx = apex_pad_cursor_x();
     float my = apex_pad_cursor_y();
+    bool  click_consumed = false;
 
-    // Drag window by top brand header strip (left of tabs) or open area in header
+    // Drag window by top brand header strip (left of tabs)
     if (!mouse_down) {
         g_win_dragging = false;
         g_drag_row_col = -1;
@@ -798,6 +939,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         g_win_dragging = true;
         g_win_drag_ox = mx - g_win_x;
         g_win_drag_oy = my - g_win_y;
+        click_consumed = true;
     }
     if (g_win_dragging && mouse_down) {
         g_win_x = mx - g_win_drag_ox;
@@ -815,13 +957,17 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     float cr = flat_vgui ? 0.0f : (7.0f * s);
 
     // 1. Main Window Dark Grey Backdrop + Optional Border (VA_CAVE_PC_MENU)
-    dl->AddRectFilled(ImVec2(g_win_x, g_win_y), ImVec2(g_win_x + win_w, g_win_y + win_h), g_apex_colors.bg, wr);
+    ImU32 bg_col = g_apex_colors.bg;
+    if ((bg_col >> 24) < 0xD8u) {
+        bg_col = (bg_col & 0x00FFFFFFu) | 0xEF000000u;
+    }
+    dl->AddRectFilled(ImVec2(g_win_x, g_win_y), ImVec2(g_win_x + win_w, g_win_y + win_h), bg_col, wr);
     if (g_apex.border_enabled) {
-        dl->AddRect(ImVec2(g_win_x, g_win_y), ImVec2(g_win_x + win_w, g_win_y + win_h), g_apex_colors.border, wr, 0, 1.0f);
+        draw_rect_outline(dl, g_win_x, g_win_y, g_win_x + win_w, g_win_y + win_h, g_apex_colors.border, 1.5f, wr, flat_vgui);
     }
 
     // 2. Top-Left Two-Color Brand: #Get (Hot Pink) + Smackd (Electric Blue)
-    float w_left = ImGui::CalcTextSize(APEX_BRAND_LEFT).x;
+    float w_left = ui_calc_text_size(APEX_BRAND_LEFT).x;
     dl->AddText(ImVec2(g_win_x + 18.0f * s, g_win_y + 13.0f * s), g_apex_colors.accent, APEX_BRAND_LEFT);
     dl->AddText(ImVec2(g_win_x + 18.0f * s + w_left, g_win_y + 13.0f * s), g_apex_colors.accent2, APEX_BRAND_RIGHT);
 
@@ -835,13 +981,18 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         float ty0 = g_win_y + 8.0f * s;
         float tx1 = tx0 + tab_w;
         float ty1 = ty0 + 28.0f * s;
-        bool hover_tab = !g_picker_open && point_in_rect(mx, my, tx0, ty0, tx1, ty1);
-        if (hover_tab && mouse_just_clicked && g_apex.active_tab != t) {
-            g_apex.active_tab = t;
-            g_sel_col = 0;
-            g_sel_row = 0;
-            g_left_scroll = 0;
-            g_right_scroll = 0;
+        bool hover_tab = g_mouse_active && !g_picker_open && point_in_rect(mx, my, tx0, ty0, tx1, ty1);
+        if (hover_tab && mouse_just_clicked) {
+            click_consumed = true;
+            if (g_apex.active_tab != t) {
+                g_apex.active_tab = t;
+                g_last_tab        = t;
+                g_sel_col         = 0;
+                g_sel_row         = 0;
+                g_left_scroll     = 0;
+                g_right_scroll    = 0;
+                g_slider_edit     = false;
+            }
         }
         bool active = (g_apex.active_tab == t);
         if (active) {
@@ -851,7 +1002,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
             dl->AddRectFilled(ImVec2(tx0, ty0), ImVec2(tx1, ty1), abgr_with_alpha(g_apex_colors.accent, 0x16), flat_vgui ? 0.0f : (6.0f * s));
         }
         ImU32 tcol = (active || hover_tab) ? g_apex_colors.accent : g_apex_colors.tab_dim;
-        ImVec2 tts = ImGui::CalcTextSize(kTabNames[t]);
+        ImVec2 tts = ui_calc_text_size(kTabNames[t]);
         dl->AddText(ImVec2((tx0 + tx1 - tts.x) * 0.5f, g_win_y + 14.0f * s), tcol, kTabNames[t]);
     }
 
@@ -871,8 +1022,8 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     dl->AddRectFilled(ImVec2(lc_x0, card_y0), ImVec2(lc_x1, card_y1), g_apex_colors.card, cr);
     dl->AddRectFilled(ImVec2(rc_x0, card_y0), ImVec2(rc_x1, card_y1), g_apex_colors.card, cr);
     if (g_apex.border_enabled) {
-        dl->AddRect(ImVec2(lc_x0, card_y0), ImVec2(lc_x1, card_y1), g_apex_colors.border, cr, 0, 1.0f);
-        dl->AddRect(ImVec2(rc_x0, card_y0), ImVec2(rc_x1, card_y1), g_apex_colors.border, cr, 0, 1.0f);
+        draw_rect_outline(dl, lc_x0, card_y0, lc_x1, card_y1, g_apex_colors.border, 1.0f, cr, flat_vgui);
+        draw_rect_outline(dl, rc_x0, card_y0, rc_x1, card_y1, g_apex_colors.border, 1.0f, cr, flat_vgui);
     }
 
     MenuRow left_rows[24];
@@ -895,42 +1046,74 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     if (vis_cap < 8) vis_cap = 8;
     if (vis_cap > 12) vis_cap = 12;
 
-    // D-Pad navigation + Circle close
+    // D-Pad navigation + Left/Right Section Switch + Cross/Square/L2/R2 + Circle close
     if (!g_picker_open) {
+        if (g_sel_col == 1 && n_right <= 0) g_sel_col = 0;
         int cur_max = (g_sel_col == 0) ? n_left : n_right;
         if (cur_max <= 0) { g_sel_col = 0; cur_max = n_left; }
         if (g_sel_row >= cur_max) g_sel_row = cur_max > 0 ? cur_max - 1 : 0;
+        if (g_sel_row < 0) g_sel_row = 0;
 
-        if (rising & APX_PAD_UP) {
-            if (cur_max > 0) g_sel_row = (g_sel_row - 1 + cur_max) % cur_max;
-        }
-        if (rising & APX_PAD_DOWN) {
-            if (cur_max > 0) g_sel_row = (g_sel_row + 1) % cur_max;
-        }
-        if (rising & APX_PAD_LEFT) {
-            const MenuRow* arr = (g_sel_col == 0) ? left_rows : right_rows;
-            if (cur_max > 0 && arr[g_sel_row].kind != ROW_BOOL) {
-                apply_row_step(arr[g_sel_row], -1);
-            } else if (g_sel_col == 1) {
-                g_sel_col = 0;
-                if (g_sel_row >= n_left) g_sel_row = n_left > 0 ? n_left - 1 : 0;
+        const MenuRow* cur_arr = (g_sel_col == 0) ? left_rows : right_rows;
+        bool cur_is_num = (cur_max > 0 && (cur_arr[g_sel_row].kind == ROW_FLOAT || cur_arr[g_sel_row].kind == ROW_INT));
+        if (!cur_is_num) g_slider_edit = false;
+
+        if (g_slider_edit && cur_is_num) {
+            if (dpad_trig & APX_PAD_LEFT)  apply_row_step(cur_arr[g_sel_row], -1);
+            if (dpad_trig & APX_PAD_RIGHT) apply_row_step(cur_arr[g_sel_row], 1);
+            if ((rising & (APX_PAD_CROSS | APX_PAD_CIRCLE | APX_PAD_SQUARE)) != 0u) {
+                g_slider_edit = false;
+            } else if (dpad_trig & (APX_PAD_UP | APX_PAD_DOWN)) {
+                g_slider_edit = false;
+                if (dpad_trig & APX_PAD_UP)   g_sel_row = (g_sel_row - 1 + cur_max) % cur_max;
+                if (dpad_trig & APX_PAD_DOWN) g_sel_row = (g_sel_row + 1) % cur_max;
             }
-        }
-        if (rising & APX_PAD_RIGHT) {
-            const MenuRow* arr = (g_sel_col == 0) ? left_rows : right_rows;
-            if (cur_max > 0 && arr[g_sel_row].kind != ROW_BOOL) {
-                apply_row_step(arr[g_sel_row], 1);
-            } else if (g_sel_col == 0 && n_right > 0) {
+        } else {
+            if (dpad_trig & APX_PAD_UP) {
+                if (cur_max > 0) g_sel_row = (g_sel_row - 1 + cur_max) % cur_max;
+            }
+            if (dpad_trig & APX_PAD_DOWN) {
+                if (cur_max > 0) g_sel_row = (g_sel_row + 1) % cur_max;
+            }
+            // D-Pad Left / Right switches cleanly between Left Card and Right Card sections!
+            if ((dpad_trig & APX_PAD_LEFT) && g_sel_col == 1 && n_left > 0) {
+                g_sel_col = 0;
+                if (g_sel_row >= n_left) g_sel_row = n_left - 1;
+            }
+            if ((dpad_trig & APX_PAD_RIGHT) && g_sel_col == 0 && n_right > 0) {
                 g_sel_col = 1;
                 if (g_sel_row >= n_right) g_sel_row = n_right - 1;
             }
-        }
-        if (rising & APX_PAD_CIRCLE) {
-            g_apex.menu_open = 0;
+
+            // Update pointer after D-Pad moves
+            cur_max = (g_sel_col == 0) ? n_left : n_right;
+            cur_arr = (g_sel_col == 0) ? left_rows : right_rows;
+            if (!g_mouse_active && cur_max > 0) {
+                const MenuRow& sel_r = cur_arr[g_sel_row];
+                if (rising & APX_PAD_CROSS) {
+                    if (sel_r.kind == ROW_FLOAT || sel_r.kind == ROW_INT) {
+                        g_slider_edit = true;
+                    } else {
+                        apply_row_step(sel_r, 1);
+                    }
+                }
+                if ((rising & APX_PAD_SQUARE) && (held & bind) != bind) {
+                    apply_row_step(sel_r, 1);
+                }
+                if ((held & bind) != bind) {
+                    if (rising & APX_PAD_L2) apply_row_step(sel_r, -1);
+                    if (rising & APX_PAD_R2) apply_row_step(sel_r, 1);
+                }
+            }
+
+            if ((rising & APX_PAD_CIRCLE) && (held & bind) != bind) {
+                g_apex.menu_open = 0;
+                apex_pad_notify_menu_closed(now_us);
+            }
         }
     }
 
-    // Also allow mouse hover in either card to steer selection immediately!
+    // Card row renderer: mouse hover steers selection ONLY while g_mouse_active is true
     auto process_card_rows = [&](int col_idx, float cx0, float cx1, MenuRow* rows, int cnt, int32_t& scroll) {
         if (cnt <= vis_cap) scroll = 0;
         else {
@@ -944,30 +1127,33 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
 
         float row_x = cx0 + 8.0f * s;
         float row_w = (cx1 - cx0) - 16.0f * s;
+        float slider_x0 = row_x + row_w - 46.0f * s - 76.0f * s - 10.0f * s;
         int drawn = 0;
         for (int i = scroll; i < cnt && drawn < vis_cap; ++i, ++drawn) {
             float ry = row_top + (float)drawn * row_step;
-            bool hover = !g_picker_open && !g_win_dragging && point_in_rect(mx, my, row_x, ry, row_x + row_w, ry + row_step - 1.0f);
+            bool hover = g_mouse_active && !g_picker_open && !g_win_dragging &&
+                         point_in_rect(mx, my, row_x, ry, row_x + row_w, ry + row_step - 1.0f);
             if (hover) {
                 g_sel_col = col_idx;
                 g_sel_row = i;
-                if (mouse_just_clicked) {
-                    g_drag_row_col = col_idx;
-                    g_drag_row_idx = i;
+                if (mouse_just_clicked && !click_consumed) {
+                    if ((rows[i].kind != ROW_FLOAT && rows[i].kind != ROW_INT) || mx >= slider_x0) {
+                        g_drag_row_col = col_idx;
+                        g_drag_row_idx = i;
+                    }
                 }
             }
             bool is_sel  = (g_sel_col == col_idx && g_sel_row == i);
-            bool is_drag = (g_drag_row_col == col_idx && g_drag_row_idx == i);
-            // If cursor is outside both cards & not dragging, keyboard Cross acts on g_sel_row
-            bool act_click = hover ? mouse_just_clicked : (is_sel && !point_in_rect(mx, my, lc_x0, card_y0, rc_x1, card_y1) && mouse_just_clicked);
-            draw_custom_row(dl, rows[i], row_x, ry, row_w, s, is_sel, is_drag, mx, act_click, mouse_down);
+            bool is_drag = g_mouse_active && (g_drag_row_col == col_idx && g_drag_row_idx == i);
+            bool is_edit = is_sel && g_slider_edit && (rows[i].kind == ROW_FLOAT || rows[i].kind == ROW_INT);
+            bool act_click = hover && mouse_just_clicked && !click_consumed;
+            draw_custom_row(dl, rows[i], row_x, ry, row_w, s, is_sel, is_drag, is_edit, mx, act_click, mouse_down);
         }
 
-        // Clean thin scroll bar on right edge when > vis_cap items (clickable & draggable with Crosshair!)
         if (cnt > vis_cap) {
             float sb_x0 = cx1 - 8.0f * s, sb_x1 = cx1 - 2.0f * s;
             float sb_y0 = row_top, sb_y1 = row_top + (float)vis_cap * row_step - 4.0f * s;
-            if (!g_picker_open && !g_win_dragging && mouse_down &&
+            if (g_mouse_active && !g_picker_open && !g_win_dragging && mouse_down &&
                 point_in_rect(mx, my, sb_x0 - 8.0f * s, sb_y0, sb_x1 + 4.0f * s, sb_y1)) {
                 float u = (my - sb_y0) / (sb_y1 - sb_y0);
                 if (u < 0.0f) u = 0.0f;
@@ -1005,9 +1191,9 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     // 6. Optional Color Picker Overlay (VA_FN_DRAW_PICKER)
     if (g_picker_open) {
         draw_color_picker_popup(dl, g_win_x + win_w * 0.5f, g_win_y + win_h * 0.5f, s,
-                                mx, my, mouse_down, mouse_just_clicked, (rising & APX_PAD_CIRCLE) != 0);
+                                mx, my, mouse_down, mouse_just_clicked, rising, dpad_trig);
     }
 
-    // 7. Always render Crosshair Mouse Cursor on top while menu is open
+    // 7. Render Crosshair Mouse Cursor on screen while menu is open
     draw_crosshair_cursor(dl, mx, my, mouse_down, s);
 }

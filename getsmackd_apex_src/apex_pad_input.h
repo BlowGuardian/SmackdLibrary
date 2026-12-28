@@ -50,10 +50,13 @@ const char* apex_pad_button_short_label(uint32_t single_bit);
 void apex_pad_format_combo(uint32_t mask, char* out, size_t out_sz);
 
 // Cursor coordinates driven by left analog stick while menu is open
-float apex_pad_cursor_x(void);
-float apex_pad_cursor_y(void);
+float    apex_pad_cursor_x(void);
+float    apex_pad_cursor_y(void);
+uint32_t apex_pad_cursor_move_seq(void);
+void     apex_pad_notify_menu_closed(uint64_t now_us);
+int      apex_pad_is_blocking_game_input(void);
 
-// Optional inline pad hook management
+// Safe eboot GOT/import pad hook management (blocks game input while menu is open)
 int  apex_pad_install_hooks(void);
 void apex_pad_remove_hooks(void);
 
