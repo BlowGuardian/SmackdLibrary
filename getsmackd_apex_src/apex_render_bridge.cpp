@@ -154,6 +154,7 @@ int apex_bridge_setup(void) {
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    io.Fonts->Flags |= ImFontAtlasFlags_NoBakedLines;
 
     ImFontConfig cfg;
     cfg.FontDataOwnedByAtlas = false;
@@ -207,6 +208,10 @@ int apex_bridge_setup(void) {
     }
 
     ImGui::StyleColorsDark();
+    ImGuiStyle& st = ImGui::GetStyle();
+    st.AntiAliasedFill        = false;
+    st.AntiAliasedLines       = false;
+    st.AntiAliasedLinesUseTex = false;
     g_backend = APEX_BACKEND_VGUI_SURFACE;
     g_ready   = 1;
     snprintf(g_status, sizeof(g_status), "ImGui Ready");
@@ -302,7 +307,7 @@ typedef void (*fn_vgui_rect_t)(void* surf, int x0, int y0, int x1, int y1);
 typedef void (*fn_vgui_line_t)(void* surf, int x0, int y0, int x1, int y1);
 typedef void (*fn_vgui_colored_text_t)(void* surf, uint32_t font, int font_height, int x, int y, int r, int g, int b, int a, const char* fmt, ...);
 
-static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 2400u;
+static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 4096u;
 static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 500u;
 
 struct VguiSurfaceApi {
@@ -385,6 +390,7 @@ static void vgui_flush_text_run(VguiSurfaceApi* api, VguiTextRun* run) {
                 if (fh > 24) fh = 24;
                 api->colored_text(api->surf, api->default_font, fh, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", run->text);
                 api->texts_drawn++;
+                api->has_col = 0;
             }
         }
     }

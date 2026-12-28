@@ -114,12 +114,13 @@ static void render_tick_on_vgui(void* surf, uint32_t width, uint32_t height, uin
 }
 
 static void hook_push_make_current(void* surf_this, uintptr_t panel, uint8_t force) {
-    if (g_pending_base && panel != 0 &&
+    if (g_pending_base && panel != 0 && force == 0 &&
         surf_this == (void*)(g_pending_base + APX_RVA_SURF_SINGLETON)) {
         uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
         uintptr_t rva = (ret_addr >= g_pending_base) ? (ret_addr - g_pending_base) : 0ULL;
         if (rva == APX_RVA_PUSH_RET_A || rva == APX_RVA_PUSH_RET_B) {
             g_push_last_panel = panel;
+            g_pt_drew_ret_a   = 0;
             if (__sync_lock_test_and_set(&g_push_logged, 1) == 0) {
                 char pmsg[80];
                 snprintf(pmsg, sizeof(pmsg), "rva=0x%llX panel=0x%llX force=%u",
@@ -149,15 +150,22 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
 
     uint8_t in_paint = 0;
     void* surf_panel = NULL;
+    int32_t stack_cnt = 0;
+    uintptr_t stack_top = 0;
     apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_IN_PAINT), &in_paint, sizeof(in_paint));
     apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CURRENT_PANEL), &surf_panel, sizeof(surf_panel));
+    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PANEL_COUNT), &stack_cnt, sizeof(stack_cnt));
+    if (stack_cnt > 0 && stack_cnt <= 16) {
+        apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PANEL_STACK + (uintptr_t)(stack_cnt - 1) * 8u),
+                       &stack_top, sizeof(stack_top));
+    }
 
     if (__sync_lock_test_and_set(&g_vgui_caller_logged, 1) == 0) {
-        char cmsg[112];
-        snprintf(cmsg, sizeof(cmsg), "rva=0x%llX panel=0x%llX in=%u sp=0x%llX push=0x%llX",
+        char cmsg[128];
+        snprintf(cmsg, sizeof(cmsg), "rva=0x%llX panel=0x%llX in=%u sp=0x%llX push=0x%llX sc=%d",
                  (unsigned long long)rva, (unsigned long long)vguiPanel,
                  (unsigned)in_paint, (unsigned long long)(uintptr_t)surf_panel,
-                 (unsigned long long)g_push_last_panel);
+                 (unsigned long long)g_push_last_panel, (int)stack_cnt);
         apex_crashlog_step("VGUI_CALL_FIRST", cmsg);
     }
 
@@ -165,54 +173,57 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
 
     if (g_push_last_panel != 0) {
         if (is_ret_a && vguiPanel == g_push_last_panel) {
+            // Defer to ret_b if an overlay modal panel is currently open on stack
+            if (stack_cnt >= 2 && stack_top != 0 && stack_top != vguiPanel) {
+                return;
+            }
             g_pt_drew_ret_a = 1;
         } else if (is_ret_b) {
             if (g_pt_drew_ret_a) {
-                g_pt_drew_ret_a = 0;
                 return;
             }
+            // Only draw once on top overlay pass
+            if (stack_cnt >= 2 && stack_top == vguiPanel) {
+                return;
+            }
+            g_pt_drew_ret_a = 1;
         } else {
             return;
         }
-    } else if (!is_ret_b) {
+    } else if (!is_ret_b && !(is_ret_a && vguiPanel == (uintptr_t)surf_panel)) {
         return;
     }
 
     if (__sync_lock_test_and_set(&g_vgui_in_paint, 1) != 0) return;
 
     void* surf = (void*)(g_pending_base + APX_RVA_SURF_SINGLETON);
-    fn_push_mc_t fn_push = (fn_push_mc_t)(uintptr_t)g_push_orig_addr;
+    fn_push_mc_t fn_push = NULL;
     fn_pop_mc_t  fn_pop  = NULL;
+    apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PUSH_MAKE_CURRENT), &fn_push, sizeof(fn_push));
     apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_POP_MAKE_CURRENT), &fn_pop, sizeof(fn_pop));
 
     if (apex_is_valid_ptr(surf) && apex_is_valid_ptr((const void*)fn_push) && apex_is_valid_ptr((const void*)fn_pop)) {
         int32_t saved_x = 0, saved_y = 0, saved_94 = 0, saved_104 = 0;
         int32_t saved_clip_rect[4] = { 0, 0, 0, 0 };
         float   saved_a = 1.0f;
+        float   saved_zpos = 0.0f;
         uint8_t saved_clip = 0;
         uint8_t* sp = (uint8_t*)surf;
-
-        apex_safe_read(sp + 0x10u, &saved_x, sizeof(saved_x));
-        apex_safe_read(sp + 0x14u, &saved_y, sizeof(saved_y));
-        apex_safe_read(sp + 0x18u, &saved_a, sizeof(saved_a));
-        apex_safe_read(sp + 0x94u, &saved_94, sizeof(saved_94));
-        apex_safe_read(sp + 0x104u, &saved_104, sizeof(saved_104));
-        apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &saved_clip, sizeof(saved_clip));
-        apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CLIP_RECT), saved_clip_rect, sizeof(saved_clip_rect));
-
-        int32_t zero = 0;
-        uint8_t zero_u8 = 0;
-        float   one  = 1.0f;
-        apex_safe_write_rw(sp + 0x10u, &zero, sizeof(zero));
-        apex_safe_write_rw(sp + 0x14u, &zero, sizeof(zero));
-        apex_safe_write_rw(sp + 0x18u, &one,  sizeof(one));
-        apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &zero_u8, sizeof(zero_u8));
 
         fn_flush_txt_t fn_flush = NULL;
         if (apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_DRAW_FLUSH_TEXT), &fn_flush, sizeof(fn_flush)) &&
             apex_is_valid_ptr((const void*)fn_flush)) {
             fn_flush(surf);
         }
+
+        apex_safe_read(sp + 0x10u, &saved_x, sizeof(saved_x));
+        apex_safe_read(sp + 0x14u, &saved_y, sizeof(saved_y));
+        apex_safe_read(sp + 0x18u, &saved_a, sizeof(saved_a));
+        apex_safe_read(sp + 0x94u, &saved_94, sizeof(saved_94));
+        apex_safe_read(sp + 0x104u, &saved_104, sizeof(saved_104));
+        apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_ZPOS), &saved_zpos, sizeof(saved_zpos));
+        apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &saved_clip, sizeof(saved_clip));
+        apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CLIP_RECT), saved_clip_rect, sizeof(saved_clip_rect));
 
         int32_t sw = 0, sh = 0;
         apex_safe_read((const void*)(g_pending_base + APX_RVA_VGUI_SCREEN_W), &sw, sizeof(sw));
@@ -242,6 +253,17 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
         apex_safe_read(sp + 0xE8u, &depth_after, sizeof(depth_after));
 
         if (depth_after == depth_before + 1) {
+            // Reset transform, alpha, and clip AFTER PushMakeCurrent so the panel cannot clip our overlay
+            int32_t zero = 0;
+            uint8_t zero_u8 = 0;
+            float   one  = 1.0f;
+            int32_t full_clip[4] = { 0, 0, sw, sh };
+            apex_safe_write_rw(sp + 0x10u, &zero, sizeof(zero));
+            apex_safe_write_rw(sp + 0x14u, &zero, sizeof(zero));
+            apex_safe_write_rw(sp + 0x18u, &one,  sizeof(one));
+            apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &zero_u8, sizeof(zero_u8));
+            apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_RECT), full_clip, sizeof(full_clip));
+
             render_tick_on_vgui(surf, (uint32_t)sw, (uint32_t)sh, def_font);
         }
 
@@ -250,10 +272,11 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
         if (g_vgui_trace_frames == 1u || (!g_vgui_menu_stats_logged && g_apex.menu_open != 0)) {
             uint32_t rects = 0, texts = 0, apis = 0;
             apex_bridge_get_vgui_stats(&rects, &texts, &apis);
-            char smsg[112];
-            snprintf(smsg, sizeof(smsg), "rects=%u texts=%u apis=0x%X clip=%u depth=%d->%d menu=%d",
+            char smsg[128];
+            snprintf(smsg, sizeof(smsg), "rva=0x%llX sc=%d rects=%u texts=%u apis=0x%X clip=%u menu=%d",
+                     (unsigned long long)rva, (int)stack_cnt,
                      (unsigned)rects, (unsigned)texts, (unsigned)apis,
-                     (unsigned)saved_clip, (int)depth_before, (int)depth_after, (int)g_apex.menu_open);
+                     (unsigned)saved_clip, (int)g_apex.menu_open);
             apex_crashlog_step("VGUI_DRAW_STATS", smsg);
             if (g_apex.menu_open != 0) g_vgui_menu_stats_logged = 1;
         }
@@ -263,6 +286,7 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
         apex_safe_write_rw(sp + 0x18u, &saved_a, sizeof(saved_a));
         apex_safe_write_rw(sp + 0x94u, &saved_94, sizeof(saved_94));
         apex_safe_write_rw(sp + 0x104u, &saved_104, sizeof(saved_104));
+        apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_ZPOS), &saved_zpos, sizeof(saved_zpos));
         apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_RECT), saved_clip_rect, sizeof(saved_clip_rect));
         apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &saved_clip, sizeof(saved_clip));
     }
@@ -274,21 +298,26 @@ static int install_vgui_paint_hook(int log_probe) {
     if (g_vgui_hook_installed) return 0;
     if (!g_pending_base) return -1;
 
-    uintptr_t pt_slot_addr = g_pending_base + APX_RVA_IPANEL_PAINTTRAVERSE_SL;
-    uintptr_t pt_expected  = g_pending_base + APX_RVA_IPANEL_PAINTTRAVERSE_EX;
-    uintptr_t push_slot_addr = g_pending_base + APX_RVA_SURF_PUSH_MAKE_CURRENT;
-    uintptr_t ipanel_vt    = 0;
-    uintptr_t cur_pt_fn    = 0;
-    uintptr_t cur_push_fn  = 0;
-    void*     surf_ptr     = (void*)(g_pending_base + APX_RVA_SURF_SINGLETON);
+    uintptr_t pt_slot_addr   = g_pending_base + APX_RVA_IPANEL_PAINTTRAVERSE_SL;
+    uintptr_t pt_expected    = g_pending_base + APX_RVA_IPANEL_PAINTTRAVERSE_EX;
+    uintptr_t push_slot_addr = g_pending_base + APX_RVA_VGUI_PAINT2_SLOT;
+    uintptr_t push_expected  = g_pending_base + APX_RVA_VGUI_PAINT2_EXPECTED;
+    uintptr_t ipanel_vt      = 0;
+    uintptr_t cur_pt_fn      = 0;
+    uintptr_t cur_push_fn    = 0;
+    void*     surf_ptr       = (void*)(g_pending_base + APX_RVA_SURF_SINGLETON);
 
     int ok_vt   = apex_safe_read((const void*)(g_pending_base + APX_RVA_IPANEL_SINGLETON), &ipanel_vt, sizeof(ipanel_vt));
     int ok_pt   = apex_safe_read((const void*)pt_slot_addr, &cur_pt_fn, sizeof(cur_pt_fn));
     int ok_push = apex_safe_read((const void*)push_slot_addr, &cur_push_fn, sizeof(cur_push_fn));
+    if (!ok_push || cur_push_fn != push_expected) {
+        push_slot_addr = g_pending_base + APX_RVA_SURF_PUSH_MAKE_CURRENT;
+        ok_push = apex_safe_read((const void*)push_slot_addr, &cur_push_fn, sizeof(cur_push_fn));
+    }
 
     if (log_probe) {
         char pbuf[176];
-        snprintf(pbuf, sizeof(pbuf), "vt=0x%llX(ok=%d) pt=0x%llX(exp=0x%llX ok=%d) push=0x%llX(ok=%d)",
+        snprintf(pbuf, sizeof(pbuf), "vt=0x%llX(ok=%d) pt=0x%llX(exp=0x%llX ok=%d) p2=0x%llX(ok=%d)",
                  (unsigned long long)ipanel_vt, ok_vt,
                  (unsigned long long)cur_pt_fn, (unsigned long long)pt_expected, ok_pt,
                  (unsigned long long)cur_push_fn, ok_push);
