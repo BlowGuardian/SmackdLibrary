@@ -275,8 +275,10 @@ attr_public int32_t plugin_load(int32_t argc, const char* argv[]) {
 
     apex_crashlog_step("P1_PRE_PROC_INFO", "");
     struct proc_info pi;
-    memset(&pi, 0, sizeof(pi));
+    for (size_t zi = 0; zi < sizeof(pi); ++zi) ((volatile uint8_t*)&pi)[zi] = 0;
+    apex_crashlog_step("P1A_PI_ZEROED", "");
     int32_t pi_rc = sys_sdk_proc_info(&pi);
+    apex_crashlog_step("P1B_SYS_SDK_RETURNED", "");
     pi.titleid[sizeof(pi.titleid) - 1] = '\0';
 
     {

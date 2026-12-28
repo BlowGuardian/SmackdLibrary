@@ -129,7 +129,7 @@ static const char* sig_label(int sig) {
     return "UNKNOWN";
 }
 
-static void dump_modules_for_rip(const char* path, uint64_t rip) {
+static void dump_modules_for_rip(const char* path, uint64_t rip, uint64_t si_addr) {
     if (!p_mod_list || !p_mod_info) {
         raw_append_str(path, "  modules: dlsym unavailable\n");
         return;
@@ -141,26 +141,32 @@ static void dump_modules_for_rip(const char* path, uint64_t rip) {
         return;
     }
     char line[256];
+    snprintf(line, sizeof(line), "  modules_total=%u\n", (unsigned)count);
+    raw_append_str(path, line);
     for (size_t i = 0; i < count; ++i) {
         OrbisKernelModuleInfo mi;
         memset(&mi, 0, sizeof(mi));
         mi.size = sizeof(mi);
         if (p_mod_info(mods[i], &mi) != 0) continue;
+        int matched = 0;
         for (uint32_t s = 0; s < mi.segmentCount && s < 4; ++s) {
             uintptr_t seg_start = (uintptr_t)mi.segmentInfo[s].address;
             uint32_t  seg_size  = mi.segmentInfo[s].size;
-            if (rip >= (uint64_t)seg_start && rip < (uint64_t)seg_start + (uint64_t)seg_size) {
-                snprintf(line, sizeof(line), "  rip_match: %s seg[%u] base=0x%llX size=0x%X off=+0x%llX\n",
-                         mi.name, (unsigned)s, (unsigned long long)seg_start, (unsigned)seg_size,
-                         (unsigned long long)(rip - (uint64_t)seg_start));
+            if ((rip >= (uint64_t)seg_start && rip < (uint64_t)seg_start + (uint64_t)seg_size) ||
+                (si_addr >= (uint64_t)seg_start && si_addr < (uint64_t)seg_start + (uint64_t)seg_size)) {
+                snprintf(line, sizeof(line), "  MATCH[%zu]: %s seg[%u] base=0x%llX size=0x%X off_rip=+0x%llX off_si=+0x%llX\n",
+                         i, mi.name, (unsigned)s, (unsigned long long)seg_start, (unsigned)seg_size,
+                         (unsigned long long)(rip - (uint64_t)seg_start),
+                         (unsigned long long)(si_addr - (uint64_t)seg_start));
                 raw_append_str(path, line);
+                matched = 1;
             }
         }
-        if (strstr(mi.name, "getsmackd") || strstr(mi.name, "eboot") || strstr(mi.name, "GoldHEN")) {
+        if (!matched) {
             uintptr_t seg0 = mi.segmentCount > 0 ? (uintptr_t)mi.segmentInfo[0].address : 0;
             uint32_t  sz0  = mi.segmentCount > 0 ? mi.segmentInfo[0].size : 0;
-            snprintf(line, sizeof(line), "  mod: %-28s base=0x%llX size=0x%X\n",
-                     mi.name, (unsigned long long)seg0, (unsigned)sz0);
+            snprintf(line, sizeof(line), "  mod[%zu]: %-28s base=0x%llX size=0x%X\n",
+                     i, mi.name, (unsigned long long)seg0, (unsigned)sz0);
             raw_append_str(path, line);
         }
     }
@@ -229,7 +235,27 @@ static void crash_signal_handler(int sig, void* info, void* uctx) {
         raw_append_str(APEX_CRASH_LOG_PATH, buf);
     }
 
-    dump_modules_for_rip(APEX_CRASH_LOG_PATH, mc_rip);
+    if (info) {
+        raw_append_str(APEX_CRASH_LOG_PATH, "  siginfo_qwords:\n");
+        for (size_t off = 0; off < 64; off += 16) {
+            snprintf(buf, sizeof(buf), "    +0x%02zX: %016llX %016llX\n",
+                     off, (unsigned long long)u64_at_off(info, off),
+                     (unsigned long long)u64_at_off(info, off + 8));
+            raw_append_str(APEX_CRASH_LOG_PATH, buf);
+        }
+    }
+
+    if (uctx) {
+        raw_append_str(APEX_CRASH_LOG_PATH, "  uctx_qwords:\n");
+        for (size_t off = 0; off < 0x160; off += 16) {
+            snprintf(buf, sizeof(buf), "    +0x%03zX: %016llX %016llX\n",
+                     off, (unsigned long long)u64_at_off(uctx, off),
+                     (unsigned long long)u64_at_off(uctx, off + 8));
+            raw_append_str(APEX_CRASH_LOG_PATH, buf);
+        }
+    }
+
+    dump_modules_for_rip(APEX_CRASH_LOG_PATH, mc_rip, si_addr);
 
     // Safe frame pointer unwind (only when sceKernelVirtualQuery resolved)
     if (p_vq && mc_rbp != 0) {
