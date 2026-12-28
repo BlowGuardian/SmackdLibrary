@@ -255,10 +255,9 @@ static void draw_risky_badge(void) {
 static bool draw_toggle_row(const char* label, int32_t* val, bool risky = false) {
     ImGui::TextUnformatted(label);
     if (risky) draw_risky_badge();
-    float box_x = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - 26.0f;
-    float cur_right = ImGui::GetItemRectMax().x;
-    if (box_x < cur_right + 8.0f) box_x = cur_right + 8.0f;
-    ImGui::SameLine(box_x - ImGui::GetWindowPos().x);
+    float right_local = ImGui::GetWindowWidth() - 38.0f;
+    float cur_local = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + 8.0f;
+    ImGui::SameLine(right_local > cur_local ? right_local : cur_local);
     bool b = (*val != 0);
     char id[80];
     snprintf(id, sizeof(id), "##%s", label);
