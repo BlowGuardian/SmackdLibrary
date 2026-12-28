@@ -93,6 +93,10 @@ struct Pen {
     void SR(int x, int y, int w, int h, int r, int th, uint32_t col, uint8_t a = 255) const { c.StrokeRoundedRect(x, y + dy, w, h, r, th, col, S(a)); }
     void Text(const std::string& s, int x, int base, int px, uint32_t col, int maxW = Canvas::Width, uint8_t a = 255) const { c.DrawText(s, x, base + dy, px, col, maxW, S(a)); }
     int Tw(const std::string& s, int px) const { return c.MeasureText(s, px); }
+    void Grad(int x, int y, int w, int h, uint32_t colA, uint32_t colB, uint8_t a = 255) const { c.FillRectGradH(x, y + dy, w, h, colA, colB, S(a)); }
+    void Flow(int x, int y, int w, int h, uint32_t colA, uint32_t colB, float phase, uint8_t a = 255) const { c.FillRectFlowH(x, y + dy, w, h, colA, colB, phase, S(a)); }
+    void RRGrad(int x, int y, int w, int h, int r, uint32_t colA, uint32_t colB, uint8_t a = 255) const { c.FillRoundedRectGradH(x, y + dy, w, h, r, colA, colB, S(a)); }
+    void RRFlow(int x, int y, int w, int h, int r, uint32_t colA, uint32_t colB, float phase, uint8_t a = 255) const { c.FillRoundedRectFlowH(x, y + dy, w, h, r, colA, colB, phase, S(a)); }
 };
 
 constexpr int kPanelTop = 140;
@@ -127,7 +131,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.30";
+constexpr const char* kAppVersion = "01.31";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -707,18 +711,8 @@ std::vector<std::string> WrapLines(Canvas& c, const std::string& text, int maxWi
 
 // ---- animated widget toolkit (time = seconds since app start) ----
 void DrawGradStrip(const Pen& p, int x, int y, int w, int h, uint32_t colA, uint32_t colB, double t, bool flow) {
-    const int segs = std::max(8, w / 36);
     const float phase = flow ? static_cast<float>(std::fmod(t * 0.10, 1.0)) : 0.f;
-    for (int i = 0; i < segs; ++i) {
-        const int sx0 = x + (w * i) / segs;
-        const int sx1 = x + (w * (i + 1)) / segs;
-        float f = static_cast<float>(i) / static_cast<float>(std::max(1, segs - 1));
-        if (flow) {
-            f = static_cast<float>(std::fmod(f + phase, 1.0));
-            f = f < 0.5f ? f * 2.f : (1.f - f) * 2.f;
-        }
-        p.Rect(sx0, y, sx1 - sx0 + 1, h, anim::Mix(colA, colB, f), 255);
-    }
+    p.Flow(x, y, w, h, colA, colB, phase);
 }
 
 void DrawSpinner(const Pen& p, int cx, int cy, int r, uint32_t col, double t) {
@@ -738,22 +732,9 @@ void DrawBar(const Pen& p, int x, int y, int w, int h, int pct, uint32_t colA, u
     p.SR(x, y, w, h, h / 2, 1, pal::kBorder, 255);
     pct = std::clamp(pct, 0, 100);
     const int fillW = (w * pct) / 100;
-    if (fillW > 4) {
-        const int segs = 24;
-        for (int i = 0; i < segs; ++i) {
-            const int sx0 = x + (fillW * i) / segs;
-            const int sx1 = x + (fillW * (i + 1)) / segs;
-            if (sx1 > sx0) {
-                p.RR(sx0, y + 2, sx1 - sx0 + 1, h - 4, (h - 4) / 2,
-                     anim::Mix(colA, colB, static_cast<float>(i) / static_cast<float>(segs - 1)), 255);
-            }
-        }
-        const double ph = std::fmod(t * 0.45, 1.0);
-        const int shW = std::max(30, w / 9);
-        const int shX = x - shW + static_cast<int>((fillW + shW) * ph);
-        const int cx0 = std::max(x + 2, shX);
-        const int cx1 = std::min(x + fillW, shX + shW);
-        if (cx1 > cx0) p.RR(cx0, y + 4, cx1 - cx0, h - 8, (h - 8) / 2, 0xFFFFFFu, 46);
+    if (fillW > 6) {
+        p.RRFlow(x + 2, y + 2, fillW - 4, h - 4, (h - 4) / 2, colA, colB,
+                 static_cast<float>(std::fmod(t * 0.35, 1.0)));
     }
 }
 
@@ -770,10 +751,9 @@ void DrawPillButton(const Pen& p, int x, int y, int w, int h, const std::string&
     const int r = h / 2;
     const float pul = anim::Pulse(t, 2.4);
     if (enabled) {
-        p.SR(x - 2, y - 2, w + 4, h + 4, r + 2, 3, colA, anim::A8(0.14f + 0.26f * pul));
-        p.RR(x, y, w, h, r, colA, 255);
-        p.RR(x + w / 2, y, w - w / 2, h, r, colB, 255);
-        p.Rect(x + w / 2, y, w / 4, h, anim::Mix(colA, colB, 0.5f), 255);
+        p.RR(x - 4, y - 4, w + 8, h + 8, r + 4, colA, anim::A8(0.14f + 0.20f * pul));
+        p.RRGrad(x, y, w, h, r, colA, colB, 255);
+        p.SR(x + 1, y + 1, w - 2, h - 2, r - 1, 1, 0xFFFFFFu, 60);
     } else {
         p.RR(x, y, w, h, r, pal::kBg2, 180);
         p.SR(x, y, w, h, r, 1, pal::kBorder, 255);
@@ -787,7 +767,8 @@ void DrawPillButton(const Pen& p, int x, int y, int w, int h, const std::string&
 void DrawToggle(const Pen& p, int pillX, int pillY, bool enabled) {
     const int w = 92, h = 38;
     if (enabled) {
-        p.RR(pillX, pillY, w, h, h / 2, pal::kOk, 255);
+        p.RRGrad(pillX, pillY, w, h, h / 2, pal::kOk, pal::kCyan, 255);
+        p.SR(pillX + w - 34, pillY + 4, 30, 30, 15, 2, 0x000000u, 40);
         p.RR(pillX + w - 34, pillY + 4, 30, 30, 15, pal::kText, 255);
         p.Text("ON", pillX + 16, pillY + 25, 16, pal::kDarkText, 40);
     } else {
@@ -813,9 +794,9 @@ void DrawModHeader(const Pen& p, const Ui& ui, double t) {
     p.Rect(0, 136, 1920, 1, pal::kBorder, 255);
 
     const float pul = anim::Pulse(t, 3.0);
-    p.SR(46, 30, 80, 80, 22, 3, pal::kPink, anim::A8(0.15f + 0.30f * pul));
-    p.RR(48, 32, 76, 76, 20, pal::kPink, 255);
-    p.RR(48 + 42, 32 + 42, 34, 34, 14, pal::kBlue, 255);
+    p.RR(42, 26, 88, 88, 26, pal::kPink, anim::A8(0.10f + 0.16f * pul));
+    p.RRGrad(48, 32, 76, 76, 20, pal::kPink, pal::kBlue, 255);
+    p.SR(49, 33, 74, 74, 19, 1, 0xFFFFFFu, 60);
     p.Text("S", 48 + 20, 32 + 52, 42, pal::kDarkText, 60);
 
     p.Text("Smackd Mod Loader", 150, 74, 42, pal::kText, 1000);
@@ -1147,8 +1128,10 @@ void DrawUi(Canvas& c, const Ui& ui) {
             const uint32_t accent = (f == ml::ModFilter::Online) ? pal::kBlue : pal::kPink;
             if (active) {
                 const float pul = anim::Pulse(t, 2.2);
-                p.SR(tabX - 2, tabY - 2, w + 4, tabH + 4, 12, 2, accent, anim::A8(0.25f + 0.45f * pul));
-                p.RR(tabX, tabY, w, tabH, 10, accent, 255);
+                const uint32_t accentB = (f == ml::ModFilter::Online) ? pal::kCyan : pal::kPurple;
+                p.RR(tabX - 4, tabY - 4, w + 8, tabH + 8, 13, accent, anim::A8(0.12f + 0.18f * pul));
+                p.RRGrad(tabX, tabY, w, tabH, 10, accent, accentB, 255);
+                p.SR(tabX + 1, tabY + 1, w - 2, tabH - 2, 9, 1, 0xFFFFFFu, 55);
                 p.Text(label, tabX + 15, tabY + 27, 17, pal::kDarkText, w);
             } else {
                 p.RR(tabX, tabY, w, tabH, 10, pal::kCard, 255);
@@ -1664,7 +1647,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.30 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.31 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);

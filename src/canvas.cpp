@@ -140,36 +140,130 @@ void Canvas::FillRect(int x, int y, int w, int h, uint32_t color, uint8_t alpha)
     }
 }
 
-void Canvas::FillRoundedRect(int x, int y, int w, int h, int radius, uint32_t color, uint8_t alpha) {
-    if (w <= 0 || h <= 0) {
+void Canvas::FillGradRect(int x, int y, int w, int h, int radius, uint32_t colorA, uint32_t colorB,
+                          bool flow, float phase, uint8_t alpha) {
+    if (w <= 0 || h <= 0 || alpha == 0) {
         return;
     }
-    radius = std::min(radius, std::min(w, h) / 2);
-    if (radius <= 0) {
-        FillRect(x, y, w, h, color, alpha);
+    radius = std::clamp(radius, 0, std::min(w, h) / 2);
+    const int x0 = std::max(0, x);
+    const int y0 = std::max(0, y);
+    const int x1 = std::min(Width, x + w);
+    const int y1 = std::min(Height, y + h);
+    if (x0 >= x1 || y0 >= y1) {
         return;
     }
-    FillRect(x + radius, y, w - 2 * radius, h, color, alpha);
-    FillRect(x, y + radius, radius, h - 2 * radius, color, alpha);
-    FillRect(x + w - radius, y + radius, radius, h - 2 * radius, color, alpha);
-    for (int dy = 0; dy < radius; ++dy) {
-        const double d = static_cast<double>(radius - dy - 1);
-        const int off = radius - static_cast<int>(std::sqrt(std::max(0.0, static_cast<double>(radius) * radius - d * d)));
-        FillRect(x + off, y + dy, radius - off, 1, color, alpha);
-        FillRect(x + w - radius, y + dy, radius - off, 1, color, alpha);
-        FillRect(x + off, y + h - dy - 1, radius - off, 1, color, alpha);
-        FillRect(x + w - radius, y + h - dy - 1, radius - off, 1, color, alpha);
+    const float ar = static_cast<float>((colorA >> 16) & 0xFFu);
+    const float ag = static_cast<float>((colorA >> 8) & 0xFFu);
+    const float ab = static_cast<float>(colorA & 0xFFu);
+    const float dr = static_cast<float>((colorB >> 16) & 0xFFu) - ar;
+    const float dg = static_cast<float>((colorB >> 8) & 0xFFu) - ag;
+    const float db = static_cast<float>(colorB & 0xFFu) - ab;
+    const float invW = w > 1 ? 1.f / static_cast<float>(w - 1) : 0.f;
+    for (int py = y0; py < y1; ++py) {
+        uint32_t* dst = pixels_.data() + static_cast<size_t>(py) * Width;
+        const bool cornerRow = radius > 0 && (py < y + radius || py >= y + h - radius);
+        const float cyc = (py < y + radius) ? static_cast<float>(y + radius) - 0.5f : static_cast<float>(y + h - radius) - 0.5f;
+        for (int px = x0; px < x1; ++px) {
+            float cov = 1.f;
+            if (cornerRow && (px < x + radius || px >= x + w - radius)) {
+                const float cxc = (px < x + radius) ? static_cast<float>(x + radius) - 0.5f : static_cast<float>(x + w - radius) - 0.5f;
+                const float dx = static_cast<float>(px) - cxc;
+                const float dy = static_cast<float>(py) - cyc;
+                cov = std::clamp(static_cast<float>(radius) + 0.5f - std::sqrt(dx * dx + dy * dy), 0.f, 1.f);
+                if (cov <= 0.f) {
+                    continue;
+                }
+            }
+            float f = std::clamp(static_cast<float>(px - x) * invW, 0.f, 1.f);
+            if (flow) {
+                f += phase;
+                f -= std::floor(f);
+                f = f < 0.5f ? f * 2.f : (1.f - f) * 2.f;
+            }
+            const uint32_t col = (static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(ar + dr * f)), 0, 255)) << 16) |
+                                 (static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(ag + dg * f)), 0, 255)) << 8) |
+                                 static_cast<uint32_t>(std::clamp(static_cast<int>(std::lround(ab + db * f)), 0, 255));
+            const uint8_t a = cov >= 1.f ? alpha : static_cast<uint8_t>(static_cast<float>(alpha) * cov + 0.5f);
+            if (a == 0) {
+                continue;
+            }
+            dst[px] = (a == 255) ? (0xFF000000u | col) : BlendArgb(dst[px], col, a);
+        }
     }
 }
 
+void Canvas::FillRectGradH(int x, int y, int w, int h, uint32_t colorA, uint32_t colorB, uint8_t alpha) {
+    FillGradRect(x, y, w, h, 0, colorA, colorB, false, 0.f, alpha);
+}
+
+void Canvas::FillRectFlowH(int x, int y, int w, int h, uint32_t colorA, uint32_t colorB, float phase, uint8_t alpha) {
+    FillGradRect(x, y, w, h, 0, colorA, colorB, true, phase, alpha);
+}
+
+void Canvas::FillRoundedRectGradH(int x, int y, int w, int h, int radius, uint32_t colorA, uint32_t colorB, uint8_t alpha) {
+    FillGradRect(x, y, w, h, radius, colorA, colorB, false, 0.f, alpha);
+}
+
+void Canvas::FillRoundedRectFlowH(int x, int y, int w, int h, int radius, uint32_t colorA, uint32_t colorB, float phase, uint8_t alpha) {
+    FillGradRect(x, y, w, h, radius, colorA, colorB, true, phase, alpha);
+}
+
+void Canvas::FillRoundedRect(int x, int y, int w, int h, int radius, uint32_t color, uint8_t alpha) {
+    FillGradRect(x, y, w, h, radius, color, color, false, 0.f, alpha);
+}
+
 void Canvas::StrokeRoundedRect(int x, int y, int w, int h, int radius, int thickness, uint32_t color, uint8_t alpha) {
-    if (thickness <= 0 || w <= 0 || h <= 0) {
+    if (thickness <= 0 || w <= 0 || h <= 0 || alpha == 0) {
         return;
     }
-    FillRect(x + radius, y, w - 2 * radius, thickness, color, alpha);
-    FillRect(x + radius, y + h - thickness, w - 2 * radius, thickness, color, alpha);
-    FillRect(x, y + radius, thickness, h - 2 * radius, color, alpha);
-    FillRect(x + w - thickness, y + radius, thickness, h - 2 * radius, color, alpha);
+    radius = std::clamp(radius, 0, std::min(w, h) / 2);
+    const int t = thickness;
+    // Straight edges between the corners.
+    const int sx0 = x + radius;
+    const int sx1 = x + w - radius;
+    if (sx1 > sx0) {
+        FillRect(sx0, y, sx1 - sx0, t, color, alpha);
+        FillRect(sx0, y + h - t, sx1 - sx0, t, color, alpha);
+    }
+    const int sy0 = y + radius;
+    const int sy1 = y + h - radius;
+    if (sy1 > sy0) {
+        FillRect(x, sy0, t, sy1 - sy0, color, alpha);
+        FillRect(x + w - t, sy0, t, sy1 - sy0, color, alpha);
+    }
+    if (radius <= 0) {
+        return;
+    }
+    // Anti-aliased curved corners: outer circle coverage minus inner circle coverage.
+    const float ro = static_cast<float>(radius);
+    const float ri = std::max(0.f, ro - static_cast<float>(t));
+    const float cx[4] = {static_cast<float>(x + radius) - 0.5f, static_cast<float>(x + w - radius) - 0.5f,
+                         static_cast<float>(x + w - radius) - 0.5f, static_cast<float>(x + radius) - 0.5f};
+    const float cy[4] = {static_cast<float>(y + radius) - 0.5f, static_cast<float>(y + radius) - 0.5f,
+                         static_cast<float>(y + h - radius) - 0.5f, static_cast<float>(y + h - radius) - 0.5f};
+    for (int q = 0; q < 4; ++q) {
+        const int bx = (q == 0 || q == 3) ? x : x + w - radius;
+        const int by = (q < 2) ? y : y + h - radius;
+        for (int py = std::max(0, by); py < std::min(Height, by + radius); ++py) {
+            uint32_t* dst = pixels_.data() + static_cast<size_t>(py) * Width;
+            for (int px = std::max(0, bx); px < std::min(Width, bx + radius); ++px) {
+                const float dx = static_cast<float>(px) - cx[q];
+                const float dy = static_cast<float>(py) - cy[q];
+                const float d = std::sqrt(dx * dx + dy * dy);
+                const float co = std::clamp(ro + 0.5f - d, 0.f, 1.f);
+                const float ci = std::clamp(ri + 0.5f - d, 0.f, 1.f);
+                const float cov = co - ci;
+                if (cov <= 0.002f) {
+                    continue;
+                }
+                const uint8_t a = cov >= 1.f ? alpha : static_cast<uint8_t>(static_cast<float>(alpha) * cov + 0.5f);
+                if (a > 0) {
+                    dst[px] = BlendArgb(dst[px], color, a);
+                }
+            }
+        }
+    }
 }
 
 void Canvas::BlitImage(const ImageBuffer& img, int dstX, int dstY, int dstW, int dstH) {

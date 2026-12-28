@@ -38,6 +38,11 @@ public:
     void FillRect(int x, int y, int w, int h, uint32_t color, uint8_t alpha = 255);
     void FillRoundedRect(int x, int y, int w, int h, int radius, uint32_t color, uint8_t alpha = 255);
     void StrokeRoundedRect(int x, int y, int w, int h, int radius, int thickness, uint32_t color, uint8_t alpha = 255);
+    // Smooth horizontal gradients (linear colorA -> colorB, or animated colorA -> colorB -> colorA flow).
+    void FillRectGradH(int x, int y, int w, int h, uint32_t colorA, uint32_t colorB, uint8_t alpha = 255);
+    void FillRectFlowH(int x, int y, int w, int h, uint32_t colorA, uint32_t colorB, float phase, uint8_t alpha = 255);
+    void FillRoundedRectGradH(int x, int y, int w, int h, int radius, uint32_t colorA, uint32_t colorB, uint8_t alpha = 255);
+    void FillRoundedRectFlowH(int x, int y, int w, int h, int radius, uint32_t colorA, uint32_t colorB, float phase, uint8_t alpha = 255);
     void BlitImage(const ImageBuffer& img, int dstX, int dstY, int dstW, int dstH);
 
     int MeasureText(const std::string& text, int pxSize);
@@ -57,6 +62,7 @@ private:
     };
 
     const Glyph& GetGlyph(uint32_t codepoint, int pxSize);
+    void FillGradRect(int x, int y, int w, int h, int radius, uint32_t colorA, uint32_t colorB, bool flow, float phase, uint8_t alpha);
 
     std::vector<uint32_t> pixels_;
     std::string fontStorage_;
