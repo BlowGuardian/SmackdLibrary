@@ -12,9 +12,11 @@
 #include <string.h>
 
 #if defined(__clang__) || defined(__GNUC__)
-#define attr_public __attribute__((visibility("default")))
+#define attr_public        __attribute__((visibility("default")))
+#define attr_module_hidden __attribute__((weak)) __attribute__((visibility("hidden")))
 #else
 #define attr_public
+#define attr_module_hidden
 #endif
 
 #ifndef final_printf
@@ -179,25 +181,34 @@ static void remove_video_hooks(void) {
     }
 }
 
-attr_public int plugin_load(struct proc_info* info) {
-    if (!info || !info->base_address) return -1;
+attr_public int32_t plugin_load(int32_t argc, const char* argv[]) {
+    (void)argc;
+    (void)argv;
 
-    memset(&g_apex_telem, 0, sizeof(g_apex_telem));
-    snprintf(g_apex_telem.title_id, sizeof(g_apex_telem.title_id), "%s", info->titleid);
-
-    // Log even if regional CUSA differs; still require valid eboot_base
-    if (!is_supported_apex_title(info->titleid)) {
-        final_printf("Non-listed TitleID %s attached; running offset probe\n", info->titleid);
+    struct proc_info pi;
+    memset(&pi, 0, sizeof(pi));
+    if (sys_sdk_proc_info(&pi) != 0 || !pi.base_address) {
+        return -1;
     }
 
-    apex_features_init((uintptr_t)info->base_address);
+    memset(&g_apex_telem, 0, sizeof(g_apex_telem));
+    snprintf(g_apex_telem.title_id, sizeof(g_apex_telem.title_id), "%s", pi.titleid);
+
+    // Log even if regional CUSA differs; still require valid eboot_base
+    if (!is_supported_apex_title(pi.titleid)) {
+        final_printf("Non-listed TitleID %s attached; running offset probe\n", pi.titleid);
+    }
+
+    apex_features_init((uintptr_t)pi.base_address);
     ensure_overlay_started();
     apex_install_game_vtable_hooks();
     install_video_hooks();
     return 0;
 }
 
-attr_public int plugin_unload(void) {
+attr_public int32_t plugin_unload(int32_t argc, const char* argv[]) {
+    (void)argc;
+    (void)argv;
     remove_video_hooks();
     apex_features_shutdown();
     if (g_overlay_started) {
@@ -206,5 +217,17 @@ attr_public int plugin_unload(void) {
     apex_bridge_shutdown();
     apex_pad_shutdown();
     g_overlay_started = 0;
+    return 0;
+}
+
+attr_module_hidden int32_t module_start(int64_t argc, const void* args) {
+    (void)argc;
+    (void)args;
+    return 0;
+}
+
+attr_module_hidden int32_t module_stop(int64_t argc, const void* args) {
+    (void)argc;
+    (void)args;
     return 0;
 }
