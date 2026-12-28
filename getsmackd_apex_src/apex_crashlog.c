@@ -146,7 +146,7 @@ static void dump_modules_for_rip(const char* path, uint64_t rip) {
         memset(&mi, 0, sizeof(mi));
         mi.size = sizeof(mi);
         if (p_mod_info(mods[i], &mi) != 0) continue;
-        for (uint32_t s = 0; s < mi.numSegments && s < 4; ++s) {
+        for (uint32_t s = 0; s < mi.segmentCount && s < 4; ++s) {
             uintptr_t seg_start = (uintptr_t)mi.segmentInfo[s].address;
             uint32_t  seg_size  = mi.segmentInfo[s].size;
             if (rip >= (uint64_t)seg_start && rip < (uint64_t)seg_start + (uint64_t)seg_size) {
@@ -157,8 +157,8 @@ static void dump_modules_for_rip(const char* path, uint64_t rip) {
             }
         }
         if (strstr(mi.name, "getsmackd") || strstr(mi.name, "eboot") || strstr(mi.name, "GoldHEN")) {
-            uintptr_t seg0 = mi.numSegments > 0 ? (uintptr_t)mi.segmentInfo[0].address : 0;
-            uint32_t  sz0  = mi.numSegments > 0 ? mi.segmentInfo[0].size : 0;
+            uintptr_t seg0 = mi.segmentCount > 0 ? (uintptr_t)mi.segmentInfo[0].address : 0;
+            uint32_t  sz0  = mi.segmentCount > 0 ? mi.segmentInfo[0].size : 0;
             snprintf(line, sizeof(line), "  mod: %-28s base=0x%llX size=0x%X\n",
                      mi.name, (unsigned long long)seg0, (unsigned)sz0);
             raw_append_str(path, line);
