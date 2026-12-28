@@ -33,32 +33,32 @@ static const unsigned char kFallbackApexBadgePng[] = {
 };
 
 static const ApexLogoAsset kLogoAssets[APEX_LOGO_COUNT] = {
-#ifdef g_logo_website_len
+#ifdef APEX_HAS_LOGO_WEBSITE
     { "website.png",  g_logo_website,  g_logo_website_len  },
 #else
     { "website.png",  kFallbackApexBadgePng, (unsigned int)sizeof(kFallbackApexBadgePng) },
 #endif
-#ifdef g_logo_loading_len
+#ifdef APEX_HAS_LOGO_LOADING
     { "loading.png",  g_logo_loading,  g_logo_loading_len  },
 #else
     { "loading.png",  kFallbackApexBadgePng, (unsigned int)sizeof(kFallbackApexBadgePng) },
 #endif
-#ifdef g_logo_loaded_len
+#ifdef APEX_HAS_LOGO_LOADED
     { "loaded.png",   g_logo_loaded,   g_logo_loaded_len   },
 #else
     { "loaded.png",   kFallbackApexBadgePng, (unsigned int)sizeof(kFallbackApexBadgePng) },
 #endif
-#ifdef g_logo_menubind_len
+#ifdef APEX_HAS_LOGO_MENUBIND
     { "menubind.png", g_logo_menubind, g_logo_menubind_len },
 #else
     { "menubind.png", kFallbackApexBadgePng, (unsigned int)sizeof(kFallbackApexBadgePng) },
 #endif
-#ifdef g_logo_discord_len
+#ifdef APEX_HAS_LOGO_DISCORD
     { "discord.png",  g_logo_discord,  g_logo_discord_len  },
 #else
     { "discord.png",  kFallbackApexBadgePng, (unsigned int)sizeof(kFallbackApexBadgePng) },
 #endif
-#ifdef g_logo_youtube_len
+#ifdef APEX_HAS_LOGO_YOUTUBE
     { "youtube.png",  g_logo_youtube,  g_logo_youtube_len  },
 #else
     { "youtube.png",  kFallbackApexBadgePng, (unsigned int)sizeof(kFallbackApexBadgePng) },

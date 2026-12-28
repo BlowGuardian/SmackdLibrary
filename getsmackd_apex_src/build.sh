@@ -28,19 +28,20 @@ for var, fn in [
     out.append(f"}};\nstatic const unsigned int {var}_len = {len(data)}u;\n")
     Path(f"build/{var}.h").write_text("\n".join(out))
 
-logo_lines = ["#pragma once\n"]
-for var, fn in [
-    ("g_logo_website",  "assets/logos/website.png"),
-    ("g_logo_loading",  "assets/logos/loading.png"),
-    ("g_logo_loaded",   "assets/logos/loaded.png"),
-    ("g_logo_menubind", "assets/logos/menubind.png"),
-    ("g_logo_discord",  "assets/logos/discord.png"),
-    ("g_logo_youtube",  "assets/logos/youtube.png"),
+logo_lines = ["#pragma once\n", "#define APEX_HAS_LOGOS 1\n"]
+for var, macro, fn in [
+    ("g_logo_website",  "APEX_HAS_LOGO_WEBSITE",  "assets/logos/website.png"),
+    ("g_logo_loading",  "APEX_HAS_LOGO_LOADING",  "assets/logos/loading.png"),
+    ("g_logo_loaded",   "APEX_HAS_LOGO_LOADED",   "assets/logos/loaded.png"),
+    ("g_logo_menubind", "APEX_HAS_LOGO_MENUBIND", "assets/logos/menubind.png"),
+    ("g_logo_discord",  "APEX_HAS_LOGO_DISCORD",  "assets/logos/discord.png"),
+    ("g_logo_youtube",  "APEX_HAS_LOGO_YOUTUBE",  "assets/logos/youtube.png"),
 ]:
     p = Path(fn)
     if not p.exists():
         continue
     data = p.read_bytes()
+    logo_lines.append(f"#define {macro} 1")
     logo_lines.append(f"static const unsigned char {var}[] = {{")
     for i in range(0, len(data), 16):
         logo_lines.append("  " + ",".join(f"0x{b:02x}" for b in data[i:i+16]) + ",")
