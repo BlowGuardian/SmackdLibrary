@@ -34,39 +34,39 @@ static int               g_atlas_w        = 0;
 static int               g_atlas_h        = 0;
 static char              g_status[64]     = "Init";
 
-struct GlyphSpan {
-    uint8_t dx0;
-    uint8_t dx1;
-    uint8_t dy;
-    uint8_t tier; // 1 = soft AA fringe, 2 = solid core
-};
-
 struct GlyphUvEntry {
     float    u0, v0, u1, v1;
-    uint32_t span_start;
-    uint16_t span_count;
+    uint16_t ax0, ay0;
     uint8_t  gw, gh;
     int8_t   font_slot;
     char     ch;
 };
 
-struct VguiFringeRect {
-    int16_t  x0, y0, x1, y1;
+struct VguiShapeCmd {
+    uint8_t  kind; // 0 = filled rounded, 1 = outline rounded
+    float    x0, y0, x1, y1;
     uint32_t col;
+    float    rounding;
+    float    thickness;
 };
 
-static constexpr uint32_t GLYPH_SPAN_POOL_CAP = 32768u;
-static constexpr uint32_t VGUI_FRINGE_BUF_CAP = 2048u;
+static constexpr uint32_t VGUI_SHAPE_CAP = 512u;
 
-static GlyphSpan         g_span_pool[GLYPH_SPAN_POOL_CAP];
-static uint32_t          g_span_pool_used = 0;
 static GlyphUvEntry      g_glyph_uvs[APEX_FONT_COUNT * 112];
-static int               g_glyph_uv_count = 0;
-static VguiFringeRect    g_fringe_buf[VGUI_FRINGE_BUF_CAP];
-static uint32_t          g_fringe_count   = 0;
-static uint32_t          g_vgui_last_rects = 0;
-static uint32_t          g_vgui_last_texts = 0;
-static uint32_t          g_vgui_last_apis  = 0;
+static int               g_glyph_uv_count    = 0;
+static VguiShapeCmd      g_ui_shapes[VGUI_SHAPE_CAP];
+static uint32_t          g_ui_shape_count    = 0;
+
+static int               g_tex_init_tried    = 0;
+static int               g_tex_ready         = 0;
+static int               g_tex_uploaded_font = -1;
+static int32_t           g_tex_corner_fill[4]{};
+static int32_t           g_tex_corner_ring[4]{};
+static int32_t           g_tex_glyphs[96]{};
+
+static uint32_t          g_vgui_last_rects   = 0;
+static uint32_t          g_vgui_last_texts   = 0;
+static uint32_t          g_vgui_last_apis    = 0;
 
 static inline void blend_pixel_bgra(uint8_t* dst_px, uint32_t col_abgr, float cov) {
     uint8_t src_a = (uint8_t)((col_abgr >> 24) & 0xFFu);
@@ -216,7 +216,6 @@ int apex_bridge_setup(void) {
     }
 
     g_glyph_uv_count = 0;
-    g_span_pool_used = 0;
     ImFont* seen_fonts[APEX_FONT_COUNT]{};
     int seen_count = 0;
     for (int fi = 0; fi < APEX_FONT_COUNT; ++fi) {
@@ -231,52 +230,28 @@ int apex_bridge_setup(void) {
         for (int gi = 0; gi < f->Glyphs.Size && g_glyph_uv_count < (int)(sizeof(g_glyph_uvs) / sizeof(g_glyph_uvs[0])); ++gi) {
             const ImFontGlyph& g = f->Glyphs[gi];
             if (g.Codepoint >= 0x20 && g.Codepoint <= 0x7E && (g.U1 > g.U0 || g.V1 > g.V0)) {
-                uint32_t s_start = g_span_pool_used;
-                uint16_t s_count = 0;
+                uint16_t ax0 = 0, ay0 = 0;
                 uint8_t  gw = 0, gh = 0;
                 if (g_atlas_rgba && g_atlas_w > 0 && g_atlas_h > 0) {
-                    int ax0 = (int)floorf(g.U0 * (float)g_atlas_w + 0.1f);
-                    int ay0 = (int)floorf(g.V0 * (float)g_atlas_h + 0.1f);
-                    int ax1 = (int)ceilf (g.U1 * (float)g_atlas_w - 0.1f);
-                    int ay1 = (int)ceilf (g.V1 * (float)g_atlas_h - 0.1f);
-                    if (ax0 < 0) ax0 = 0;
-                    if (ay0 < 0) ay0 = 0;
-                    if (ax1 > g_atlas_w) ax1 = g_atlas_w;
-                    if (ay1 > g_atlas_h) ay1 = g_atlas_h;
-                    int lw = ax1 - ax0;
-                    int lh = ay1 - ay0;
+                    int x0 = (int)floorf(g.U0 * (float)g_atlas_w + 0.1f);
+                    int y0 = (int)floorf(g.V0 * (float)g_atlas_h + 0.1f);
+                    int x1 = (int)ceilf (g.U1 * (float)g_atlas_w - 0.1f);
+                    int y1 = (int)ceilf (g.V1 * (float)g_atlas_h - 0.1f);
+                    if (x0 < 0) x0 = 0;
+                    if (y0 < 0) y0 = 0;
+                    if (x1 > g_atlas_w) x1 = g_atlas_w;
+                    if (y1 > g_atlas_h) y1 = g_atlas_h;
+                    int lw = x1 - x0;
+                    int lh = y1 - y0;
                     if (lw > 0 && lh > 0 && lw < 64 && lh < 64) {
-                        gw = (uint8_t)lw;
-                        gh = (uint8_t)lh;
-                        for (int dy = 0; dy < lh; ++dy) {
-                            const uint8_t* row_tp = g_atlas_rgba + ((size_t)(ay0 + dy) * (size_t)g_atlas_w + (size_t)ax0) * 4u;
-                            int run_x0 = -1;
-                            uint8_t run_tier = 0;
-                            for (int dx = 0; dx < lw; ++dx) {
-                                uint8_t ta = row_tp[(size_t)dx * 4u + 3u];
-                                uint8_t tier = (ta >= 160u) ? 2u : ((ta >= 64u) ? 1u : 0u);
-                                if (tier != run_tier) {
-                                    if (run_tier != 0 && run_x0 >= 0 && g_span_pool_used < GLYPH_SPAN_POOL_CAP) {
-                                        g_span_pool[g_span_pool_used++] = GlyphSpan{
-                                            (uint8_t)run_x0, (uint8_t)dx, (uint8_t)dy, run_tier
-                                        };
-                                        s_count++;
-                                    }
-                                    run_x0   = (tier != 0) ? dx : -1;
-                                    run_tier = tier;
-                                }
-                            }
-                            if (run_tier != 0 && run_x0 >= 0 && g_span_pool_used < GLYPH_SPAN_POOL_CAP) {
-                                g_span_pool[g_span_pool_used++] = GlyphSpan{
-                                    (uint8_t)run_x0, (uint8_t)lw, (uint8_t)dy, run_tier
-                                };
-                                s_count++;
-                            }
-                        }
+                        ax0 = (uint16_t)x0;
+                        ay0 = (uint16_t)y0;
+                        gw  = (uint8_t)lw;
+                        gh  = (uint8_t)lh;
                     }
                 }
                 g_glyph_uvs[g_glyph_uv_count++] = GlyphUvEntry{
-                    g.U0, g.V0, g.U1, g.V1, s_start, s_count, gw, gh, (int8_t)fi, (char)g.Codepoint
+                    g.U0, g.V0, g.U1, g.V1, ax0, ay0, gw, gh, (int8_t)fi, (char)g.Codepoint
                 };
             }
         }
@@ -325,6 +300,7 @@ void apex_bridge_begin_frame(uint32_t width, uint32_t height, float delta_sec) {
     if (!g_ready && apex_bridge_setup() != 0) return;
     g_apex_screen_w = (float)(width > 0 ? width : 1920u);
     g_apex_screen_h = (float)(height > 0 ? height : 1080u);
+    g_ui_shape_count = 0;
 
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(g_apex_screen_w, g_apex_screen_h);
@@ -377,20 +353,25 @@ void apex_bridge_end_frame(void* video_surface_addr, uint32_t pitch_px) {
     }
 }
 
-typedef void (*fn_vgui_set_color_t)(void* surf, int r, int g, int b, int a);
-typedef void (*fn_vgui_rect_t)(void* surf, int x0, int y0, int x1, int y1);
-typedef void (*fn_vgui_line_t)(void* surf, int x0, int y0, int x1, int y1);
-typedef void (*fn_vgui_colored_text_t)(void* surf, uint32_t font, int font_height, int x, int y, int r, int g, int b, int a, const char* fmt, ...);
+typedef void    (*fn_vgui_set_color_t)(void* surf, int r, int g, int b, int a);
+typedef void    (*fn_vgui_rect_t)(void* surf, int x0, int y0, int x1, int y1);
+typedef void    (*fn_vgui_line_t)(void* surf, int x0, int y0, int x1, int y1);
+typedef void    (*fn_vgui_colored_text_t)(void* surf, uint32_t font, int font_height, int x, int y, int r, int g, int b, int a, const char* fmt, ...);
+typedef int32_t (*fn_vgui_create_tex_t)(void* surf, int procedural);
+typedef void    (*fn_vgui_set_tex_rgba_t)(void* surf, int tex_id, const unsigned char* rgba, int w, int h);
+typedef void    (*fn_vgui_set_tex_t)(void* surf, int tex_id);
+typedef void    (*fn_vgui_tex_rect_t)(void* surf, int x0, int y0, int x1, int y1);
 
-static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME  = 24000u;
-static constexpr uint32_t VGUI_FRINGE_RECT_CUTOFF   = 16000u;
-static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME  = 500u;
+static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 480u;
+static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 600u;
 
 struct VguiSurfaceApi {
     void*                  surf;
     fn_vgui_set_color_t    set_color;
     fn_vgui_rect_t         filled_rect;
     fn_vgui_colored_text_t colored_text;
+    fn_vgui_set_tex_t      set_tex;
+    fn_vgui_tex_rect_t     tex_rect;
     uint32_t               default_font;
     uint32_t               cached_col;
     int                    has_col;
@@ -457,15 +438,165 @@ static char vgui_find_glyph_char(float u0, float v0, float u1, float v1) {
     return (idx >= 0) ? g_glyph_uvs[idx].ch : 0;
 }
 
-static void vgui_flush_fringe_rects(VguiSurfaceApi* api) {
-    for (uint32_t i = 0; i < g_fringe_count && api->rects_drawn < VGUI_MAX_RECTS_PER_FRAME; ++i) {
-        const VguiFringeRect& r = g_fringe_buf[i];
-        vgui_fill_rect(api, (int)r.x0, (int)r.y0, (int)r.x1, (int)r.y1, r.col);
+static void vgui_build_corner_rgba(uint8_t* out_rgba, int sz, int corner_idx, int is_ring) {
+    for (int y = 0; y < sz; ++y) {
+        for (int x = 0; x < sz; ++x) {
+            float fx = (corner_idx & 1) ? ((float)x + 0.5f) : ((float)sz - ((float)x + 0.5f));
+            float fy = (corner_idx & 2) ? ((float)y + 0.5f) : ((float)sz - ((float)y + 0.5f));
+            float d  = sqrtf(fx * fx + fy * fy);
+            float cov = 0.0f;
+            float r = (float)sz - 0.5f;
+            if (!is_ring) {
+                cov = (r + 0.6f) - d;
+            } else {
+                float outer = (r + 0.6f) - d;
+                float inner = d - (r - 1.8f);
+                if (outer < 0.0f) outer = 0.0f;
+                if (inner < 0.0f) inner = 0.0f;
+                cov = (outer < inner) ? outer : inner;
+            }
+            if (cov < 0.0f) cov = 0.0f;
+            if (cov > 1.0f) cov = 1.0f;
+            size_t o = ((size_t)y * (size_t)sz + (size_t)x) * 4u;
+            out_rgba[o + 0] = 255;
+            out_rgba[o + 1] = 255;
+            out_rgba[o + 2] = 255;
+            out_rgba[o + 3] = (uint8_t)(cov * 255.0f + 0.5f);
+        }
     }
-    g_fringe_count = 0;
 }
 
-static bool vgui_draw_cached_glyph(
+static void vgui_ensure_textures(uintptr_t eboot_base, VguiSurfaceApi* api) {
+    fn_vgui_create_tex_t   fn_create   = nullptr;
+    fn_vgui_set_tex_rgba_t fn_set_rgba = nullptr;
+    fn_vgui_set_tex_t      fn_set_tex  = nullptr;
+    fn_vgui_tex_rect_t     fn_tex_rect = nullptr;
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_CREATE_TEXTURE_ID), &fn_create,   sizeof(fn_create));
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_SET_TEX_RGBA), &fn_set_rgba, sizeof(fn_set_rgba));
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_SET_TEX),      &fn_set_tex,  sizeof(fn_set_tex));
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_TEX_RECT),     &fn_tex_rect, sizeof(fn_tex_rect));
+
+    if (!apex_is_valid_ptr((const void*)fn_create) || !apex_is_valid_ptr((const void*)fn_set_rgba) ||
+        !apex_is_valid_ptr((const void*)fn_set_tex) || !apex_is_valid_ptr((const void*)fn_tex_rect)) {
+        return;
+    }
+
+    api->set_tex  = fn_set_tex;
+    api->tex_rect = fn_tex_rect;
+
+    if (!g_tex_init_tried) {
+        g_tex_init_tried = 1;
+        uint8_t cbuf[16 * 16 * 4];
+        bool ok = true;
+        for (int c = 0; c < 4 && ok; ++c) {
+            g_tex_corner_fill[c] = fn_create(api->surf, 1);
+            if (g_tex_corner_fill[c] <= 0) { ok = false; break; }
+            vgui_build_corner_rgba(cbuf, 16, c, 0);
+            fn_set_rgba(api->surf, g_tex_corner_fill[c], cbuf, 16, 16);
+
+            g_tex_corner_ring[c] = fn_create(api->surf, 1);
+            if (g_tex_corner_ring[c] <= 0) { ok = false; break; }
+            vgui_build_corner_rgba(cbuf, 16, c, 1);
+            fn_set_rgba(api->surf, g_tex_corner_ring[c], cbuf, 16, 16);
+        }
+        for (int k = 0; k < 95 && ok; ++k) {
+            g_tex_glyphs[k] = fn_create(api->surf, 1);
+            if (g_tex_glyphs[k] <= 0) { ok = false; break; }
+        }
+        g_tex_ready = ok ? 1 : 0;
+        g_tex_uploaded_font = -1;
+    }
+
+    int target_font = (g_active_font >= 0 && g_active_font < APEX_FONT_COUNT) ? g_active_font : 0;
+    if (g_tex_ready && target_font != APEX_FONT_SYSTEM && g_tex_uploaded_font != target_font && g_atlas_rgba) {
+        int slot = target_font;
+        if (slot == APEX_FONT_PROGGY || !g_fonts[slot]) {
+            // Find matching slot in glyph table for default font
+            for (int i = 0; i < g_glyph_uv_count; ++i) {
+                if (g_fonts[g_glyph_uvs[i].font_slot] == g_fonts[slot]) {
+                    slot = g_glyph_uvs[i].font_slot;
+                    break;
+                }
+            }
+        }
+        uint8_t gbuf[64 * 64 * 4];
+        for (int i = 0; i < g_glyph_uv_count; ++i) {
+            const GlyphUvEntry& ge = g_glyph_uvs[i];
+            if (ge.font_slot != slot) continue;
+            int idx = (int)(unsigned char)ge.ch - 0x20;
+            if (idx <= 0 || idx >= 95 || ge.gw == 0 || ge.gh == 0) continue;
+            for (int dy = 0; dy < (int)ge.gh; ++dy) {
+                const uint8_t* src_row = g_atlas_rgba + ((size_t)(ge.ay0 + dy) * (size_t)g_atlas_w + (size_t)ge.ax0) * 4u;
+                uint8_t*       dst_row = gbuf + (size_t)dy * (size_t)ge.gw * 4u;
+                for (int dx = 0; dx < (int)ge.gw; ++dx) {
+                    dst_row[dx * 4 + 0] = 255;
+                    dst_row[dx * 4 + 1] = 255;
+                    dst_row[dx * 4 + 2] = 255;
+                    dst_row[dx * 4 + 3] = src_row[dx * 4 + 3];
+                }
+            }
+            fn_set_rgba(api->surf, g_tex_glyphs[idx], gbuf, (int)ge.gw, (int)ge.gh);
+        }
+        g_tex_uploaded_font = target_font;
+    }
+}
+
+static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) {
+    uint8_t a = (uint8_t)((s.col >> 24) & 0xFFu);
+    if (a < 8u) return;
+    int ix0 = (int)floorf(s.x0 + 0.5f), iy0 = (int)floorf(s.y0 + 0.5f);
+    int ix1 = (int)floorf(s.x1 + 0.5f), iy1 = (int)floorf(s.y1 + 0.5f);
+    int w = ix1 - ix0, h = iy1 - iy0;
+    if (w <= 0 || h <= 0) return;
+
+    int r = (int)floorf(s.rounding + 0.5f);
+    int max_r = (w < h ? w : h) / 2;
+    if (r > max_r) r = max_r;
+    if (r < 2 || !g_tex_ready || !api->set_tex || !api->tex_rect) {
+        if (s.kind == 0) {
+            vgui_fill_rect(api, ix0, iy0, ix1, iy1, s.col);
+        } else {
+            int t = (int)floorf((s.thickness >= 1.0f ? s.thickness : 1.0f) + 0.5f);
+            vgui_fill_rect(api, ix0, iy0, ix1, iy0 + t, s.col);
+            vgui_fill_rect(api, ix0, iy1 - t, ix1, iy1, s.col);
+            vgui_fill_rect(api, ix0, iy0 + t, ix0 + t, iy1 - t, s.col);
+            vgui_fill_rect(api, ix1 - t, iy0 + t, ix1, iy1 - t, s.col);
+        }
+        return;
+    }
+
+    if (s.kind == 0) {
+        // 3 center/top/bottom filled quads + 4 hardware-filtered AA quarter-circle corners
+        if (iy1 - r > iy0 + r) vgui_fill_rect(api, ix0, iy0 + r, ix1, iy1 - r, s.col);
+        if (ix1 - r > ix0 + r) {
+            vgui_fill_rect(api, ix0 + r, iy0, ix1 - r, iy0 + r, s.col);
+            vgui_fill_rect(api, ix0 + r, iy1 - r, ix1 - r, iy1, s.col);
+        }
+        vgui_set_color(api, s.col);
+        api->set_tex(api->surf, g_tex_corner_fill[0]); api->tex_rect(api->surf, ix0,     iy0,     ix0 + r, iy0 + r);
+        api->set_tex(api->surf, g_tex_corner_fill[1]); api->tex_rect(api->surf, ix1 - r, iy0,     ix1,     iy0 + r);
+        api->set_tex(api->surf, g_tex_corner_fill[2]); api->tex_rect(api->surf, ix0,     iy1 - r, ix0 + r, iy1);
+        api->set_tex(api->surf, g_tex_corner_fill[3]); api->tex_rect(api->surf, ix1 - r, iy1 - r, ix1,     iy1);
+    } else {
+        int t = (int)floorf((s.thickness >= 1.0f ? s.thickness : 1.0f) + 0.5f);
+        if (t < 1) t = 1;
+        if (ix1 - r > ix0 + r) {
+            vgui_fill_rect(api, ix0 + r, iy0,     ix1 - r, iy0 + t, s.col);
+            vgui_fill_rect(api, ix0 + r, iy1 - t, ix1 - r, iy1,     s.col);
+        }
+        if (iy1 - r > iy0 + r) {
+            vgui_fill_rect(api, ix0,     iy0 + r, ix0 + t, iy1 - r, s.col);
+            vgui_fill_rect(api, ix1 - t, iy0 + r, ix1,     iy1 - r, s.col);
+        }
+        vgui_set_color(api, s.col);
+        api->set_tex(api->surf, g_tex_corner_ring[0]); api->tex_rect(api->surf, ix0,     iy0,     ix0 + r, iy0 + r);
+        api->set_tex(api->surf, g_tex_corner_ring[1]); api->tex_rect(api->surf, ix1 - r, iy0,     ix1,     iy0 + r);
+        api->set_tex(api->surf, g_tex_corner_ring[2]); api->tex_rect(api->surf, ix0,     iy1 - r, ix0 + r, iy1);
+        api->set_tex(api->surf, g_tex_corner_ring[3]); api->tex_rect(api->surf, ix1 - r, iy1 - r, ix1,     iy1);
+    }
+}
+
+static bool vgui_draw_textured_glyph_tex(
     VguiSurfaceApi* api,
     int cx0, int cy0, int cx1, int cy1,
     float qx0, float qy0, float qx1, float qy1,
@@ -473,62 +604,26 @@ static bool vgui_draw_cached_glyph(
     uint32_t col_abgr) {
     uint8_t base_a = (uint8_t)((col_abgr >> 24) & 0xFFu);
     if (base_a < 8u) return true;
+    if (!g_tex_ready || !api->set_tex || !api->tex_rect) return false;
 
     int gi = vgui_find_glyph_entry(qu0, qv0, qu1, qv1);
     if (gi < 0) return false;
     const GlyphUvEntry& ge = g_glyph_uvs[gi];
-    if (ge.gw == 0 || ge.gh == 0) return true;
+    int tidx = (int)(unsigned char)ge.ch - 0x20;
+    if (tidx <= 0 || tidx >= 95 || g_tex_glyphs[tidx] <= 0) return true;
 
-    int bx0 = (int)floorf(qx0 + 0.5f);
-    int by0 = (int)floorf(qy0 + 0.5f);
-    float qw = qx1 - qx0;
-    float qh = qy1 - qy0;
-    bool unit_scale = (fabsf(qw - (float)ge.gw) < 0.75f && fabsf(qh - (float)ge.gh) < 0.75f);
-    float sx = unit_scale ? 1.0f : (qw / (float)ge.gw);
-    float sy = unit_scale ? 1.0f : (qh / (float)ge.gh);
+    int ix0 = (int)floorf(qx0 + 0.5f), iy0 = (int)floorf(qy0 + 0.5f);
+    int ix1 = (int)ceilf (qx1 + 0.5f), iy1 = (int)ceilf (qy1 + 0.5f);
+    if (ix1 <= cx0 || ix0 >= cx1 || iy1 <= cy0 || iy0 >= cy1) return true;
 
-    uint8_t fringe_a = (uint8_t)(((uint32_t)base_a * 134u) / 255u);
-    uint32_t fringe_col = ((uint32_t)fringe_a << 24) | (col_abgr & 0x00FFFFFFu);
-    bool allow_fringe = (fringe_a >= 24u) && ((api->rects_drawn + g_fringe_count) < VGUI_FRINGE_RECT_CUTOFF);
-
-    for (uint16_t k = 0; k < ge.span_count; ++k) {
-        const GlyphSpan& sp = g_span_pool[ge.span_start + k];
-        int rx0, rx1, ry0, ry1;
-        if (unit_scale) {
-            rx0 = bx0 + (int)sp.dx0;
-            rx1 = bx0 + (int)sp.dx1;
-            ry0 = by0 + (int)sp.dy;
-            ry1 = ry0 + 1;
-        } else {
-            rx0 = (int)floorf(qx0 + (float)sp.dx0 * sx + 0.5f);
-            rx1 = (int)floorf(qx0 + (float)sp.dx1 * sx + 0.5f);
-            ry0 = (int)floorf(qy0 + (float)sp.dy * sy + 0.5f);
-            ry1 = (int)floorf(qy0 + (float)(sp.dy + 1) * sy + 0.5f);
-            if (rx1 <= rx0) rx1 = rx0 + 1;
-            if (ry1 <= ry0) ry1 = ry0 + 1;
-        }
-        if (rx0 < cx0) rx0 = cx0;
-        if (ry0 < cy0) ry0 = cy0;
-        if (rx1 > cx1) rx1 = cx1;
-        if (ry1 > cy1) ry1 = cy1;
-        if (rx1 <= rx0 || ry1 <= ry0) continue;
-
-        if (sp.tier == 2u) {
-            vgui_fill_rect(api, rx0, ry0, rx1, ry1, col_abgr);
-        } else if (allow_fringe) {
-            if (g_fringe_count >= VGUI_FRINGE_BUF_CAP) {
-                vgui_flush_fringe_rects(api);
-            }
-            if ((api->rects_drawn + g_fringe_count) < VGUI_FRINGE_RECT_CUTOFF) {
-                g_fringe_buf[g_fringe_count++] = VguiFringeRect{
-                    (int16_t)rx0, (int16_t)ry0, (int16_t)rx1, (int16_t)ry1, fringe_col
-                };
-            }
-        }
-    }
+    vgui_set_color(api, col_abgr);
+    api->set_tex(api->surf, g_tex_glyphs[tidx]);
+    api->tex_rect(api->surf, ix0, iy0, ix1, iy1);
     api->texts_drawn++;
     return true;
 }
+
+static void vgui_shape_noop_cb(const ImDrawList*, const ImDrawCmd*) {}
 
 static void vgui_flush_text_run(VguiSurfaceApi* api, VguiTextRun* run) {
     if (run->len <= 0) return;
@@ -747,11 +842,11 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
     uint32_t font_h = (uint32_t)default_font;
     if (font_h == 0) font_h = 19u;
 
-    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text, font_h, 0u, 0, 0u, 0u, fb_w, fb_h };
+    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text, nullptr, nullptr, font_h, 0u, 0, 0u, 0u, fb_w, fb_h };
+    vgui_ensure_textures(eboot_base, &api);
     VguiTextRun run{};
-    g_fringe_count = 0;
     g_backend = APEX_BACKEND_VGUI_SURFACE;
-    snprintf(g_status, sizeof(g_status), "VGUI Active");
+    snprintf(g_status, sizeof(g_status), g_tex_ready ? "VGUI Tex+Font" : "VGUI Active");
 
     ImVec2 wp = ImGui::GetIO().Fonts->TexUvWhitePixel;
 
@@ -761,8 +856,14 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
             const ImDrawCmd& cmd = cl->CmdBuffer[cmd_i];
             if (cmd.UserCallback) {
                 vgui_flush_text_run(&api, &run);
-                vgui_flush_fringe_rects(&api);
-                cmd.UserCallback(cl, &cmd);
+                if (cmd.UserCallback == vgui_shape_noop_cb) {
+                    uintptr_t raw = (uintptr_t)cmd.UserCallbackData;
+                    if (raw > 0 && raw <= (uintptr_t)g_ui_shape_count) {
+                        vgui_draw_rounded_shape(&api, g_ui_shapes[raw - 1]);
+                    }
+                } else {
+                    cmd.UserCallback(cl, &cmd);
+                }
                 continue;
             }
             int cx0 = (int)cmd.ClipRect.x; if (cx0 < 0) cx0 = 0;
@@ -787,7 +888,6 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                                       fabsf(qv0 - wp.y) < 0.004f && fabsf(qv1 - wp.y) < 0.004f);
                         if (white) {
                             vgui_flush_text_run(&api, &run);
-                            vgui_flush_fringe_rects(&api);
                             int rx0 = (int)floorf(qx0 + 0.25f); if (rx0 < cx0) rx0 = cx0;
                             int ry0 = (int)floorf(qy0 + 0.25f); if (ry0 < cy0) ry0 = cy0;
                             int rx1 = (int)ceilf (qx1 - 0.25f); if (rx1 > cx1) rx1 = cx1;
@@ -795,12 +895,10 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                             vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
                         } else if (g_active_font == APEX_FONT_SYSTEM && fn_text) {
                             vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
-                        } else if (!vgui_draw_cached_glyph(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col)) {
-                            if (fn_text) {
-                                vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
-                            } else {
-                                vgui_draw_textured_quad(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
-                            }
+                        } else if (vgui_draw_textured_glyph_tex(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col)) {
+                            // Drawn with 1 GPU textured quad
+                        } else if (fn_text) {
+                            vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
                         }
                         idx += 6;
                         continue;
@@ -808,7 +906,6 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                 }
 
                 vgui_flush_text_run(&api, &run);
-                vgui_flush_fringe_rects(&api);
                 bool white_tri = (fabsf(v0.uv.x - wp.x) < 0.004f && fabsf(v1.uv.x - wp.x) < 0.004f && fabsf(v2.uv.x - wp.x) < 0.004f &&
                                   fabsf(v0.uv.y - wp.y) < 0.004f && fabsf(v1.uv.y - wp.y) < 0.004f && fabsf(v2.uv.y - wp.y) < 0.004f);
                 if (white_tri && api.rects_drawn < VGUI_MAX_RECTS_PER_FRAME) {
@@ -817,7 +914,6 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                 idx += 3;
             }
             vgui_flush_text_run(&api, &run);
-            vgui_flush_fringe_rects(&api);
         }
     }
 
@@ -830,7 +926,7 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
 
     g_vgui_last_rects = api.rects_drawn;
     g_vgui_last_texts = api.texts_drawn;
-    g_vgui_last_apis  = (fn_col ? 1u : 0u) | (fn_rect ? 2u : 0u) | (fn_text ? 4u : 0u);
+    g_vgui_last_apis  = (fn_col ? 1u : 0u) | (fn_rect ? 2u : 0u) | (fn_text ? 4u : 0u) | (g_tex_ready ? 8u : 0u);
 }
 
 void apex_bridge_get_vgui_stats(uint32_t* out_rects, uint32_t* out_texts, uint32_t* out_api_mask) {
@@ -894,7 +990,7 @@ void apex_overlay_rect(float x, float y, float w, float h, uint32_t abgr, float 
 void apex_overlay_circle(float cx, float cy, float radius, uint32_t abgr, int segments, float thickness) {
     if (!g_ready) return;
     if (g_backend == APEX_BACKEND_VGUI_SURFACE) {
-        int segs = (segments >= 8 && segments <= 48) ? segments : 32;
+        int segs = (segments >= 8 && segments <= 24) ? segments : 24;
         float step = 6.2831853f / (float)segs;
         float px = cx + radius, py = cy;
         for (int i = 1; i <= segs; ++i) {
@@ -907,6 +1003,44 @@ void apex_overlay_circle(float cx, float cy, float radius, uint32_t abgr, int se
         return;
     }
     ImGui::GetBackgroundDrawList()->AddCircle(ImVec2(cx, cy), radius, abgr, segments, thickness);
+}
+
+void apex_ui_add_rounded_filled(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding) {
+    ImDrawList* dl = reinterpret_cast<ImDrawList*>(im_draw_list);
+    if (!dl || x1 <= x0 || y1 <= y0) return;
+    if (g_backend != APEX_BACKEND_VGUI_SURFACE || rounding < 1.25f) {
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), abgr, (g_backend != APEX_BACKEND_VGUI_SURFACE) ? rounding : 0.0f);
+        return;
+    }
+    if (g_tex_ready && g_ui_shape_count < VGUI_SHAPE_CAP) {
+        uint32_t idx = g_ui_shape_count++;
+        g_ui_shapes[idx] = VguiShapeCmd{ 0u, x0, y0, x1, y1, abgr, rounding, 1.0f };
+        dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(idx + 1u));
+        return;
+    }
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), abgr, 0.0f);
+}
+
+void apex_ui_add_rounded_outline(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding, float thickness) {
+    ImDrawList* dl = reinterpret_cast<ImDrawList*>(im_draw_list);
+    if (!dl || x1 <= x0 || y1 <= y0) return;
+    if (g_backend != APEX_BACKEND_VGUI_SURFACE) {
+        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), abgr, rounding, 0, thickness);
+        return;
+    }
+    if (g_tex_ready && rounding >= 1.25f && g_ui_shape_count < VGUI_SHAPE_CAP) {
+        uint32_t idx = g_ui_shape_count++;
+        g_ui_shapes[idx] = VguiShapeCmd{ 1u, x0, y0, x1, y1, abgr, rounding, thickness };
+        dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(idx + 1u));
+        return;
+    }
+    float t = (thickness >= 1.0f) ? thickness : 1.0f;
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + t), abgr);
+    dl->AddRectFilled(ImVec2(x0, y1 - t), ImVec2(x1, y1), abgr);
+    if (y1 - t > y0 + t) {
+        dl->AddRectFilled(ImVec2(x0, y0 + t), ImVec2(x0 + t, y1 - t), abgr);
+        dl->AddRectFilled(ImVec2(x1 - t, y0 + t), ImVec2(x1, y1 - t), abgr);
+    }
 }
 
 void apex_overlay_circle_filled(float cx, float cy, float radius, uint32_t abgr, int segments) {

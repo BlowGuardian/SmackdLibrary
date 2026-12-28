@@ -137,106 +137,26 @@ static ImVec2 ui_calc_text_size(const char* text) {
 
 static void draw_ui_rect_filled(ImDrawList* dl, float x0, float y0, float x1, float y1, ImU32 col, float rounding) {
     if (!dl || x1 <= x0 || y1 <= y0) return;
-    if (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE || rounding < 1.25f) {
-        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), col, (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE) ? rounding : 0.0f);
-        return;
-    }
-    int ix0 = (int)floorf(x0 + 0.5f), iy0 = (int)floorf(y0 + 0.5f);
-    int ix1 = (int)floorf(x1 + 0.5f), iy1 = (int)floorf(y1 + 0.5f);
-    int w = ix1 - ix0, h = iy1 - iy0;
-    if (w <= 0 || h <= 0) return;
-    int r = (int)floorf(rounding + 0.5f);
-    int max_r = (w < h ? w : h) / 2;
-    if (r > max_r) r = max_r;
-    if (r < 2) {
-        dl->AddRectFilled(ImVec2((float)ix0, (float)iy0), ImVec2((float)ix1, (float)iy1), col, 0.0f);
-        return;
-    }
-
-    int row = 0;
-    while (row < r) {
-        float dy = (float)r - ((float)row + 0.5f);
-        float dx = sqrtf(fmaxf(0.0f, (float)r * (float)r - dy * dy));
-        int inset = (int)floorf((float)r - dx + 0.5f);
-        if (inset * 2 >= w) inset = (w > 2) ? (w / 2 - 1) : 0;
-        int end_row = row + 1;
-        while (end_row < r) {
-            float dy2 = (float)r - ((float)end_row + 0.5f);
-            float dx2 = sqrtf(fmaxf(0.0f, (float)r * (float)r - dy2 * dy2));
-            int inset2 = (int)floorf((float)r - dx2 + 0.5f);
-            if (inset2 * 2 >= w) inset2 = (w > 2) ? (w / 2 - 1) : 0;
-            if (inset2 != inset) break;
-            end_row++;
-        }
-        int rx0 = ix0 + inset, rx1 = ix1 - inset;
-        if (rx1 > rx0) {
-            dl->AddRectFilled(ImVec2((float)rx0, (float)(iy0 + row)), ImVec2((float)rx1, (float)(iy0 + end_row)), col);
-            dl->AddRectFilled(ImVec2((float)rx0, (float)(iy1 - end_row)), ImVec2((float)rx1, (float)(iy1 - row)), col);
-        }
-        row = end_row;
-    }
-    if (iy1 - r > iy0 + r) {
-        dl->AddRectFilled(ImVec2((float)ix0, (float)(iy0 + r)), ImVec2((float)ix1, (float)(iy1 - r)), col);
-    }
+    apex_ui_add_rounded_filled(dl, x0, y0, x1, y1, (uint32_t)col, rounding);
 }
 
 static void draw_rect_outline(ImDrawList* dl, float x0, float y0, float x1, float y1, ImU32 col, float thickness, float rounding, bool force_flat) {
     if (!dl || x1 <= x0 || y1 <= y0) return;
-    if (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE && !force_flat) {
-        dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col, rounding, 0, thickness);
-        return;
-    }
-    int ix0 = (int)floorf(x0 + 0.5f), iy0 = (int)floorf(y0 + 0.5f);
-    int ix1 = (int)floorf(x1 + 0.5f), iy1 = (int)floorf(y1 + 0.5f);
-    int w = ix1 - ix0, h = iy1 - iy0;
-    if (w <= 0 || h <= 0) return;
-    int t = (int)floorf((thickness >= 1.0f ? thickness : 1.0f) + 0.5f);
-    if (t < 1) t = 1;
-    int r = force_flat ? 0 : (int)floorf(rounding + 0.5f);
-    int max_r = (w < h ? w : h) / 2;
-    if (r > max_r) r = max_r;
-
-    if (r < 2) {
-        dl->AddRectFilled(ImVec2((float)ix0, (float)iy0), ImVec2((float)ix1, (float)(iy0 + t)), col);
-        dl->AddRectFilled(ImVec2((float)ix0, (float)(iy1 - t)), ImVec2((float)ix1, (float)iy1), col);
-        if (iy1 - t > iy0 + t) {
-            dl->AddRectFilled(ImVec2((float)ix0, (float)(iy0 + t)), ImVec2((float)(ix0 + t), (float)(iy1 - t)), col);
-            dl->AddRectFilled(ImVec2((float)(ix1 - t), (float)(iy0 + t)), ImVec2((float)ix1, (float)(iy1 - t)), col);
+    if (force_flat || rounding < 1.25f) {
+        if (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE && !force_flat) {
+            dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col, rounding, 0, thickness);
+            return;
+        }
+        float t = (thickness >= 1.0f) ? thickness : 1.0f;
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + t), col);
+        dl->AddRectFilled(ImVec2(x0, y1 - t), ImVec2(x1, y1), col);
+        if (y1 - t > y0 + t) {
+            dl->AddRectFilled(ImVec2(x0, y0 + t), ImVec2(x0 + t, y1 - t), col);
+            dl->AddRectFilled(ImVec2(x1 - t, y0 + t), ImVec2(x1, y1 - t), col);
         }
         return;
     }
-
-    int r_in = r - t;
-    for (int row = 0; row < r; ++row) {
-        float dy_out = (float)r - ((float)row + 0.5f);
-        int out_in = (int)floorf((float)r - sqrtf(fmaxf(0.0f, (float)r * (float)r - dy_out * dy_out)) + 0.5f);
-        if (row < t) {
-            int cx0 = ix0 + out_in, cx1 = ix1 - out_in;
-            if (cx1 > cx0) {
-                dl->AddRectFilled(ImVec2((float)cx0, (float)(iy0 + row)), ImVec2((float)cx1, (float)(iy0 + row + 1)), col);
-                dl->AddRectFilled(ImVec2((float)cx0, (float)(iy1 - row - 1)), ImVec2((float)cx1, (float)(iy1 - row)), col);
-            }
-        } else {
-            int in_in = r;
-            if (r_in > 0) {
-                float dy_in = (float)r_in - ((float)(row - t) + 0.5f);
-                if (dy_in > 0.0f && dy_in < (float)r_in) {
-                    float dx_in = sqrtf(fmaxf(0.0f, (float)r_in * (float)r_in - dy_in * dy_in));
-                    in_in = (int)floorf((float)r - dx_in + 0.5f);
-                }
-            }
-            if (in_in < out_in + t) in_in = out_in + t;
-            if (in_in > r) in_in = r;
-            dl->AddRectFilled(ImVec2((float)(ix0 + out_in), (float)(iy0 + row)), ImVec2((float)(ix0 + in_in), (float)(iy0 + row + 1)), col);
-            dl->AddRectFilled(ImVec2((float)(ix1 - in_in), (float)(iy0 + row)), ImVec2((float)(ix1 - out_in), (float)(iy0 + row + 1)), col);
-            dl->AddRectFilled(ImVec2((float)(ix0 + out_in), (float)(iy1 - row - 1)), ImVec2((float)(ix0 + in_in), (float)(iy1 - row)), col);
-            dl->AddRectFilled(ImVec2((float)(ix1 - in_in), (float)(iy1 - row - 1)), ImVec2((float)(ix1 - out_in), (float)(iy1 - row)), col);
-        }
-    }
-    if (iy1 - r > iy0 + r) {
-        dl->AddRectFilled(ImVec2((float)ix0, (float)(iy0 + r)), ImVec2((float)(ix0 + t), (float)(iy1 - r)), col);
-        dl->AddRectFilled(ImVec2((float)(ix1 - t), (float)(iy0 + r)), ImVec2((float)ix1, (float)(iy1 - r)), col);
-    }
+    apex_ui_add_rounded_outline(dl, x0, y0, x1, y1, (uint32_t)col, rounding, thickness);
 }
 
 static void on_act_save_cfg(void) {

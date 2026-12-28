@@ -35,6 +35,10 @@ void apex_overlay_circle(float cx, float cy, float radius, uint32_t abgr, int se
 void apex_overlay_circle_filled(float cx, float cy, float radius, uint32_t abgr, int segments);
 void apex_overlay_text(float x, float y, const char* text, uint32_t abgr);
 
+// VGUI hardware-textured rounded corners & outlines
+void apex_ui_add_rounded_filled(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding);
+void apex_ui_add_rounded_outline(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding, float thickness);
+
 const char* apex_bridge_status(void);
 ApexRenderBackend apex_bridge_backend(void);
 
