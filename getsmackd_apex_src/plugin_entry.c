@@ -288,13 +288,13 @@ attr_public int32_t plugin_unload(int32_t argc, const char* argv[]) {
     return 0;
 }
 
-attr_module_hidden int32_t module_start(int64_t argc, const void* args) {
+attr_public int32_t module_start(size_t argc, const void* args) {
     (void)argc;
     (void)args;
     return 0;
 }
 
-attr_module_hidden int32_t module_stop(int64_t argc, const void* args) {
+attr_public int32_t module_stop(size_t argc, const void* args) {
     (void)argc;
     (void)args;
     return 0;

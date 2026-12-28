@@ -37,7 +37,9 @@ jobs:
           cd getsmackd_apex_src
           sed -i 's/\r$//' build.sh fix_prx.py
           sh build.sh
+          readelf -d build/getsmackd_apex.elf | grep NEEDED
           python3 -c "import struct; d=open('build/getsmackd_apex.elf','rb').read(); phoff=struct.unpack('<Q',d[32:40])[0]; phent=struct.unpack('<H',d[54:56])[0]; phnum=struct.unpack('<H',d[56:58])[0]; loads=[struct.unpack('<IIQQQQQQ',d[phoff+i*phent:phoff+(i+1)*phent]) for i in range(phnum) if struct.unpack('<I',d[phoff+i*phent:phoff+i*phent+4])[0]==1]; print('LOAD PH vaddrs:', [hex(x[3]) for x in loads]); assert loads and loads[0][3]==0"
+          python3 -c "d=open('build/getsmackd_apex.prx','rb').read(); assert b'BaOKcng8g88#A#A' in d, 'missing module_start'; assert b'KpDMrPHvt3Q#A#A' in d, 'missing module_stop'; assert b'5TjaJwkLWxE' not in d, 'unexpected bcmp'; print('PRX checks OK: module_start, module_stop present; no bcmp; size=', len(d))"
       - uses: actions/upload-artifact@v4.6.2
         with:
           name: getsmackd_apex

@@ -29,7 +29,7 @@ for var, fn in [
     Path(f"build/{var}.h").write_text("\n".join(out))
 PY
 
-CF="-D__FINAL__=1 --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -I$G_INC -I$T/include -I. -Ibuild"
+CF="-D__FINAL__=1 --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -fno-builtin-bcmp -O2 -I$G_INC -I$T/include -I. -Ibuild"
 CXXF="$CF -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit -I./imgui"
 
 clang $CF -c plugin_entry.c -o build/plugin_entry.o
@@ -48,16 +48,14 @@ clang++ $CXXF -c imgui/imgui_widgets.cpp -o build/imgui_widgets.o
 
 ld.lld -m elf_x86_64 -pie -e _init --no-rosegment --script "$T/link.x" --eh-frame-hdr \
   -L"$T/lib" -L"$G" -L"$G/lib" \
-  "$CRT" \
   build/plugin_entry.o build/apex_config.o build/apex_notify.o build/apex_pad_input.o \
   build/apex_features_combat.o build/apex_features_world.o \
   build/apex_render_bridge.o build/apex_menu_ui.o \
   build/imgui.o build/imgui_draw.o build/imgui_tables.o build/imgui_widgets.o \
-  -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule \
+  -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule "$CRT" \
   -o build/getsmackd_apex.elf
 
 rm -f build/getsmackd_apex.oelf build/getsmackd_apex.prx build/getsmackd_apex.sprx
-"$T/bin/linux/create-fself" -in=build/getsmackd_apex.elf -out=build/getsmackd_apex.oelf --lib=build/getsmackd_apex.prx --paid 0x3800000000000011
-python3 fix_prx.py build/getsmackd_apex.oelf build/getsmackd_apex.prx
+"$T/bin/linux/create-fself" -in=build/getsmackd_apex.elf -out=build/getsmackd_apex.oelf --lib=build/getsmackd_apex.prx -ptype fake --paid 0x3800000000000011
 cp -f build/getsmackd_apex.prx build/getsmackd_apex.sprx
 ls -la build/getsmackd_apex.prx build/getsmackd_apex.sprx
