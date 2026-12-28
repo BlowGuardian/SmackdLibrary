@@ -170,7 +170,8 @@ void Canvas::FillGradRect(int x, int y, int w, int h, int radius, uint32_t color
                 const float cxc = (px < x + radius) ? static_cast<float>(x + radius) - 0.5f : static_cast<float>(x + w - radius) - 0.5f;
                 const float dx = static_cast<float>(px) - cxc;
                 const float dy = static_cast<float>(py) - cyc;
-                cov = std::clamp(static_cast<float>(radius) + 0.5f - std::sqrt(dx * dx + dy * dy), 0.f, 1.f);
+                const float dist = static_cast<float>(std::sqrt(static_cast<float>(dx * dx + dy * dy)));
+                cov = std::clamp(static_cast<float>(radius) + 0.5f - dist, 0.f, 1.f);
                 if (cov <= 0.f) {
                     continue;
                 }

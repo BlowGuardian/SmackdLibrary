@@ -70,15 +70,6 @@ float Pulse(double t, double period) {
     const double p = std::fmod(t, period) / period;
     return static_cast<float>(0.5 - 0.5 * std::cos(p * 6.283185307179586));
 }
-uint32_t Mix(uint32_t a, uint32_t b, float f) {
-    f = Clamp01(f);
-    const int ar = static_cast<int>((a >> 16) & 0xFFu), ag = static_cast<int>((a >> 8) & 0xFFu), ab = static_cast<int>(a & 0xFFu);
-    const int br = static_cast<int>((b >> 16) & 0xFFu), bg = static_cast<int>((b >> 8) & 0xFFu), bb = static_cast<int>(b & 0xFFu);
-    const int r = std::clamp(static_cast<int>(ar + (br - ar) * f), 0, 255);
-    const int g = std::clamp(static_cast<int>(ag + (bg - ag) * f), 0, 255);
-    const int bl = std::clamp(static_cast<int>(ab + (bb - ab) * f), 0, 255);
-    return (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(bl);
-}
 uint8_t A8(float a) { return static_cast<uint8_t>(Clamp01(a) * 255.f + 0.5f); }
 } // namespace anim
 
