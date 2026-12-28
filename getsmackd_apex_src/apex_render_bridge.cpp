@@ -372,7 +372,10 @@ static void vgui_flush_text_run(VguiSurfaceApi* api, VguiTextRun* run) {
             uint8_t b = (uint8_t)((run->col_abgr >> 16) & 0xFFu);
             uint8_t a = (uint8_t)((run->col_abgr >> 24) & 0xFFu);
             if (a >= 8) {
-                api->colored_text(api->surf, api->default_font, 16, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", run->text);
+                int fh = (int)(15.0f * (float)api->fb_h / 1080.0f + 0.5f);
+                if (fh < 12) fh = 12;
+                if (fh > 24) fh = 24;
+                api->colored_text(api->surf, api->default_font, fh, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", run->text);
                 api->texts_drawn++;
             }
         }
@@ -514,14 +517,19 @@ static void vgui_draw_solid_triangle(
     VguiSurfaceApi* api,
     int cx0, int cy0, int cx1, int cy1,
     const ImDrawVert& v0, const ImDrawVert& v1, const ImDrawVert& v2) {
+    if (((v0.col >> 24) & 0xFFu) < 16u) return;
+    int x_min = (int)floorf(fminf(v0.pos.x, fminf(v1.pos.x, v2.pos.x)));
+    int x_max = (int)ceilf (fmaxf(v0.pos.x, fmaxf(v1.pos.x, v2.pos.x)));
     int y_min = (int)floorf(fminf(v0.pos.y, fminf(v1.pos.y, v2.pos.y)));
     int y_max = (int)ceilf (fmaxf(v0.pos.y, fmaxf(v1.pos.y, v2.pos.y)));
+    if (x_max - x_min < 2 || y_max - y_min < 2) return;
     if (y_min < cy0) y_min = cy0;
     if (y_max > cy1) y_max = cy1;
     if (y_min >= y_max) return;
 
+    int step = ((y_max - y_min) > 6) ? 2 : 1;
     const ImVec2 p[3] = { v0.pos, v1.pos, v2.pos };
-    for (int y = y_min; y < y_max; ++y) {
+    for (int y = y_min; y < y_max && api->rects_drawn < VGUI_MAX_RECTS_PER_FRAME; y += step) {
         float sy = (float)y + 0.5f;
         float min_x = 1e9f, max_x = -1e9f;
         int hits = 0;
@@ -538,7 +546,8 @@ static void vgui_draw_solid_triangle(
         if (hits >= 2) {
             int ix0 = (int)floorf(min_x); if (ix0 < cx0) ix0 = cx0;
             int ix1 = (int)ceilf (max_x); if (ix1 > cx1) ix1 = cx1;
-            if (ix1 > ix0) vgui_fill_rect(api, ix0, y, ix1, y + 1, v0.col);
+            int y1  = y + step; if (y1 > y_max) y1 = y_max;
+            if (ix1 > ix0 && y1 > y) vgui_fill_rect(api, ix0, y, ix1, y1, v0.col);
         }
     }
 }
@@ -629,6 +638,13 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
             }
             vgui_flush_text_run(&api, &run);
         }
+    }
+
+    typedef void (*fn_vgui_flush_text_t)(void* surf);
+    fn_vgui_flush_text_t fn_flush = nullptr;
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FLUSH_TEXT), &fn_flush, sizeof(fn_flush));
+    if (apex_is_valid_ptr((const void*)fn_flush)) {
+        fn_flush(surf);
     }
 
     g_vgui_last_rects = api.rects_drawn;

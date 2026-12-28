@@ -40,11 +40,14 @@ static ImVec4 abgr_to_vec4(uint32_t c) {
 
 static void draw_ps_button_icon(ImDrawList* dl, ImVec2 center, float radius, uint32_t btn_bit, ImU32 accent) {
     ImU32 badge_fill = IM_COL32(28, 30, 42, 240);
-    if (btn_bit == APX_PAD_L1 || btn_bit == APX_PAD_R1 || btn_bit == APX_PAD_L2 || btn_bit == APX_PAD_R2) {
-        ImVec2 p0(center.x - radius * 1.4f, center.y - radius * 0.85f);
-        ImVec2 p1(center.x + radius * 1.4f, center.y + radius * 0.85f);
-        dl->AddRectFilled(p0, p1, badge_fill, 5.0f);
-        dl->AddRect(p0, p1, accent, 5.0f, 0, 1.5f);
+    bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
+    if (flat_vgui || btn_bit == APX_PAD_L1 || btn_bit == APX_PAD_R1 || btn_bit == APX_PAD_L2 || btn_bit == APX_PAD_R2) {
+        float w_mul = (btn_bit == APX_PAD_L1 || btn_bit == APX_PAD_R1 || btn_bit == APX_PAD_L2 || btn_bit == APX_PAD_R2) ? 1.4f : 1.0f;
+        float round = flat_vgui ? 0.0f : 5.0f;
+        ImVec2 p0(center.x - radius * w_mul, center.y - radius * 0.85f);
+        ImVec2 p1(center.x + radius * w_mul, center.y + radius * 0.85f);
+        dl->AddRectFilled(p0, p1, badge_fill, round);
+        dl->AddRect(p0, p1, accent, round, 0, 1.0f);
         const char* t = apex_pad_button_short_label(btn_bit);
         ImVec2 ts = ImGui::CalcTextSize(t);
         dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f), IM_COL32(245, 248, 255, 255), t);
@@ -134,8 +137,9 @@ static void draw_startup_bind_banner(uint64_t now_us) {
     float y = 52.0f;
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(16, 17, 26, 228), 10.0f);
-    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), g_apex_colors.accent, 10.0f, 0, 1.3f);
+    float r = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : 10.0f;
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(16, 17, 26, 228), r);
+    dl->AddRect(ImVec2(x, y), ImVec2(x + w, y + h), g_apex_colors.accent, r, 0, 1.0f);
     dl->AddText(ImVec2(x + 12.0f, y + (h - pts.y) * 0.5f), g_apex_colors.text, prefix);
 
     float ix = x + 18.0f + pts.x;
@@ -153,14 +157,15 @@ static void draw_overlay_toasts(uint64_t now_us) {
     if (n <= 0) return;
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
+    float r = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : 7.0f;
     float y = 94.0f;
     for (int i = 0; i < n; ++i) {
         ImVec2 ts = ImGui::CalcTextSize(items[i].text);
         float w = ts.x + 26.0f;
         float h = ts.y + 12.0f;
         float x = g_apex_screen_w - w - 22.0f;
-        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(18, 19, 28, 232), 7.0f);
-        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + 4.0f, y + h), items[i].accent_abgr, 3.0f);
+        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + h), IM_COL32(18, 19, 28, 232), r);
+        dl->AddRectFilled(ImVec2(x, y), ImVec2(x + 4.0f, y + h), items[i].accent_abgr, 0.0f);
         dl->AddText(ImVec2(x + 12.0f, y + 6.0f), IM_COL32(246, 248, 255, 255), items[i].text);
         y += h + 6.0f;
     }
@@ -168,20 +173,25 @@ static void draw_overlay_toasts(uint64_t now_us) {
 
 static void apply_imgui_theme_style(void) {
     ImGuiStyle& st = ImGui::GetStyle();
-    float r_win   = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : 10.0f;
-    float r_child = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : 8.0f;
-    float r_frame = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE) ? 0.0f : 6.0f;
-    st.WindowRounding    = r_win;
-    st.ChildRounding     = r_child;
-    st.FrameRounding     = r_frame;
-    st.GrabRounding      = r_frame;
-    st.AntiAliasedLines  = (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE);
-    st.AntiAliasedFill   = (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE);
-    st.WindowBorderSize  = 1.0f;
-    st.ChildBorderSize   = 1.0f;
-    st.FrameBorderSize   = 1.0f;
-    st.WindowPadding     = ImVec2(14.0f, 12.0f);
-    st.ItemSpacing       = ImVec2(10.0f, 8.0f);
+    bool flat_vgui = (apex_bridge_backend() == APEX_BACKEND_VGUI_SURFACE);
+    float r_win   = flat_vgui ? 0.0f : 10.0f;
+    float r_child = flat_vgui ? 0.0f : 8.0f;
+    float r_frame = flat_vgui ? 0.0f : 6.0f;
+    st.WindowRounding        = r_win;
+    st.ChildRounding         = r_child;
+    st.FrameRounding         = r_frame;
+    st.GrabRounding          = r_frame;
+    st.ScrollbarRounding     = flat_vgui ? 0.0f : 6.0f;
+    st.PopupRounding         = flat_vgui ? 0.0f : 6.0f;
+    st.TabRounding           = flat_vgui ? 0.0f : 4.0f;
+    st.AntiAliasedLines      = !flat_vgui;
+    st.AntiAliasedFill       = !flat_vgui;
+    st.WindowMenuButtonPosition = ImGuiDir_None;
+    st.WindowBorderSize      = 1.0f;
+    st.ChildBorderSize       = 1.0f;
+    st.FrameBorderSize       = 1.0f;
+    st.WindowPadding         = ImVec2(14.0f, 12.0f);
+    st.ItemSpacing           = ImVec2(10.0f, 8.0f);
 
     st.Colors[ImGuiCol_WindowBg]         = abgr_to_vec4(g_apex_colors.bg);
     st.Colors[ImGuiCol_ChildBg]          = abgr_to_vec4(g_apex_colors.card);
@@ -521,7 +531,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     ImGui::SetNextWindowPos(ImVec2((g_apex_screen_w - win_sz.x) * 0.5f, (g_apex_screen_h - win_sz.y) * 0.5f),
                             ImGuiCond_FirstUseEver);
 
-    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar;
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize;
     if (!ImGui::Begin(APEX_FULL_TITLE, nullptr, flags)) {
         ImGui::End();
         return;
