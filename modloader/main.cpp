@@ -122,7 +122,7 @@ const ml::ModFilter kFilters[ml::kModFilterCount] = {
 constexpr const char* kNotifyPluginName = "SmackdNotify.prx";
 
 // Current app version. Must match VERSION in modloader/build.sh and modloader_version.txt.
-constexpr const char* kAppVersion = "01.31";
+constexpr const char* kAppVersion = "01.32";
 
 uint32_t ModeColor(const std::string& mode) {
     if (mode == "story") return pal::kPink;
@@ -730,8 +730,10 @@ void DrawBar(const Pen& p, int x, int y, int w, int h, int pct, uint32_t colA, u
 }
 
 void DrawPanel(const Pen& p, int x, int y, int w, int h, int radius, uint32_t border) {
-    p.RR(x + 8, y + 12, w, h, radius, 0x000000u, 110);
-    p.RR(x, y, w, h, radius, pal::kBg1, 240);
+    // Cheap soft shadow: thin bands below and right of the panel (no full-size blended fill).
+    p.RR(x + 12, y + h - 4, w - 16, 14, 7, 0x000000u, 80);
+    p.RR(x + w - 4, y + 16, 12, h - 28, 6, 0x000000u, 55);
+    p.RR(x, y, w, h, radius, pal::kBg1, 255);
     p.SR(x, y, w, h, radius, 1, border, 255);
     DrawGradStrip(p, x + 28, y, w - 56, 3, pal::kPink, pal::kBlue, anim::Now(), true);
 }
@@ -781,7 +783,7 @@ void DrawModeBadge(const Pen& p, const std::string& mode, int xRight, int y, int
 
 void DrawModHeader(const Pen& p, const Ui& ui, double t) {
     DrawGradStrip(p, 0, 0, 1920, 6, pal::kPink, pal::kBlue, t, true);
-    p.Rect(0, 6, 1920, 130, pal::kBg1, 240);
+    p.Rect(0, 6, 1920, 130, pal::kBg1, 255);
     p.Rect(0, 136, 1920, 1, pal::kBorder, 255);
 
     const float pul = anim::Pulse(t, 3.0);
@@ -1258,7 +1260,7 @@ void DrawUi(Canvas& c, const Ui& ui) {
     if (!ui.status.empty()) {
         const float a = anim::EaseOut(anim::Clamp01(static_cast<float>(anim::Since(ui.tStatusUs) / 0.25)));
         Pen sp{c, static_cast<int>((1.f - a) * 16.f), anim::A8(0.25f + 0.75f * a)};
-        sp.RR(48, 946, 1824, 52, 14, pal::kBg2, 250);
+        sp.RR(48, 946, 1824, 52, 14, pal::kBg2, 255);
         sp.SR(48, 946, 1824, 52, 14, 1, pal::kBorder, 255);
         sp.RR(58, 956, 6, 32, 3, ui.statusColor, 255);
         sp.Text(ui.status, 82, 979, 20, ui.statusColor, 1760);
@@ -1638,7 +1640,7 @@ int RunModLoader(const SystemAssets& assets) {
 
 int main() {
     smkd::LogInit();
-    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.31 starting");
+    smkd::LogMessage(smkd::LogLevel::Info, "Smackd Mod Loader v01.32 starting");
 
     smkd::SystemAssets assets;
     smkd::PreloadAppAssets("/app0", assets);
