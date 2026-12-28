@@ -1,4 +1,4 @@
-01.03
-SmackdFNLoader_v01.03.pkg
-ffc205e60b00e2dd7b4855fc6c425a7bb8764e07637857504dbd78998c618332
-https://raw.githubusercontent.com/BlowGuardian/SmackdLibrary/main/SmackdFNLoader_v01.03.pkg
+01.04
+SmackdFNLoader_v01.04.pkg
+a9b77c5e70e1166e21d56ee3d65460da5f9e53a706a7a4c06f1d29cbd56af865
+https://raw.githubusercontent.com/BlowGuardian/SmackdLibrary/main/SmackdFNLoader_v01.04.pkg
