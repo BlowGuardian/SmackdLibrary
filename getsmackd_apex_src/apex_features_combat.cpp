@@ -469,6 +469,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         }
     };
 
+    int eff_mode = apex_get_combat_effective_mode();
     if ((eff_mode == 0 && !g_apex.trig_enabled) || wpn.isSpecialAbility) {
         g_trig_state.locked  = false;
         g_locked_ent         = 0;
