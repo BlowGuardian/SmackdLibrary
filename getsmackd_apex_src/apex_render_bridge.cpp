@@ -597,8 +597,22 @@ static void vgui_ensure_textures(uintptr_t eboot_base, VguiSurfaceApi* api) {
                 free(rbuf);
             }
         }
+#ifdef APEX_HAS_PS_ICONS
+        if (ok) {
+            int ps_ok = 1;
+            for (int p = 0; p < APX_PS_ICON_COUNT; ++p) {
+                g_tex_ps_icons[p] = fn_create(api->surf, 1);
+                if (g_tex_ps_icons[p] <= 0) { ps_ok = 0; break; }
+                fn_set_rgba(api->surf, g_tex_ps_icons[p],
+                            kApexPsIconSprites[p].rgba,
+                            (int)kApexPsIconSprites[p].w,
+                            (int)kApexPsIconSprites[p].h);
+            }
+            g_ps_icons_ready = ps_ok;
+        }
+#endif
         g_tex_ready = ok ? 1 : 0;
-        g_tex_uploaded_font = target_font;
+        g_tex_uploaded_font = 0;
     }
     (void)g_tex_uploaded_font;
 }
