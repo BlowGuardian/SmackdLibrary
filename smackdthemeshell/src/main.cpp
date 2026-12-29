@@ -433,13 +433,68 @@ struct ShellTheme {
 
 ShellTheme g_theme{};
 
+uint32_t ParseU32(const char* s) {
+    if (!s) return 0;
+    uint32_t v = 0;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10u + static_cast<uint32_t>(*s - '0');
+        ++s;
+    }
+    return v;
+}
+
+int ParseInt(const char* s) {
+    if (!s) return 0;
+    bool neg = false;
+    if (*s == '-') { neg = true; ++s; }
+    else if (*s == '+') { ++s; }
+    int v = 0;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10 + (*s - '0');
+        ++s;
+    }
+    return neg ? -v : v;
+}
+
+float ParseFloat(const char* s) {
+    if (!s) return 0.0f;
+    bool neg = false;
+    if (*s == '-') { neg = true; ++s; }
+    else if (*s == '+') { ++s; }
+    float v = 0.0f;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10.0f + static_cast<float>(*s - '0');
+        ++s;
+    }
+    if (*s == '.') {
+        ++s;
+        float scale = 0.1f;
+        while (*s >= '0' && *s <= '9') {
+            v += static_cast<float>(*s - '0') * scale;
+            scale *= 0.1f;
+            ++s;
+        }
+    }
+    return neg ? -v : v;
+}
+
 uint32_t ParseHex32(const char* s, uint32_t fallback) {
     if (!s || !*s) return fallback;
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
     else if (s[0] == '#') s += 1;
-    char* end = nullptr;
-    unsigned long v = strtoul(s, &end, 16);
-    return (end && end != s) ? static_cast<uint32_t>(v) : fallback;
+    uint32_t v = 0;
+    int digits = 0;
+    while (*s) {
+        char c = *s++;
+        uint32_t d = 0;
+        if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') d = 10u + static_cast<uint32_t>(c - 'a');
+        else if (c >= 'A' && c <= 'F') d = 10u + static_cast<uint32_t>(c - 'A');
+        else break;
+        v = (v << 4) | d;
+        ++digits;
+    }
+    return digits > 0 ? v : fallback;
 }
 
 int ClampInt(int v, int lo, int hi) {
@@ -486,16 +541,16 @@ bool LoadThemeConfig(ShellTheme& out) {
         const char* k = line;
         const char* v = eq + 1;
 
-        if      (strcmp(k, "revision") == 0)       next.revision = static_cast<uint32_t>(strtoul(v, nullptr, 10));
+        if      (strcmp(k, "revision") == 0)       next.revision = ParseU32(v);
         else if (strcmp(k, "preset_name") == 0)    CopyStr(next.preset_name, sizeof(next.preset_name), v);
-        else if (strcmp(k, "notif_style") == 0)    next.notif_style = ClampInt(atoi(v), 0, 3);
-        else if (strcmp(k, "notif_pos") == 0)      next.notif_pos = ClampInt(atoi(v), 0, 5);
-        else if (strcmp(k, "notif_dur_ms") == 0)   next.notif_dur_ms = ClampInt(atoi(v), 1500, 15000);
-        else if (strcmp(k, "notif_w") == 0)        next.notif_w = ClampInt(atoi(v), 360, 1100);
-        else if (strcmp(k, "notif_h") == 0)        next.notif_h = ClampInt(atoi(v), 64, 220);
-        else if (strcmp(k, "notif_border_w") == 0) next.notif_border_w = ClampInt(atoi(v), 0, 8);
-        else if (strcmp(k, "notif_opacity") == 0)  next.notif_opacity = ClampFloat(static_cast<float>(atof(v)), 0.1f, 1.0f);
-        else if (strcmp(k, "notif_suppress") == 0) next.notif_suppress = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "notif_style") == 0)    next.notif_style = ClampInt(ParseInt(v), 0, 3);
+        else if (strcmp(k, "notif_pos") == 0)      next.notif_pos = ClampInt(ParseInt(v), 0, 5);
+        else if (strcmp(k, "notif_dur_ms") == 0)   next.notif_dur_ms = ClampInt(ParseInt(v), 1500, 15000);
+        else if (strcmp(k, "notif_w") == 0)        next.notif_w = ClampInt(ParseInt(v), 360, 1100);
+        else if (strcmp(k, "notif_h") == 0)        next.notif_h = ClampInt(ParseInt(v), 64, 220);
+        else if (strcmp(k, "notif_border_w") == 0) next.notif_border_w = ClampInt(ParseInt(v), 0, 8);
+        else if (strcmp(k, "notif_opacity") == 0)  next.notif_opacity = ClampFloat(ParseFloat(v), 0.1f, 1.0f);
+        else if (strcmp(k, "notif_suppress") == 0) next.notif_suppress = ParseInt(v) ? 1 : 0;
         else if (strcmp(k, "notif_bg") == 0)       next.notif_bg = ParseHex32(v, next.notif_bg);
         else if (strcmp(k, "notif_border") == 0)   next.notif_border = ParseHex32(v, next.notif_border);
         else if (strcmp(k, "notif_accent") == 0)   next.notif_accent = ParseHex32(v, next.notif_accent);
@@ -503,30 +558,30 @@ bool LoadThemeConfig(ShellTheme& out) {
         else if (strcmp(k, "notif_body_c") == 0)   next.notif_body_c = ParseHex32(v, next.notif_body_c);
         else if (strcmp(k, "notif_badge") == 0)    CopyStr(next.notif_badge, sizeof(next.notif_badge), v);
         else if (strcmp(k, "notif_prefix") == 0)   CopyStr(next.notif_prefix, sizeof(next.notif_prefix), v);
-        else if (strcmp(k, "bar_mode") == 0)       next.bar_mode = ClampInt(atoi(v), 0, 2);
-        else if (strcmp(k, "bar_h") == 0)          next.bar_h = ClampInt(atoi(v), 28, 96);
-        else if (strcmp(k, "bar_opacity") == 0)    next.bar_opacity = ClampFloat(static_cast<float>(atof(v)), 0.1f, 1.0f);
-        else if (strcmp(k, "bar_show_clock") == 0) next.bar_show_clock = atoi(v) ? 1 : 0;
-        else if (strcmp(k, "bar_show_tag") == 0)   next.bar_show_tag = atoi(v) ? 1 : 0;
+        else if (strcmp(k, "bar_mode") == 0)       next.bar_mode = ClampInt(ParseInt(v), 0, 2);
+        else if (strcmp(k, "bar_h") == 0)          next.bar_h = ClampInt(ParseInt(v), 28, 96);
+        else if (strcmp(k, "bar_opacity") == 0)    next.bar_opacity = ClampFloat(ParseFloat(v), 0.1f, 1.0f);
+        else if (strcmp(k, "bar_show_clock") == 0) next.bar_show_clock = ParseInt(v) ? 1 : 0;
+        else if (strcmp(k, "bar_show_tag") == 0)   next.bar_show_tag = ParseInt(v) ? 1 : 0;
         else if (strcmp(k, "bar_bg") == 0)         next.bar_bg = ParseHex32(v, next.bar_bg);
         else if (strcmp(k, "bar_accent") == 0)     next.bar_accent = ParseHex32(v, next.bar_accent);
         else if (strcmp(k, "bar_text") == 0)       next.bar_text = ParseHex32(v, next.bar_text);
         else if (strcmp(k, "bar_left") == 0)       CopyStr(next.bar_left, sizeof(next.bar_left), v);
         else if (strcmp(k, "bar_right") == 0)      CopyStr(next.bar_right, sizeof(next.bar_right), v);
-        else if (strcmp(k, "guide_mode") == 0)     next.guide_mode = ClampInt(atoi(v), 0, 2);
-        else if (strcmp(k, "guide_side") == 0)     next.guide_side = atoi(v) ? 1 : 0;
-        else if (strcmp(k, "guide_w") == 0)        next.guide_w = ClampInt(atoi(v), 320, 680);
+        else if (strcmp(k, "guide_mode") == 0)     next.guide_mode = ClampInt(ParseInt(v), 0, 2);
+        else if (strcmp(k, "guide_side") == 0)     next.guide_side = ParseInt(v) ? 1 : 0;
+        else if (strcmp(k, "guide_w") == 0)        next.guide_w = ClampInt(ParseInt(v), 320, 680);
         else if (strcmp(k, "guide_bg") == 0)       next.guide_bg = ParseHex32(v, next.guide_bg);
         else if (strcmp(k, "guide_border") == 0)   next.guide_border = ParseHex32(v, next.guide_border);
         else if (strcmp(k, "guide_accent") == 0)   next.guide_accent = ParseHex32(v, next.guide_accent);
         else if (strcmp(k, "guide_text") == 0)     next.guide_text = ParseHex32(v, next.guide_text);
         else if (strcmp(k, "guide_title") == 0)    CopyStr(next.guide_title, sizeof(next.guide_title), v);
         else if (strcmp(k, "guide_subtitle") == 0) CopyStr(next.guide_subtitle, sizeof(next.guide_subtitle), v);
-        else if (strcmp(k, "frame_mode") == 0)     next.frame_mode = ClampInt(atoi(v), 0, 2);
-        else if (strcmp(k, "frame_thick") == 0)    next.frame_thick = ClampInt(atoi(v), 1, 16);
+        else if (strcmp(k, "frame_mode") == 0)     next.frame_mode = ClampInt(ParseInt(v), 0, 2);
+        else if (strcmp(k, "frame_thick") == 0)    next.frame_thick = ClampInt(ParseInt(v), 1, 16);
         else if (strcmp(k, "frame_color") == 0)    next.frame_color = ParseHex32(v, next.frame_color);
         else if (strcmp(k, "tint_color") == 0)     next.tint_color = ParseHex32(v, next.tint_color);
-        else if (strcmp(k, "tint_opacity") == 0)   next.tint_opacity = ClampFloat(static_cast<float>(atof(v)), 0.0f, 0.45f);
+        else if (strcmp(k, "tint_opacity") == 0)   next.tint_opacity = ClampFloat(ParseFloat(v), 0.0f, 0.45f);
         else if (strcmp(k, "scene_target") == 0)   CopyStr(next.scene_target, sizeof(next.scene_target), v);
     }
 

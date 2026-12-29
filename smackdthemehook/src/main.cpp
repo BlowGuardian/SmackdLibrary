@@ -164,7 +164,8 @@ void ReadSuppressSetting() {
     buf[n] = '\0';
     const char* p = strstr(buf, "notif_suppress=");
     if (p) {
-        g_suppress_stock = (atoi(p + 15) != 0) ? 1 : 0;
+        const char* v = p + 15;
+        g_suppress_stock = (*v != '0') ? 1 : 0;
     }
 }
 
