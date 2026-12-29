@@ -755,11 +755,11 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
         if (col == 0) {
             *out_title = "Loot ESP & World";
             push({"Loot ESP",          ROW_BOOL,  false, &g_apex.loot_esp_enabled,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
+            push({"Loot Max Dist",     ROW_FLOAT, false, &g_apex.loot_max_dist_m,     15.0f,300.0f,10.0f,0,0,0,nullptr,0,"%.0fm",nullptr,nullptr});
             push({"Item Glow (No LOS)",ROW_BOOL,  true,  &g_apex.loot_glow_no_los,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Loot Rarity Tag",   ROW_BOOL,  false, &g_apex.loot_show_rarity,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Loot Distance",     ROW_BOOL,  false, &g_apex.loot_show_dist,      0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
-            push({"Loot Outline",      ROW_BOOL,  false, &g_apex.loot_outline,        0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
-            push({"Loot Max Dist",     ROW_FLOAT, false, &g_apex.loot_max_dist_m,     20.0f,300.0f,15.0f,0,0,0,nullptr,0,"%.0fm",nullptr,nullptr});
+            push({"Loot Text Shadow",  ROW_BOOL,  false, &g_apex.loot_outline,        0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Rampart Wall Track",ROW_BOOL,  false, &g_apex.rampart_wall_track,  0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
         } else {
             *out_title = "Telemetry & Offsets";
@@ -1421,7 +1421,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
             cur_arr = (g_sel_col == 0) ? left_rows : right_rows;
             if (!g_mouse_active && cur_max > 0) {
                 const MenuRow& sel_r = cur_arr[g_sel_row];
-                if (rising & APX_PAD_CROSS) {
+                if ((rising & APX_PAD_CROSS) && (held & bind) != bind) {
                     if (sel_r.kind == ROW_FLOAT || sel_r.kind == ROW_INT) {
                         g_slider_edit = true;
                     } else {

@@ -66,10 +66,13 @@ static int32_t g_npc_slots[128]{};
 static int32_t g_npc_slot_count        = 0;
 static int32_t g_npc_scan_cursor       = 129;
 static int     g_npc_initial_swept     = 0;
-static int32_t g_loot_slots[128]{};
+static int32_t g_loot_slots[96]{};
+static uintptr_t g_loot_slot_ptrs[96]{};
+static uint8_t g_loot_slot_dbox[96]{};
+static uint8_t g_loot_slot_marked[12292]{};
 static int32_t g_loot_slot_count       = 0;
 static int32_t g_loot_scan_cursor      = 129;
-static int     g_loot_initial_swept    = 0;
+static uint32_t g_loot_sweep_div       = 0;
 
 struct RadarLootBlip {
     ApexVec3 org;
@@ -766,9 +769,9 @@ static void render_radar_widget(uintptr_t eboot_base, uintptr_t local_player, in
         out_y = cy - ry;
     };
 
-    // Draw Loot dots on radar first (compact 4x4 squares = zero scanline triangle bloat)
+    // Draw Loot dots on radar first (compact 4x4 squares = zero scanline triangle bloat; skipped while menu open)
     g_cached_radar_count = 0;
-    if (g_apex.radar_show_loot && g_radar_loot_count > 0) {
+    if (!g_apex.menu_open && g_apex.radar_show_loot && g_radar_loot_count > 0) {
         int32_t lcap = (g_radar_loot_count < 28) ? g_radar_loot_count : 28;
         for (int32_t i = 0; i < lcap; ++i) {
             float px, py;
@@ -905,38 +908,40 @@ static void step_player_esp_and_glow(
         ((uint32_t)(apex_clamp_f32(g_apex.col_glow_vis[1], 0.0f, 1.0f) * 255.0f) << 8) |
         (uint32_t)(apex_clamp_f32(g_apex.col_glow_vis[0], 0.0f, 1.0f) * 255.0f) | 0xFF000000u;
 
-    // Fast chunked extended-slot sweep (129..8192) for Firing Range npc_dummie entities
-    int32_t sweep_end = !g_npc_initial_swept ? 8192 : (g_npc_scan_cursor + 512);
-    if (!g_npc_initial_swept) g_npc_scan_cursor = 129;
-    g_npc_initial_swept = 1;
-    ApexEntitySlot chunk[64]{};
-    for (int32_t cur = g_npc_scan_cursor; cur < sweep_end; cur += 64) {
-        int32_t sidx_base = 129 + ((cur - 129) % (8192 - 129 + 1));
-        int32_t nread = 8192 - sidx_base + 1;
-        if (nread > 64) nread = 64;
-        if (!apex_safe_read((const void*)(list_base + (size_t)sidx_base * sizeof(ApexEntitySlot)), chunk, (size_t)nread * sizeof(ApexEntitySlot))) {
-            continue;
-        }
-        for (int32_t j = 0; j < nread; ++j) {
-            if (!apex_is_valid_ptr((const void*)chunk[j].entityPtr) || chunk[j].entityPtr == local_player) continue;
-            bool is_npc = false;
-            if (!is_player_or_npc(chunk[j].entityPtr, &is_npc) || !is_npc) continue;
-            int32_t sidx = sidx_base + j;
-            bool seen = false;
-            for (int32_t k = 0; k < g_npc_slot_count; ++k) {
-                if (g_npc_slots[k] == sidx) { seen = true; break; }
+    // Staggered extended-slot sweep (129..8192) for Firing Range npc_dummie entities (hitch-free)
+    if (!g_apex.menu_open || !g_npc_initial_swept) {
+        int32_t chunk_sz = g_npc_initial_swept ? 256 : 512;
+        int32_t sweep_end = g_npc_scan_cursor + chunk_sz;
+        ApexEntitySlot chunk[64]{};
+        for (int32_t cur = g_npc_scan_cursor; cur < sweep_end; cur += 64) {
+            int32_t sidx_base = 129 + ((cur - 129) % (8192 - 129 + 1));
+            int32_t nread = 8192 - sidx_base + 1;
+            if (nread > 64) nread = 64;
+            if (!apex_safe_read((const void*)(list_base + (size_t)sidx_base * sizeof(ApexEntitySlot)), chunk, (size_t)nread * sizeof(ApexEntitySlot))) {
+                continue;
             }
-            if (!seen && g_npc_slot_count < 128) {
-                g_npc_slots[g_npc_slot_count++] = sidx;
+            for (int32_t j = 0; j < nread; ++j) {
+                if (!apex_is_valid_ptr((const void*)chunk[j].entityPtr) || chunk[j].entityPtr == local_player) continue;
+                bool is_npc = false;
+                if (!is_player_or_npc(chunk[j].entityPtr, &is_npc) || !is_npc) continue;
+                int32_t sidx = sidx_base + j;
+                bool seen = false;
+                for (int32_t k = 0; k < g_npc_slot_count; ++k) {
+                    if (g_npc_slots[k] == sidx) { seen = true; break; }
+                }
+                if (!seen && g_npc_slot_count < 128) {
+                    g_npc_slots[g_npc_slot_count++] = sidx;
+                }
             }
         }
+        g_npc_scan_cursor = 129 + ((sweep_end - 129) % (8192 - 129 + 1));
+        if (g_npc_scan_cursor < 129 + chunk_sz) g_npc_initial_swept = 1;
     }
-    g_npc_scan_cursor = 129 + ((sweep_end - 129) % (8192 - 129 + 1));
 
     int32_t total_pass = 128 + g_npc_slot_count;
     int32_t tracked = 0;
     int32_t esp_drawn = 0;
-    int32_t esp_cap = g_apex.menu_open ? 4 : 14;
+    int32_t esp_cap = g_apex.menu_open ? 2 : 14;
     static uint8_t kSkelPairs[16][2] = {
         {0, 1}, {1, 2}, {2, 3}, {3, 4},
         {1, 5}, {5, 6}, {6, 7},
@@ -1316,53 +1321,61 @@ static const LootMetaEntry* lookup_loot_meta(uintptr_t eboot_base, uint32_t scri
 }
 
 static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const float* view_proj) {
-    g_radar_loot_count = 0;
+    g_radar_loot_count  = 0;
+    g_cached_loot_count = 0;
     bool need_loot = (g_apex.loot_esp_enabled != 0) ||
                      (g_apex.loot_glow_no_los != 0) ||
-                     (g_apex.radar_enabled != 0 && g_apex.radar_show_loot != 0);
+                     (g_apex.radar_enabled != 0 && g_apex.radar_show_loot != 0 && !g_apex.menu_open);
     if (!need_loot) {
         g_apex_telem.tracked_loot = 0;
         return;
     }
 
     uintptr_t list_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
-    int32_t sweep_end = !g_loot_initial_swept ? 12288 : (g_loot_scan_cursor + 768);
-    if (!g_loot_initial_swept) g_loot_scan_cursor = 129;
-    g_loot_initial_swept = 1;
-    ApexEntitySlot chunk[64]{};
-    for (int32_t cur = g_loot_scan_cursor; cur < sweep_end; cur += 64) {
-        int32_t sidx_base = 129 + ((cur - 129) % (12288 - 129 + 1));
-        int32_t nread = 12288 - sidx_base + 1;
-        if (nread > 64) nread = 64;
-        if (!apex_safe_read((const void*)(list_base + (size_t)sidx_base * sizeof(ApexEntitySlot)), chunk, (size_t)nread * sizeof(ApexEntitySlot))) {
-            continue;
-        }
-        for (int32_t j = 0; j < nread; ++j) {
-            if (!apex_is_valid_ptr((const void*)chunk[j].entityPtr)) continue;
-            char sig[24]{};
-            if (!read_entity_signifier(chunk[j].entityPtr, sig, sizeof(sig))) continue;
-            if (strcmp(sig, "prop_survival") != 0 && strcmp(sig, "prop_death_box") != 0) continue;
-            int32_t sidx = sidx_base + j;
-            bool seen = false;
-            for (int32_t k = 0; k < g_loot_slot_count; ++k) {
-                if (g_loot_slots[k] == sidx) { seen = true; break; }
+
+    // Light staggered discovery sweep (0 sync freeze; skips already-cached slots before signifier read)
+    g_loot_sweep_div++;
+    bool do_sweep = (g_loot_slot_count < 16) || ((g_loot_sweep_div & 1u) == 0u);
+    if (g_apex.menu_open && g_loot_slot_count > 0) do_sweep = ((g_loot_sweep_div & 3u) == 0u);
+    if (do_sweep && g_loot_slot_count < 96) {
+        int32_t chunk_sz  = g_apex.menu_open ? 64 : ((g_loot_slot_count < 16) ? 256 : 192);
+        int32_t sweep_end = g_loot_scan_cursor + chunk_sz;
+        ApexEntitySlot chunk[64]{};
+        for (int32_t cur = g_loot_scan_cursor; cur < sweep_end && g_loot_slot_count < 96; cur += 64) {
+            int32_t sidx_base = 129 + ((cur - 129) % (12288 - 129 + 1));
+            int32_t nread = 12288 - sidx_base + 1;
+            if (nread > 64) nread = 64;
+            if (!apex_safe_read((const void*)(list_base + (size_t)sidx_base * sizeof(ApexEntitySlot)), chunk, (size_t)nread * sizeof(ApexEntitySlot))) {
+                continue;
             }
-            if (!seen && g_loot_slot_count < 128) {
-                g_loot_slots[g_loot_slot_count++] = sidx;
+            for (int32_t j = 0; j < nread && g_loot_slot_count < 96; ++j) {
+                int32_t sidx = sidx_base + j;
+                if (g_loot_slot_marked[sidx]) continue;
+                if (!apex_is_valid_ptr((const void*)chunk[j].entityPtr)) continue;
+                char sig[24]{};
+                if (!read_entity_signifier(chunk[j].entityPtr, sig, sizeof(sig))) continue;
+                bool is_loot = (strcmp(sig, "prop_survival") == 0);
+                bool is_dbox = (!is_loot && strcmp(sig, "prop_death_box") == 0);
+                if (!is_loot && !is_dbox) continue;
+                g_loot_slot_marked[sidx] = 1;
+                g_loot_slots[g_loot_slot_count]      = sidx;
+                g_loot_slot_ptrs[g_loot_slot_count]  = chunk[j].entityPtr;
+                g_loot_slot_dbox[g_loot_slot_count]  = is_dbox ? 1 : 0;
+                g_loot_slot_count++;
             }
         }
+        g_loot_scan_cursor = 129 + ((sweep_end - 129) % (12288 - 129 + 1));
     }
-    g_loot_scan_cursor = 129 + ((sweep_end - 129) % (12288 - 129 + 1));
 
     // Pre-configure rarity HighlightSettings slots (20..24) when Item Glow is ON
     uint8_t loot_ctx[5]{};
     if (g_apex.loot_glow_no_los) {
         static const float kRarityRgb[5][3] = {
-            { 0.90f, 0.92f, 0.96f }, // Common
-            { 0.22f, 0.65f, 1.00f }, // Rare
-            { 0.78f, 0.35f, 0.95f }, // Epic
-            { 1.00f, 0.85f, 0.20f }, // Gold
-            { 1.00f, 0.24f, 0.24f }  // Heirloom
+            { 0.90f, 0.92f, 0.96f },
+            { 0.22f, 0.65f, 1.00f },
+            { 0.78f, 0.35f, 0.95f },
+            { 1.00f, 0.85f, 0.20f },
+            { 1.00f, 0.24f, 0.24f }
         };
         for (int r = 0; r < 5; ++r) {
             loot_ctx[r] = configure_highlight_slot(eboot_base, (uint8_t)(20 + r), 101u, 6u, 48u,
@@ -1370,40 +1383,75 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
         }
     }
 
+    float max_dist_m = apex_clamp_f32(g_apex.loot_max_dist_m, 15.0f, 300.0f);
+    float max_units  = max_dist_m * 39.37f;
+    float max_d2     = max_units * max_units;
+    int32_t max_labels = g_apex.menu_open ? 6 : 14;
+
+    struct LootTagCand {
+        float    dist_m;
+        float    sx, sy;
+        uint32_t col;
+        uint32_t script_int;
+        uint8_t  tier;
+        uint8_t  is_dbox;
+    };
+    LootTagCand cands[16]{};
+    int32_t cand_count = 0;
     int32_t tracked = 0;
-    int32_t labels_drawn = 0;
-    int32_t max_labels = g_apex.menu_open ? 10 : 32;
-    g_cached_loot_count = 0;
+    bool periodic_recheck = ((g_loot_sweep_div & 15u) == 0u);
+
+    auto remove_loot_idx = [&](int32_t k) {
+        g_loot_slot_marked[g_loot_slots[k]] = 0;
+        int32_t last = --g_loot_slot_count;
+        if (k < last) {
+            g_loot_slots[k]     = g_loot_slots[last];
+            g_loot_slot_ptrs[k] = g_loot_slot_ptrs[last];
+            g_loot_slot_dbox[k] = g_loot_slot_dbox[last];
+        }
+    };
+
     for (int32_t k = 0; k < g_loot_slot_count; ++k) {
         int32_t idx = g_loot_slots[k];
         ApexEntitySlot slot{};
         if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot)) ||
             !apex_is_valid_ptr((const void*)slot.entityPtr)) {
-            g_loot_slots[k--] = g_loot_slots[--g_loot_slot_count];
+            remove_loot_idx(k--);
             continue;
         }
         uintptr_t ent = slot.entityPtr;
 
-        char sig[24]{};
-        if (!read_entity_signifier(ent, sig, sizeof(sig))) {
-            g_loot_slots[k--] = g_loot_slots[--g_loot_slot_count];
-            continue;
+        // Validate signifier only when entity pointer changes or on periodic check (saves ~250 safe_reads/tick!)
+        if (ent != g_loot_slot_ptrs[k] || periodic_recheck) {
+            char sig[24]{};
+            if (!read_entity_signifier(ent, sig, sizeof(sig))) {
+                remove_loot_idx(k--);
+                continue;
+            }
+            bool is_loot = (strcmp(sig, "prop_survival") == 0);
+            bool is_dbox = (!is_loot && strcmp(sig, "prop_death_box") == 0);
+            if (!is_loot && !is_dbox) {
+                remove_loot_idx(k--);
+                continue;
+            }
+            g_loot_slot_ptrs[k] = ent;
+            g_loot_slot_dbox[k] = is_dbox ? 1 : 0;
         }
-        bool is_loot = (strcmp(sig, "prop_survival") == 0);
-        bool is_dbox = (!is_loot && strcmp(sig, "prop_death_box") == 0);
-        if (!is_loot && !is_dbox) {
-            g_loot_slots[k--] = g_loot_slots[--g_loot_slot_count];
-            continue;
-        }
+        bool is_dbox = (g_loot_slot_dbox[k] != 0);
+        bool is_loot = !is_dbox;
 
+        // Fast squared-distance cull BEFORE reading script_int / DataTable / W2S
         ApexVec3 org{};
         if (!read_entity_origin(eboot_base, ent, org)) continue;
         float dx = org.x - local_org.x, dy = org.y - local_org.y, dz = org.z - local_org.z;
-        float dist_m = sqrtf(dx * dx + dy * dy + dz * dz) / 39.37f;
-        if (dist_m > g_apex.loot_max_dist_m) continue;
+        float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > max_d2) continue;
+        float dist_m = sqrtf(d2) / 39.37f;
 
         uint32_t script_int = 0;
-        apex_safe_read((const void*)(ent + APX_ENT_SCRIPT_INT), &script_int, sizeof(script_int));
+        if (is_loot) {
+            apex_safe_read((const void*)(ent + APX_ENT_SCRIPT_INT), &script_int, sizeof(script_int));
+        }
         const LootMetaEntry* meta = is_loot ? lookup_loot_meta(eboot_base, script_int) : nullptr;
         uint32_t tier = is_dbox ? 3u : (meta ? (uint32_t)meta->tier : 0u);
         if (!meta && is_loot) {
@@ -1416,7 +1464,7 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
 
         tracked++;
         uint32_t rcol = loot_rarity_color(tier);
-        if (g_radar_loot_count < 64) {
+        if (!g_apex.menu_open && g_radar_loot_count < 64) {
             g_radar_loot_blips[g_radar_loot_count++] = RadarLootBlip{ org, rcol, (uint8_t)tier };
         }
 
@@ -1432,28 +1480,50 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
                                    kRarityRgb[tier][0], kRarityRgb[tier][1], kRarityRgb[tier][2], 3.2f);
         }
 
-        if (g_apex.loot_esp_enabled && view_proj && labels_drawn < max_labels) {
+        if (g_apex.loot_esp_enabled && view_proj) {
             ApexVec2 sp{};
             if (world_to_screen(view_proj, org, sp) &&
-                sp.x >= -120.0f && sp.x <= g_apex_screen_w + 120.0f &&
-                sp.y >= -60.0f  && sp.y <= g_apex_screen_h + 60.0f) {
-                const char* iname = is_dbox ? "Death Box" : (meta ? meta->name : nullptr);
-                char fallback_name[32];
+                sp.x >= -100.0f && sp.x <= g_apex_screen_w + 100.0f &&
+                sp.y >= -40.0f  && sp.y <= g_apex_screen_h + 40.0f) {
+                if (cand_count < max_labels) {
+                    cands[cand_count++] = LootTagCand{ dist_m, sp.x, sp.y, rcol, script_int, (uint8_t)tier, (uint8_t)(is_dbox ? 1 : 0) };
+                } else {
+                    int32_t worst_i = 0;
+                    for (int32_t c = 1; c < cand_count; ++c) {
+                        if (cands[c].dist_m > cands[worst_i].dist_m) worst_i = c;
+                    }
+                    if (dist_m < cands[worst_i].dist_m) {
+                        cands[worst_i] = LootTagCand{ dist_m, sp.x, sp.y, rcol, script_int, (uint8_t)tier, (uint8_t)(is_dbox ? 1 : 0) };
+                    }
+                }
+            }
+        }
+    }
+
+    if (g_apex.loot_esp_enabled) {
+        for (int32_t i = 0; i < cand_count; ++i) {
+            const LootTagCand& tc = cands[i];
+            const char* iname = nullptr;
+            char fallback_name[32];
+            if (tc.is_dbox) {
+                iname = "Death Box";
+            } else {
+                const LootMetaEntry* meta = lookup_loot_meta(eboot_base, tc.script_int);
+                iname = meta ? meta->name : nullptr;
                 if (!iname) {
-                    snprintf(fallback_name, sizeof(fallback_name), "Item #%u", (unsigned)script_int);
+                    snprintf(fallback_name, sizeof(fallback_name), "Item #%u", (unsigned)tc.script_int);
                     iname = fallback_name;
                 }
-                char body[64];
-                if (g_apex.loot_show_dist) snprintf(body, sizeof(body), "%s [%.0fm]", iname, dist_m);
-                else                       snprintf(body, sizeof(body), "%s", iname);
-                const char* rlbl = g_apex.loot_show_rarity ? loot_rarity_short_label(tier) : nullptr;
-                apex_overlay_loot_tag(sp.x, sp.y, rlbl, body, rcol, g_apex.loot_outline);
-                if (g_cached_loot_count < 32) {
-                    CachedLootEntry& ce = g_cached_loot[g_cached_loot_count++];
-                    ce.x = sp.x; ce.y = sp.y; ce.tier = (uint8_t)tier; ce.col = rcol;
-                    snprintf(ce.body, sizeof(ce.body), "%s", body);
-                }
-                labels_drawn++;
+            }
+            char body[64];
+            if (g_apex.loot_show_dist) snprintf(body, sizeof(body), "%s [%.0fm]", iname, tc.dist_m);
+            else                       snprintf(body, sizeof(body), "%s", iname);
+            const char* rlbl = g_apex.loot_show_rarity ? loot_rarity_short_label(tc.tier) : nullptr;
+            apex_overlay_loot_tag(tc.sx, tc.sy, rlbl, body, tc.col, g_apex.loot_outline);
+            if (g_cached_loot_count < 32) {
+                CachedLootEntry& ce = g_cached_loot[g_cached_loot_count++];
+                ce.x = tc.sx; ce.y = tc.sy; ce.tier = tc.tier; ce.col = tc.col;
+                snprintf(ce.body, sizeof(ce.body), "%s", body);
             }
         }
     }
@@ -2087,10 +2157,13 @@ static void replay_hud_and_radar_on_cached_pass(void) {
         apex_overlay_rect(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f, 0xEE000000u, 1.0f, 1);
         apex_overlay_rect(cx - 3.0f, cy - 3.0f, 6.0f, 6.0f, 0xFF38E848u, 1.0f, 1);
     }
-    for (int32_t i = 0; i < g_cached_loot_count; ++i) {
-        const CachedLootEntry& cl = g_cached_loot[i];
-        const char* rlbl = g_apex.loot_show_rarity ? loot_rarity_short_label(cl.tier) : nullptr;
-        apex_overlay_loot_tag(cl.x, cl.y, rlbl, cl.body, cl.col, g_apex.loot_outline);
+    if (g_apex.loot_esp_enabled) {
+        int32_t lcap = g_apex.menu_open ? ((g_cached_loot_count < 6) ? g_cached_loot_count : 6) : g_cached_loot_count;
+        for (int32_t i = 0; i < lcap; ++i) {
+            const CachedLootEntry& cl = g_cached_loot[i];
+            const char* rlbl = g_apex.loot_show_rarity ? loot_rarity_short_label(cl.tier) : nullptr;
+            apex_overlay_loot_tag(cl.x, cl.y, rlbl, cl.body, cl.col, g_apex.loot_outline);
+        }
     }
 }
 

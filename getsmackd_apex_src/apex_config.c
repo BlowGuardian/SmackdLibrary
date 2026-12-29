@@ -271,10 +271,10 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->loot_glow_no_los          = 0;
     out->loot_tier_mask            = 0x1Fu; // All rarities by default (Common..Heirloom)
     out->loot_cat_mask             = 0x3FFu;
-    out->loot_max_dist_m           = 120.0f;
+    out->loot_max_dist_m           = 90.0f;
     out->loot_show_rarity          = 1;
     out->loot_show_dist            = 1;
-    out->loot_outline              = 1;
+    out->loot_outline              = 0;
     out->rampart_wall_track        = 1;
 
     // 05 Radar & HUD Defaults

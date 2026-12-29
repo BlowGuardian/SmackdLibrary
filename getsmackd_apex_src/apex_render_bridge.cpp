@@ -431,6 +431,7 @@ static inline void vgui_fill_rect(VguiSurfaceApi* api, int x0, int y0, int x1, i
     api->rects_drawn++;
     vgui_set_color(api, col_abgr);
     api->filled_rect(api->surf, x0, y0, x1, y1);
+    api->cached_tex = -1;
 }
 
 static int vgui_find_glyph_entry(float u0, float v0, float u1, float v1) {
@@ -664,6 +665,7 @@ static void vgui_draw_hw_line(VguiSurfaceApi* api, float fx0, float fy0, float f
             api->draw_line(api->surf, ix0 + sx, iy0 + sy, ix1 + sx, iy1 + sy);
         }
         api->has_col = 0;
+        api->cached_tex = -1;
         return;
     }
 
@@ -820,6 +822,7 @@ static void vgui_flush_text_run(VguiSurfaceApi* api, VguiTextRun* run) {
                 api->colored_text(api->surf, api->default_font, fh, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", run->text);
                 api->texts_drawn++;
                 api->has_col = 0;
+                api->cached_tex = -1;
             }
         }
     }
@@ -1028,14 +1031,20 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
 
     ImVec2 wp = ImGui::GetIO().Fonts->TexUvWhitePixel;
 
+    typedef void (*fn_vgui_flush_text_t)(void* surf);
+    fn_vgui_flush_text_t fn_flush = nullptr;
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FLUSH_TEXT), &fn_flush, sizeof(fn_flush));
+
     for (int n = 0; n < dd->CmdListsCount; ++n) {
         const ImDrawList* cl = dd->CmdLists[n];
         bool is_bg = (dd->CmdListsCount >= 2 && n < dd->CmdListsCount - 1);
         uint32_t list_rect_start = api.rects_drawn;
         uint32_t list_text_start = api.texts_drawn;
         // Isolate BackgroundDrawList (ESP/Loot/Radar) from ForegroundDrawList (Menu) so ESP never starves menu pages
-        uint32_t list_rect_cap   = is_bg ? (list_rect_start + 560u)  : VGUI_MAX_RECTS_PER_FRAME;
-        uint32_t list_text_cap   = is_bg ? (list_text_start + 420u)  : VGUI_MAX_TEXTS_PER_FRAME;
+        uint32_t bg_rect_budget  = g_apex.menu_open ? 120u : 480u;
+        uint32_t bg_text_budget  = g_apex.menu_open ? 80u  : 240u;
+        uint32_t list_rect_cap   = is_bg ? (list_rect_start + bg_rect_budget) : VGUI_MAX_RECTS_PER_FRAME;
+        uint32_t list_text_cap   = is_bg ? (list_text_start + bg_text_budget) : VGUI_MAX_TEXTS_PER_FRAME;
         if (list_rect_cap > VGUI_MAX_RECTS_PER_FRAME) list_rect_cap = VGUI_MAX_RECTS_PER_FRAME;
         if (list_text_cap > VGUI_MAX_TEXTS_PER_FRAME) list_text_cap = VGUI_MAX_TEXTS_PER_FRAME;
         for (int cmd_i = 0; cmd_i < cl->CmdBuffer.Size; ++cmd_i) {
@@ -1107,11 +1116,16 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
             }
             vgui_flush_text_run(&api, &run);
         }
+        // Flush deferred DrawColoredText right after BackgroundDrawList so world Loot/ESP text always sits UNDER the menu!
+        if (is_bg) {
+            if (apex_is_valid_ptr((const void*)fn_flush)) {
+                fn_flush(surf);
+            }
+            api.has_col = 0;
+            api.cached_tex = -1;
+        }
     }
 
-    typedef void (*fn_vgui_flush_text_t)(void* surf);
-    fn_vgui_flush_text_t fn_flush = nullptr;
-    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FLUSH_TEXT), &fn_flush, sizeof(fn_flush));
     if (apex_is_valid_ptr((const void*)fn_flush)) {
         fn_flush(surf);
     }
@@ -1278,7 +1292,7 @@ void apex_overlay_loot_tag(float x, float y, const char* rarity_lbl, const char*
     if (!g_ready || !text || !text[0]) return;
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
-    char full[96];
+    char full[80];
     if (rarity_lbl && rarity_lbl[0]) {
         snprintf(full, sizeof(full), "[%s] %s", rarity_lbl, text);
     } else {
@@ -1286,21 +1300,15 @@ void apex_overlay_loot_tag(float x, float y, const char* rarity_lbl, const char*
     }
     ImVec2 ts = ImGui::CalcTextSize(full);
     if (g_backend == APEX_BACKEND_VGUI_SURFACE && g_active_font == APEX_FONT_SYSTEM) {
-        ts.x = (float)strlen(full) * 8.6f;
-        ts.y = 16.0f;
+        ts.x = (float)strlen(full) * 8.4f;
+        ts.y = 15.0f;
     }
-    float pad_x = 5.0f, pad_y = 2.0f;
-    float bx0 = floorf(x - ts.x * 0.5f - pad_x);
-    float by0 = floorf(y - ts.y * 0.5f - pad_y);
-    float bx1 = ceilf(bx0 + ts.x + pad_x * 2.0f + 3.0f);
-    float by1 = ceilf(by0 + ts.y + pad_y * 2.0f);
+    float tx = floorf(x - ts.x * 0.5f);
+    float ty = floorf(y - ts.y * 0.5f);
     if (outline) {
-        dl->AddRectFilled(ImVec2(bx0 - 1.0f, by0 - 1.0f), ImVec2(bx1 + 1.0f, by1 + 1.0f), 0xE605060Au);
-        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), 0xC810121Au);
-        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx0 + 3.0f, by1), rarity_abgr);
-        dl->AddText(ImVec2(bx0 + 6.0f + 1.0f, by0 + pad_y + 1.0f), 0xE0000000u, full);
+        dl->AddText(ImVec2(tx + 1.0f, ty + 1.0f), 0xDC000000u, full);
     }
-    dl->AddText(ImVec2(bx0 + 6.0f, by0 + pad_y), rarity_abgr, full);
+    dl->AddText(ImVec2(tx, ty), (rarity_abgr | 0xFF000000u), full);
 }
 
 static int ps_bit_to_icon_slot(uint32_t btn_bit) {
