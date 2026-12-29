@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.17"
+#define APEX_VERSION_STR        "v2.18"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -242,14 +242,16 @@ typedef struct ApexTemplateState {
     float   fps_hud_x;
     float   fps_hud_y;
 
-    // Outlines & Aimbot Keybind State
+    // Outlines, NPC Training & Aimbot Keybind State
     int32_t  esp_text_outline;
     int32_t  esp_skeleton_outline;
     int32_t  aim_bind_mode;      // 0=Keybind Required, 1=L2 or R2 (ADS/Fire), 2=Always On
     uint32_t aim_bind_mask;      // Single button or 2-button combo (default L2)
+    int32_t  esp_npcs;           // Draw NPC / Firing Range Dummies
+    int32_t  aim_npcs;           // Lock Aimbot onto NPC / Firing Range Dummies
 
     // Reserved for future upgrades without breaking profile binary magic
-    int32_t reserved[APEX_CONFIG_EXT_WORDS - 10];
+    int32_t reserved[APEX_CONFIG_EXT_WORDS - 12];
 } ApexTemplateState;
 
 typedef struct ApexPackedColors {

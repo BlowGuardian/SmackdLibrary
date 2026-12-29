@@ -99,7 +99,9 @@ typedef struct ApexEntitySlot {
 #define APX_RVA_CVAR_CL_SHOWFPS         0x06050B78ULL
 #define APX_RVA_THIRDPERSON_CHECK_FN    0x00B20250ULL
 #define APX_RVA_THIRDPERSON_HOOK_FN     0x00B20380ULL
-#define APX_RVA_THIRDPERSON_SLOT_PTR    0x024679E8ULL
+#define APX_RVA_THIRDPERSON_SLOT_PTR    0x01F279E8ULL
+#define APX_RVA_CINPUT_SINGLETON        0x05EB3130ULL
+#define APX_RVA_CINPUT_VTABLE           0x01F278B8ULL
 
 // Interact / Armor Swap / Loot / Heirloom / Engine
 #define APX_RVA_INTERACT_TARGET_ENT     0x05EB3318ULL
@@ -186,6 +188,7 @@ typedef struct ApexEntitySlot {
 #define APX_ENT_VIEWMODEL_HANDLE        0x2E54u
 #define APX_ENT_OBSERVER_MODE           0x367Cu
 #define APX_ENT_OBSERVER_TARGET         0x3688u
+#define APX_ENT_THIRDPERSON_FLAG        0x38CCu
 
 // Weapon Field Offsets
 #define APX_WPN_SKIN_INDEX              0x0E80u

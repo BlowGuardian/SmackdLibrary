@@ -102,7 +102,7 @@ static uintptr_t resolve_entity_slot(uintptr_t eboot_base, uint32_t handle) {
     return slot.entityPtr;
 }
 
-static bool is_targetable_actor(uintptr_t ent) {
+static bool is_targetable_actor(uintptr_t ent, bool* out_is_npc) {
     uintptr_t sig_ptr = 0;
     if (!apex_safe_read((const void*)(ent + APX_ENT_SIGNIFIER_NAME), &sig_ptr, sizeof(sig_ptr)) ||
         !apex_is_valid_ptr((const void*)sig_ptr)) {
@@ -110,7 +110,15 @@ static bool is_targetable_actor(uintptr_t ent) {
     }
     char sig[20]{};
     if (!apex_safe_read((const void*)sig_ptr, sig, sizeof(sig) - 1)) return false;
-    return strcmp(sig, "player") == 0 || strncmp(sig, "npc_", 4) == 0;
+    if (strcmp(sig, "player") == 0) {
+        if (out_is_npc) *out_is_npc = false;
+        return true;
+    }
+    if (strncmp(sig, "npc_", 4) == 0) {
+        if (out_is_npc) *out_is_npc = true;
+        return true;
+    }
+    return false;
 }
 
 static bool is_excluded_ability_weapon(const char* name) {
@@ -410,7 +418,9 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot))) continue;
         uintptr_t ent = slot.entityPtr;
         if (!apex_is_valid_ptr((const void*)ent) || ent == local_player) continue;
-        if (!is_targetable_actor(ent)) continue;
+        bool is_npc = false;
+        if (!is_targetable_actor(ent, &is_npc)) continue;
+        if (is_npc && !g_apex.aim_npcs) continue;
 
         uint8_t life = 1;
         int32_t hp = 0, team = 0, bleed = 0;
@@ -419,7 +429,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         apex_safe_read((const void*)(ent + APX_ENT_TEAM), &team, sizeof(team));
         apex_safe_read((const void*)(ent + APX_ENT_BLEEDOUT_STATE), &bleed, sizeof(bleed));
         if (life != 0 || hp <= 0) continue;
-        if (team == local_team) continue;
+        if (team == local_team && (!is_npc || local_team != 0)) continue;
         if (g_apex.esp_ignore_knocked && bleed > 0) continue;
 
         ApexVec3 org{};

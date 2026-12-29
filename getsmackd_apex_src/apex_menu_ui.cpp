@@ -667,6 +667,7 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
         if (col == 0) {
             *out_title = "Aimbot & Targeting";
             push({"Enable Aimbot",     ROW_BOOL,     false, &g_apex.aim_enabled,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Target NPCs",       ROW_BOOL,     false, &g_apex.aim_npcs,           0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Aim Mode",          ROW_CYCLE,    (g_apex.aim_mode == 2), &g_apex.aim_mode, 0,0,0, 0,0,0, kAimModes, 3, nullptr, nullptr, nullptr});
             push({"Aim Activation",    ROW_CYCLE,    false, &g_apex.aim_bind_mode,      0,0,0, 0,0,0, kAimBinds, 3, nullptr, nullptr, nullptr});
             push({"Aim Keybind",       ROW_AIM_BIND, false, &g_apex.aim_bind_mask,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
@@ -697,6 +698,7 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
         if (col == 0) {
             *out_title = "Player ESP & Crosshair";
             push({"ESP",               ROW_BOOL,  false, &g_apex.esp_enabled,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Draw NPCs",         ROW_BOOL,  false, &g_apex.esp_npcs,           0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Box Style",         ROW_CYCLE, false, &g_apex.esp_box_mode,       0,0,0, 0,0,0, kBoxModes, 3, nullptr, nullptr, nullptr});
             push({"Box Fill",          ROW_BOOL,  false, &g_apex.esp_full_box,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Box Outline",       ROW_BOOL,  false, &g_apex.esp_outlines,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});

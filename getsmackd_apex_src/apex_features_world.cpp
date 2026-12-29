@@ -62,7 +62,7 @@ static int     g_esp_probe_logged      = 0;
 static int     g_esp_probe_matrix_ok   = 0;
 static int     g_esp_probe_actor_ok    = 0;
 static int     g_esp_probe_target_ok   = 0;
-static int32_t g_npc_slots[64]{};
+static int32_t g_npc_slots[128]{};
 static int32_t g_npc_slot_count        = 0;
 static int32_t g_npc_scan_cursor       = 129;
 static int     g_npc_initial_swept     = 0;
@@ -106,6 +106,12 @@ static bool    g_fov_probed     = false;
 static float   g_orig_fov_scale = 1.0f;
 static bool    g_fov_captured   = false;
 static bool    g_fov_logged     = false;
+static uintptr_t g_cvar_tp_ideal    = 0;
+static uintptr_t g_cvar_tp_shoulder = 0;
+static bool    g_tp_probed          = false;
+static bool    g_tp_logged          = false;
+static bool    g_tp_flag_captured   = false;
+static uint8_t g_tp_flag_orig       = 0;
 static char    g_orig_player_name[64];
 static bool    g_name_captured  = false;
 static uint64_t g_name_retry_us = 0;
@@ -381,7 +387,8 @@ static uintptr_t hook_highlight_stub(uintptr_t self) {
     return orig ? orig(self) : 0;
 }
 
-static bool hook_thirdperson_check(uintptr_t ent) {
+static bool hook_thirdperson_check(uintptr_t cinput) {
+    // CInput vtable+0x130 (0x00B20380) resets camera to 1st person; skip it while ThirdPerson is active
     if (g_apex.thirdperson_enabled) {
         if (!g_apex.thirdperson_no_ads || (apex_pad_get_held_mask() & APX_PAD_L2) == 0) {
             return true;
@@ -389,7 +396,7 @@ static bool hook_thirdperson_check(uintptr_t ent) {
     }
     typedef bool (*orig_tp_t)(uintptr_t);
     auto orig = reinterpret_cast<orig_tp_t>(g_vtable_thirdperson.orig);
-    return orig ? orig(ent) : false;
+    return orig ? orig(cinput) : false;
 }
 
 static void draw_crosshair_and_fov(void) {
@@ -582,14 +589,14 @@ static void step_player_esp_and_glow(
         ((uint32_t)(apex_clamp_f32(g_apex.col_glow_vis[1], 0.0f, 1.0f) * 255.0f) << 8) |
         (uint32_t)(apex_clamp_f32(g_apex.col_glow_vis[0], 0.0f, 1.0f) * 255.0f) | 0xFF000000u;
 
-    // Fast chunked extended-slot sweep (129..4096) for Firing Range npc_dummie entities
-    int32_t sweep_end = !g_npc_initial_swept ? 4096 : (g_npc_scan_cursor + 512);
+    // Fast chunked extended-slot sweep (129..8192) for Firing Range npc_dummie entities
+    int32_t sweep_end = !g_npc_initial_swept ? 8192 : (g_npc_scan_cursor + 512);
     if (!g_npc_initial_swept) g_npc_scan_cursor = 129;
     g_npc_initial_swept = 1;
     ApexEntitySlot chunk[64]{};
     for (int32_t cur = g_npc_scan_cursor; cur < sweep_end; cur += 64) {
-        int32_t sidx_base = 129 + ((cur - 129) % (4096 - 129 + 1));
-        int32_t nread = 4096 - sidx_base + 1;
+        int32_t sidx_base = 129 + ((cur - 129) % (8192 - 129 + 1));
+        int32_t nread = 8192 - sidx_base + 1;
         if (nread > 64) nread = 64;
         if (!apex_safe_read((const void*)(list_base + (size_t)sidx_base * sizeof(ApexEntitySlot)), chunk, (size_t)nread * sizeof(ApexEntitySlot))) {
             continue;
@@ -603,12 +610,12 @@ static void step_player_esp_and_glow(
             for (int32_t k = 0; k < g_npc_slot_count; ++k) {
                 if (g_npc_slots[k] == sidx) { seen = true; break; }
             }
-            if (!seen && g_npc_slot_count < 64) {
+            if (!seen && g_npc_slot_count < 128) {
                 g_npc_slots[g_npc_slot_count++] = sidx;
             }
         }
     }
-    g_npc_scan_cursor = 129 + ((sweep_end - 129) % (4096 - 129 + 1));
+    g_npc_scan_cursor = 129 + ((sweep_end - 129) % (8192 - 129 + 1));
 
     int32_t total_pass = 128 + g_npc_slot_count;
     int32_t tracked = 0;
@@ -653,7 +660,8 @@ static void step_player_esp_and_glow(
         apex_safe_read((const void*)(ent + APX_ENT_TEAM), &team, sizeof(team));
         apex_safe_read((const void*)(ent + APX_ENT_BLEEDOUT_STATE), &bleed, sizeof(bleed));
 
-        if (life != 0 || hp <= 0 || (!g_apex.esp_teammates && team == local_team)) {
+        if (life != 0 || hp <= 0 || (is_npc && !g_apex.esp_npcs) ||
+            (!g_apex.esp_teammates && team == local_team && (!is_npc || local_team != 0))) {
             if (idx <= 64) restore_glow_slot(g_glow_backups[idx - 1]);
             continue;
         }
@@ -1205,19 +1213,76 @@ void apex_apply_scene_and_cosmetics_now(void) {
         s_fov_overridden = (g_apex.fov_changer_enabled != 0);
     }
 
-    // ThirdPerson cam_idealdist & shoulderdist ConVars
-    uintptr_t cv_ideal = 0, cv_shoulder = 0;
-    apex_safe_read((const void*)(base + APX_RVA_CVAR_CAM_IDEALDIST), &cv_ideal, sizeof(cv_ideal));
-    apex_safe_read((const void*)(base + APX_RVA_CVAR_SHOULDERDIST), &cv_shoulder, sizeof(cv_shoulder));
-    bool tp_active = g_apex.thirdperson_enabled &&
-                     !(g_apex.thirdperson_no_ads && (apex_pad_get_held_mask() & APX_PAD_L2));
-    if (apex_is_valid_ptr((const void*)cv_ideal)) {
-        float val = tp_active ? g_apex.thirdperson_dist : 0.0f;
-        apex_safe_write_rw((void*)(cv_ideal + 0x48u), &val, sizeof(val));
-    }
-    if (apex_is_valid_ptr((const void*)cv_shoulder)) {
-        float val = tp_active ? g_apex.thirdperson_shoulder : 0.0f;
-        apex_safe_write_rw((void*)(cv_shoulder + 0x48u), &val, sizeof(val));
+    // ThirdPerson via CInput (eboot+0x05EB3130) + CAM_ToThirdPerson/FirstPerson + cam_idealdist/shoulderdist (+0x58)
+    static bool s_tp_overridden = false;
+    bool tp_active = (g_apex.thirdperson_enabled != 0) &&
+                     !(g_apex.thirdperson_no_ads && (apex_pad_get_held_mask() & APX_PAD_L2) != 0);
+    if (tp_active || s_tp_overridden) {
+        if (!g_tp_probed) {
+            g_tp_probed        = true;
+            g_cvar_tp_ideal    = find_convar_by_name(base, "cam_idealdist");
+            g_cvar_tp_shoulder = find_convar_by_name(base, "c_thirdpersonshoulderdist");
+            if (!g_cvar_tp_ideal) {
+                apex_safe_read((const void*)(base + 0x05EA5538ULL), &g_cvar_tp_ideal, sizeof(g_cvar_tp_ideal));
+            }
+            if (!g_cvar_tp_shoulder) {
+                apex_safe_read((const void*)(base + 0x05EA5898ULL), &g_cvar_tp_shoulder, sizeof(g_cvar_tp_shoulder));
+            }
+        }
+
+        uintptr_t fn_set_f = base + APX_RVA_CONVAR_FLOAT_FN;
+        typedef void (*cvar_setf_t)(uintptr_t, float);
+        if (apex_is_valid_ptr((const void*)g_cvar_tp_ideal)) {
+            float val = tp_active ? g_apex.thirdperson_dist : 0.0f;
+            float cur = 0.0f;
+            apex_safe_read((const void*)(g_cvar_tp_ideal + 0x58u), &cur, sizeof(cur));
+            if (fabsf(cur - val) > 0.01f) {
+                if (apex_is_exec_ptr(fn_set_f, base)) reinterpret_cast<cvar_setf_t>(fn_set_f)(g_cvar_tp_ideal, val);
+                apex_safe_write_rw((void*)(g_cvar_tp_ideal + 0x58u), &val, sizeof(val));
+            }
+        }
+        if (apex_is_valid_ptr((const void*)g_cvar_tp_shoulder)) {
+            float val = tp_active ? g_apex.thirdperson_shoulder : 0.0f;
+            float cur = 0.0f;
+            apex_safe_read((const void*)(g_cvar_tp_shoulder + 0x58u), &cur, sizeof(cur));
+            if (fabsf(cur - val) > 0.01f) {
+                if (apex_is_exec_ptr(fn_set_f, base)) reinterpret_cast<cvar_setf_t>(fn_set_f)(g_cvar_tp_shoulder, val);
+                apex_safe_write_rw((void*)(g_cvar_tp_shoulder + 0x58u), &val, sizeof(val));
+            }
+        }
+
+        uintptr_t cinput = base + APX_RVA_CINPUT_SINGLETON;
+        uint8_t cur_tp = 0xFFu;
+        if (apex_safe_read((const void*)(cinput + 0x8Du), &cur_tp, sizeof(cur_tp)) && cur_tp <= 1u) {
+            uint8_t want_tp = tp_active ? 1u : 0u;
+            if (cur_tp != want_tp) {
+                uintptr_t fn_cam = base + (tp_active ? APX_RVA_THIRDPERSON_CHECK_FN : APX_RVA_THIRDPERSON_HOOK_FN);
+                if (apex_is_exec_ptr(fn_cam, base)) {
+                    typedef void (*cam_fn_t)(uintptr_t);
+                    reinterpret_cast<cam_fn_t>(fn_cam)(cinput);
+                }
+            }
+        }
+
+        uintptr_t lp = resolve_local_player(base, nullptr, nullptr);
+        if (lp) {
+            if (!g_tp_flag_captured) {
+                apex_safe_read((const void*)(lp + APX_ENT_THIRDPERSON_FLAG), &g_tp_flag_orig, sizeof(g_tp_flag_orig));
+                g_tp_flag_captured = true;
+            }
+            uint8_t fval = tp_active ? 1u : g_tp_flag_orig;
+            apex_safe_write_rw((void*)(lp + APX_ENT_THIRDPERSON_FLAG), &fval, sizeof(fval));
+        }
+
+        if (!g_tp_logged) {
+            g_tp_logged = true;
+            char tpmsg[128];
+            snprintf(tpmsg, sizeof(tpmsg), "id=0x%llX sh=0x%llX tp_cur=%u act=%d hook=%d",
+                     (unsigned long long)g_cvar_tp_ideal, (unsigned long long)g_cvar_tp_shoulder,
+                     (unsigned)cur_tp, tp_active ? 1 : 0, g_vtable_thirdperson.installed ? 1 : 0);
+            apex_crashlog_step("TP_CVAR_OK", tpmsg);
+        }
+        s_tp_overridden = tp_active;
     }
 
     // Scene LOD ConVar (write value fields via apex_safe_write_rw only; never invoke unverified engine ConVar::SetValue)
@@ -1282,13 +1347,22 @@ int apex_install_game_vtable_hooks(void) {
         }
     }
 
-    uintptr_t* tp_slot = reinterpret_cast<uintptr_t*>(base + APX_RVA_THIRDPERSON_SLOT_PTR);
+    // Hook CInput->vtable[+0x130] (0x01F279E8 -> 0x00B20380 CAM_ToFirstPerson) cleanly
+    uintptr_t tp_slot_rva = APX_RVA_THIRDPERSON_SLOT_PTR;
+    uintptr_t cinput_vt = 0;
+    if (apex_safe_read((const void*)(base + APX_RVA_CINPUT_SINGLETON), &cinput_vt, sizeof(cinput_vt)) &&
+        cinput_vt == (base + APX_RVA_CINPUT_VTABLE)) {
+        tp_slot_rva = APX_RVA_CINPUT_VTABLE + 0x130ULL;
+    }
+    uintptr_t* tp_slot = reinterpret_cast<uintptr_t*>(base + tp_slot_rva);
     uintptr_t tp_orig = 0;
-    if (apex_safe_read(tp_slot, &tp_orig, sizeof(tp_orig)) && apex_is_valid_ptr((const void*)tp_orig)) {
+    if (apex_safe_read(tp_slot, &tp_orig, sizeof(tp_orig)) &&
+        tp_orig == (base + APX_RVA_THIRDPERSON_HOOK_FN)) {
         uintptr_t pg = reinterpret_cast<uintptr_t>(tp_slot) & ~uintptr_t(0x3FFF);
         if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7) == 0) {
             if (cas_uintptr(tp_slot, tp_orig, (uintptr_t)hook_thirdperson_check) == tp_orig) {
                 g_vtable_thirdperson = { tp_slot, tp_orig, (uintptr_t)hook_thirdperson_check, true };
+                apex_crashlog_step("TP_HOOK_OK", "CInput+0x130 hooked");
             }
         }
     }

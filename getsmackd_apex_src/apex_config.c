@@ -186,6 +186,8 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->esp_text_outline          = 1;
     out->esp_skeleton_outline      = 1;
     out->esp_rainbow               = 0;
+    out->esp_npcs                  = 1;
+    out->aim_npcs                  = 1;
 
     memcpy(out->col_accent,     kApexThemes[0].accent,  sizeof(out->col_accent));
     memcpy(out->col_accent2,    kApexThemes[0].accent2, sizeof(out->col_accent2));
