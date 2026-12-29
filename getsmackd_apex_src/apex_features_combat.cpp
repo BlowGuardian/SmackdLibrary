@@ -131,10 +131,12 @@ struct SilentCmdEntry {
 static uintptr_t         g_combat_eboot = 0;
 static CombatVtableHook  g_vt_createmove{};
 static CombatVtableHook  g_vt_writecmd{};
+static CombatVtableHook  g_vt_viewspoof{};
 static volatile int      g_silent_lock  = 0;
 static SilentTargetState g_psilent{};
 static SilentCmdEntry    g_silent_cmds[APX_USERCMD_RING_COUNT]{};
 static int               g_psilent_shot_logged = 0;
+static volatile uint64_t g_psilent_shot_active_us = 0;
 
 static uintptr_t cas_uintptr_combat(uintptr_t* slot, uintptr_t expected, uintptr_t desired) {
     return __sync_val_compare_and_swap(slot, expected, desired);
@@ -312,54 +314,10 @@ static bool build_silent_cmd_fields(
     return true;
 }
 
-typedef void    (*fn_cinput_createmove_t)(void* this_input, int32_t seq_num, float frametime, uint8_t active);
-typedef uint8_t (*fn_cinput_writecmd_t)(void* this_input, int32_t unk_slot, void* buf, int32_t from, int32_t to, uint8_t is_new);
-
-static void hook_cinput_createmove(void* this_input, int32_t seq_num, float frametime, uint8_t active) {
-    fn_cinput_createmove_t orig = reinterpret_cast<fn_cinput_createmove_t>(g_vt_createmove.orig);
-    if (orig) orig(this_input, seq_num, frametime, active);
-
-    uintptr_t base = g_combat_eboot;
-    if (!base || !apex_is_valid_ptr((const void*)base)) return;
-    if (this_input != reinterpret_cast<void*>(base + APX_RVA_CINPUT_SINGLETON)) return;
-    if (seq_num <= 0 || g_apex.menu_open != 0) return;
-
-    uint32_t slot_idx = (uint32_t)seq_num % APX_USERCMD_RING_COUNT;
-    g_silent_cmds[slot_idx].active = 0;
-
-    if (apex_get_combat_effective_mode() != 2) return;
-
-    SilentTargetState st{};
-    while (__sync_lock_test_and_set(&g_silent_lock, 1) != 0) {}
-    st = g_psilent;
-    __sync_lock_release(&g_silent_lock);
-    if (!st.active) return;
-
-    uint64_t now_us = sceKernelGetProcessTime();
-    if (now_us > st.updatedUs && (now_us - st.updatedUs) > 150000ULL) return;
-
-    uintptr_t cmd_ring = 0;
-    if (!apex_safe_read((const void*)(base + APX_RVA_CINPUT_COMMANDS), &cmd_ring, sizeof(cmd_ring)) ||
-        !apex_is_valid_ptr((const void*)cmd_ring)) {
-        return;
-    }
-
-    uintptr_t cmd_ptr = cmd_ring + (uintptr_t)slot_idx * APX_USERCMD_SIZE;
-    int32_t cmd_num = 0;
-    SilentCmdFields orig_f{};
-    if (!read_usercmd_fields(cmd_ptr, &cmd_num, &orig_f) || cmd_num != seq_num) return;
-
-    // Only redirect bullets when actually firing (IN_ATTACK) or Triggerbot fires — never spin view/weapon idle
-    bool shooting = ((orig_f.buttons & 1u) != 0u) || st.forceFire;
-    if (!shooting) return;
-
-    // Gate against un-compensated target angle so weapon recoil punch never drops mid-spray silent shots
-    float dp = apex_norm_angle(st.rawPitch - orig_f.viewangles[0]);
-    float dy = apex_norm_angle(st.rawYaw   - orig_f.viewangles[1]);
-    float max_fov = fmaxf(st.fovDeg, 1.0f) + 18.0f;
-    if (sqrtf(dp * dp + dy * dy) > max_fov) return;
-
-    // Recompute live eye pos, extrapolated projectile lead, and live aimpunch on the simulation tick itself
+static bool compute_live_silent_angles(
+    uintptr_t base, const SilentTargetState& st, uint64_t now_us,
+    float* out_pitch, float* out_yaw) {
+    if (!out_pitch || !out_yaw || !st.active) return false;
     float sil_pitch = st.pitch;
     float sil_yaw   = st.yaw;
     uint32_t lh = 0;
@@ -407,15 +365,71 @@ static void hook_cinput_createmove(void* this_input, int32_t seq_num, float fram
             sil_yaw   = apex_norm_angle(live_ang.y + st.extraOffY - punch_y);
         }
     }
+    *out_pitch = sil_pitch;
+    *out_yaw   = sil_yaw;
+    return true;
+}
+
+typedef void    (*fn_cinput_createmove_t)(void* this_input, int32_t seq_num, float frametime, uint8_t active);
+typedef uint8_t (*fn_cinput_writecmd_t)(void* this_input, int32_t unk_slot, void* buf, int32_t from, int32_t to, uint8_t is_new);
+typedef void    (*fn_view_spoof_t)(void* this_ptr, void* arg_obj, float* out_angles);
+
+static void hook_cinput_createmove(void* this_input, int32_t seq_num, float frametime, uint8_t active) {
+    fn_cinput_createmove_t orig = reinterpret_cast<fn_cinput_createmove_t>(g_vt_createmove.orig);
+    if (orig) orig(this_input, seq_num, frametime, active);
+
+    uintptr_t base = g_combat_eboot;
+    if (!base || !apex_is_valid_ptr((const void*)base)) return;
+    if (this_input != reinterpret_cast<void*>(base + APX_RVA_CINPUT_SINGLETON)) return;
+    if (seq_num <= 0 || g_apex.menu_open != 0) return;
+
+    uint32_t slot_idx = (uint32_t)seq_num % APX_USERCMD_RING_COUNT;
+    g_silent_cmds[slot_idx].active = 0;
+
+    if (apex_get_combat_effective_mode() != 2) return;
+
+    SilentTargetState st{};
+    while (__sync_lock_test_and_set(&g_silent_lock, 1) != 0) {}
+    st = g_psilent;
+    __sync_lock_release(&g_silent_lock);
+    if (!st.active) return;
+
+    uint64_t now_us = sceKernelGetProcessTime();
+    if (now_us > st.updatedUs && (now_us - st.updatedUs) > 150000ULL) return;
+
+    uintptr_t cmd_ring = 0;
+    if (!apex_safe_read((const void*)(base + APX_RVA_CINPUT_COMMANDS), &cmd_ring, sizeof(cmd_ring)) ||
+        !apex_is_valid_ptr((const void*)cmd_ring)) {
+        return;
+    }
+
+    uintptr_t cmd_ptr = cmd_ring + (uintptr_t)slot_idx * APX_USERCMD_SIZE;
+    int32_t cmd_num = 0;
+    SilentCmdFields orig_f{};
+    if (!read_usercmd_fields(cmd_ptr, &cmd_num, &orig_f) || cmd_num != seq_num) return;
+
+    // Only redirect bullets when actually firing (IN_ATTACK) or Triggerbot fires — never spin view/weapon idle
+    bool shooting = ((orig_f.buttons & 1u) != 0u) || st.forceFire;
+    if (!shooting) return;
+
+    // Gate against un-compensated target angle so weapon recoil punch never drops mid-spray silent shots
+    float dp = apex_norm_angle(st.rawPitch - orig_f.viewangles[0]);
+    float dy = apex_norm_angle(st.rawYaw   - orig_f.viewangles[1]);
+    float max_fov = fmaxf(st.fovDeg, 1.0f) + 18.0f;
+    if (sqrtf(dp * dp + dy * dy) > max_fov) return;
+
+    float sil_pitch = st.pitch, sil_yaw = st.yaw;
+    compute_live_silent_angles(base, st, now_us, &sil_pitch, &sil_yaw);
 
     SilentCmdEntry& ent = g_silent_cmds[slot_idx];
     if (!build_silent_cmd_fields(orig_f, seq_num, sil_pitch, sil_yaw, st.forceFire, &ent.silent)) {
         return;
     }
-    ent.orig         = orig_f;
-    ent.orig.hasHash = ent.silent.hasHash;
-    ent.cmdNum       = seq_num;
-    ent.active       = 1;
+    ent.orig                 = orig_f;
+    ent.orig.hasHash         = ent.silent.hasHash;
+    ent.cmdNum               = seq_num;
+    ent.active               = 1;
+    g_psilent_shot_active_us = now_us;
 
     if (!g_vt_writecmd.installed) {
         write_usercmd_fields(cmd_ptr, ent.silent);
@@ -424,9 +438,10 @@ static void hook_cinput_createmove(void* this_input, int32_t seq_num, float fram
     if (!g_psilent_shot_logged) {
         g_psilent_shot_logged = 1;
         char msg[160];
-        snprintf(msg, sizeof(msg), "seq=%d wc=%d h=%u oh=0x%X orig=(%.2f,%.2f) sil=(%.2f,%.2f)",
-                 (int)seq_num, g_vt_writecmd.installed ? 1 : 0, (unsigned)ent.silent.hasHash,
-                 (unsigned)orig_f.hash, orig_f.viewangles[0], orig_f.viewangles[1],
+        snprintf(msg, sizeof(msg), "seq=%d wc=%d vs=%d h=%u oh=0x%X orig=(%.2f,%.2f) sil=(%.2f,%.2f)",
+                 (int)seq_num, g_vt_writecmd.installed ? 1 : 0, g_vt_viewspoof.installed ? 1 : 0,
+                 (unsigned)ent.silent.hasHash, (unsigned)orig_f.hash,
+                 orig_f.viewangles[0], orig_f.viewangles[1],
                  ent.silent.viewangles[0], ent.silent.viewangles[1]);
         apex_crashlog_step("PSILENT_SHOT", msg);
     }
@@ -455,19 +470,95 @@ static uint8_t hook_cinput_writeusercmd(
 
     uintptr_t cmd_ptr = cmd_ring + (uintptr_t)slot_idx * APX_USERCMD_SIZE;
     int32_t cur_num = 0;
-    float   cur_ang[2]{};
-    if (!apex_safe_read((const void*)(cmd_ptr + APX_USERCMD_OFF_NUMBER), &cur_num, sizeof(cur_num)) ||
-        cur_num != to ||
-        !apex_safe_read((const void*)(cmd_ptr + APX_USERCMD_OFF_VIEWANGLES), cur_ang, sizeof(cur_ang)) ||
-        fabsf(apex_norm_angle(cur_ang[0] - ent.orig.viewangles[0])) > 0.25f ||
-        fabsf(apex_norm_angle(cur_ang[1] - ent.orig.viewangles[1])) > 0.25f) {
+    SilentCmdFields cur_f{};
+    if (!read_usercmd_fields(cmd_ptr, &cur_num, &cur_f) || cur_num != to) {
         return orig(this_input, unk_slot, buf, from, to, is_new);
     }
 
-    write_usercmd_fields(cmd_ptr, ent.silent);
+    // Re-snapshot live orig fields (e.g. if right stick moved between CreateMove and WriteUsercmd) so restore never snaps!
+    SilentCmdFields live_sil = ent.silent;
+    if (fabsf(apex_norm_angle(cur_f.viewangles[0] - ent.orig.viewangles[0])) > 0.005f ||
+        fabsf(apex_norm_angle(cur_f.viewangles[1] - ent.orig.viewangles[1])) > 0.005f) {
+        build_silent_cmd_fields(cur_f, to, ent.silent.viewangles[0], ent.silent.viewangles[1],
+                                (ent.silent.buttons & 1u) != 0u, &live_sil);
+        ent.orig         = cur_f;
+        ent.orig.hasHash = live_sil.hasHash;
+        ent.silent       = live_sil;
+    }
+
+    // Also keep delta-compression 'from' command consistent with what was previously sent
+    bool          has_from     = false;
+    uintptr_t     from_ptr     = 0;
+    SilentCmdFields from_restore{};
+    if (from > 0) {
+        uint32_t from_idx = (uint32_t)from % APX_USERCMD_RING_COUNT;
+        const SilentCmdEntry& fent = g_silent_cmds[from_idx];
+        if (fent.active && fent.cmdNum == from) {
+            from_ptr = cmd_ring + (uintptr_t)from_idx * APX_USERCMD_SIZE;
+            int32_t fnum = 0;
+            if (read_usercmd_fields(from_ptr, &fnum, &from_restore) && fnum == from) {
+                from_restore.hasHash = fent.orig.hasHash;
+                write_usercmd_fields(from_ptr, fent.silent);
+                has_from = true;
+            }
+        }
+    }
+
+    write_usercmd_fields(cmd_ptr, live_sil);
     uint8_t rc = orig(this_input, unk_slot, buf, from, to, is_new);
     write_usercmd_fields(cmd_ptr, ent.orig);
+    if (has_from) {
+        write_usercmd_fields(from_ptr, from_restore);
+    }
     return rc;
+}
+
+static void hook_view_spoof(void* this_ptr, void* arg_obj, float* out_angles) {
+    fn_view_spoof_t orig = reinterpret_cast<fn_view_spoof_t>(g_vt_viewspoof.orig);
+    if (orig) orig(this_ptr, arg_obj, out_angles);
+
+    uintptr_t base = g_combat_eboot;
+    if (!base || !out_angles || g_apex.menu_open != 0 || apex_get_combat_effective_mode() != 2) return;
+    if (this_ptr != reinterpret_cast<void*>(base + APX_RVA_VIEW_SPOOF_SINGLETON)) return;
+
+    uintptr_t ret_addr = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    if (ret_addr < base) return;
+    uintptr_t rva = ret_addr - base;
+
+    bool match_a = (rva == APX_RVA_VIEW_SPOOF_RET_A) &&
+                   (reinterpret_cast<uintptr_t>(arg_obj) == (reinterpret_cast<uintptr_t>(out_angles) + 0x10u));
+    bool match_b = (rva == APX_RVA_VIEW_SPOOF_RET_B) &&
+                   (arg_obj == reinterpret_cast<void*>(base + APX_RVA_VIEW_SPOOF_ARG_OBJ)) &&
+                   (out_angles == reinterpret_cast<float*>(base + APX_RVA_VIEW_SPOOF_ARG_OUT));
+    if (!match_a && !match_b) return;
+
+    SilentTargetState st{};
+    while (__sync_lock_test_and_set(&g_silent_lock, 1) != 0) {}
+    st = g_psilent;
+    __sync_lock_release(&g_silent_lock);
+    if (!st.active) return;
+
+    uint64_t now_us = sceKernelGetProcessTime();
+    if (now_us > st.updatedUs && (now_us - st.updatedUs) > 150000ULL) return;
+    bool in_shot = st.forceFire ||
+                   ((apex_pad_get_held_mask() & APX_PAD_R2) != 0u) ||
+                   (now_us >= g_psilent_shot_active_us && (now_us - g_psilent_shot_active_us) <= 45000ULL);
+    if (!in_shot) return;
+
+    float cur[3]{};
+    if (!apex_safe_read(out_angles, cur, sizeof(cur)) ||
+        !apex_is_finite_f32(cur[0]) || !apex_is_finite_f32(cur[1])) {
+        return;
+    }
+    float dp = apex_norm_angle(st.rawPitch - cur[0]);
+    float dy = apex_norm_angle(st.rawYaw   - cur[1]);
+    float max_fov = fmaxf(st.fovDeg, 1.0f) + 18.0f;
+    if (sqrtf(dp * dp + dy * dy) > max_fov) return;
+
+    float sil_p = st.pitch, sil_y = st.yaw;
+    compute_live_silent_angles(base, st, now_us, &sil_p, &sil_y);
+    float spo[3] = { sil_p, sil_y, 0.0f };
+    apex_safe_write_rw(out_angles, spo, sizeof(spo));
 }
 
 static uint32_t xorshift32_hc(uint32_t x) {
@@ -783,7 +874,7 @@ int apex_get_combat_effective_mode(void) {
 
 void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float* view_proj, uint64_t now_us, uint32_t pad_mask) {
     g_combat_eboot = eboot_base;
-    if ((!g_vt_createmove.installed || !g_vt_writecmd.installed) &&
+    if ((!g_vt_createmove.installed || !g_vt_writecmd.installed || !g_vt_viewspoof.installed) &&
         (g_apex_frame_count % 60ULL) == 0ULL && apex_is_valid_ptr((const void*)eboot_base)) {
         apex_install_combat_vtable_hooks(eboot_base);
     }
@@ -1290,18 +1381,25 @@ int apex_install_combat_vtable_hooks(uintptr_t eboot_base) {
         install_slot(g_vt_createmove, APX_RVA_CINPUT_CREATEMOVE_SLOT, APX_RVA_CINPUT_CREATEMOVE_FN, (void*)hook_cinput_createmove);
     }
 
+    uintptr_t view_vt = 0;
+    if (apex_safe_read((const void*)(eboot_base + APX_RVA_VIEW_SPOOF_SINGLETON), &view_vt, sizeof(view_vt)) &&
+        view_vt == (eboot_base + APX_RVA_VIEW_SPOOF_VTABLE)) {
+        install_slot(g_vt_viewspoof, APX_RVA_VIEW_SPOOF_SLOT, APX_RVA_VIEW_SPOOF_FN, (void*)hook_view_spoof);
+    }
+
     char hmsg[64];
-    snprintf(hmsg, sizeof(hmsg), "cm=%d wc=%d",
+    snprintf(hmsg, sizeof(hmsg), "cm=%d wc=%d vs=%d",
              g_vt_createmove.installed ? 1 : 0,
-             g_vt_writecmd.installed ? 1 : 0);
+             g_vt_writecmd.installed ? 1 : 0,
+             g_vt_viewspoof.installed ? 1 : 0);
     apex_crashlog_step("PSILENT_HOOKS", hmsg);
     return (g_vt_createmove.installed) ? 0 : -1;
 }
 
 void apex_remove_combat_vtable_hooks(void) {
     clear_psilent_target();
-    CombatVtableHook* hooks[2] = { &g_vt_createmove, &g_vt_writecmd };
-    for (int i = 0; i < 2; ++i) {
+    CombatVtableHook* hooks[3] = { &g_vt_createmove, &g_vt_writecmd, &g_vt_viewspoof };
+    for (int i = 0; i < 3; ++i) {
         if (hooks[i]->installed && apex_is_valid_ptr(hooks[i]->slot)) {
             uintptr_t pg = reinterpret_cast<uintptr_t>(hooks[i]->slot) & ~uintptr_t(0x3FFF);
             sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7);
