@@ -1774,6 +1774,8 @@ static FrameVmRegion  g_vm_rd_cache[32]{};
 static uint32_t       g_vm_rd_wr = 0;
 static FrameVmRegion  g_vm_wr_cache[16]{};
 static uint32_t       g_vm_wr_wr = 0;
+static FrameVmRegion  g_vm_ex_cache[16]{};
+static uint32_t       g_vm_ex_wr = 0;
 
 void apex_safe_cache_begin_frame(void) {
     while (__sync_lock_test_and_set(&g_vm_cache_lock, 1) != 0) {}
