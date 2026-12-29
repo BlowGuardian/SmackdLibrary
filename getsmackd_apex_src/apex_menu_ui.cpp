@@ -31,7 +31,7 @@ static const char* const kPriority[]   = { "Crosshair", "Distance", "Lowest HP",
 static const char* const kBones[]      = { "Head", "Neck", "Chest", "Stomach", "Pelvis" };
 static const char* const kPredModes[]  = { "Off", "Linear", "Ballistic" };
 static const char* const kBoxModes[]   = { "None", "2D", "Corners" };
-static const char* const kChamsStyles[]= { "Through Wall", "Thermal", "Pulse Scan", "Soft Fill" };
+static const char* const kChamsStyles[]= { "Solid Rig", "Bright Bloom", "Pulse Scan", "Soft Tint" };
 static const char* const kXhairModes[] = { "Off", "Cross", "Circle", "Dot", "Rotate" };
 static const char* const kHeirlooms[]  = {
     "Default", "Wraith", "Bloodhound", "Lifeline", "Pathfinder", "Octane", "Revenant", "Buster", "Hooksword"
@@ -717,8 +717,9 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             push({"Rainbow ESP",       ROW_BOOL,  false, &g_apex.esp_rainbow,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Max Dist",          ROW_FLOAT, false, &g_apex.esp_max_dist_m,     25.0f,600.0f,25.0f,0,0,0,nullptr,0,"%.0fm",nullptr,nullptr});
             push({"Player Glow",       ROW_BOOL,  true,  &g_apex.glow_enabled,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Player Rig Chams",  ROW_BOOL,  true,  &g_apex.chams_enabled,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
-            push({"Chams Style",       ROW_CYCLE, false, &g_apex.chams_style,        0,0,0, 0,0,0, kChamsStyles, 4, nullptr, nullptr, nullptr});
+            push({"Player Rig Chams",  ROW_BOOL,  true,  &g_apex.chams_enabled,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Chams Style",       ROW_CYCLE, false, &g_apex.chams_style,         0,0,0, 0,0,0, kChamsStyles, 4, nullptr, nullptr, nullptr});
+            push({"Chams Thru Walls",  ROW_BOOL,  true,  &g_apex.chams_through_walls, 0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Crosshair",         ROW_CYCLE, false, &g_apex.crosshair_mode,     0,0,0, 0,0,0, kXhairModes, 5, nullptr, nullptr, nullptr});
             push({"Xhair Size",        ROW_FLOAT, false, &g_apex.crosshair_size,     3.0f,20.0f,1.0f, 0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
             push({"2D Radar",          ROW_BOOL,  false, &g_apex.radar_enabled,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});

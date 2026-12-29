@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.24"
+#define APEX_VERSION_STR        "v2.25"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -271,8 +271,9 @@ typedef struct ApexTemplateState {
     float    aim_rcs_pct;        // 0..100%
     uint32_t cfg_mig_flags;      // Bit 0: v2.20 aim defaults initialized
 
-    // Reserved for future upgrades without breaking profile binary magic
-    int32_t reserved[2];
+    // Chams Through Walls toggle + Reserved slot (v2.25)
+    int32_t  chams_through_walls; // 1 = Render Chams through walls (No-LOS)
+    int32_t  reserved[1];
 } ApexTemplateState;
 
 typedef struct ApexPackedColors {

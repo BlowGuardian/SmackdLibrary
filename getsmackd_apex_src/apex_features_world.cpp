@@ -493,14 +493,43 @@ static void restore_all_highlight_settings(void) {
 struct HighlightSlotCache {
     uint8_t funcs[4];
     float   rgb[3];
+    bool    tail_cloned;
     bool    valid;
 };
 static HighlightSlotCache g_hl_slot_cache[256]{};
+static int32_t            g_hl_no_los_tpl_ctx = -2; // -2=unscanned, -1=none, >=0=valid template
+
+static int32_t find_no_los_highlight_template(uintptr_t settings_base, uint32_t max_ctx) {
+    if (g_hl_no_los_tpl_ctx != -2) return g_hl_no_los_tpl_ctx;
+    int32_t best = -1;
+    for (uint32_t i = 1u; i < max_ctx; ++i) {
+        uintptr_t e = settings_base + (size_t)i * 0x34u;
+        uint8_t f[4]{};
+        float params[4]{};
+        if (!apex_safe_read((const void*)e, f, sizeof(f)) ||
+            !apex_safe_read((const void*)(e + 0x10u), params, sizeof(params))) {
+            continue;
+        }
+        if (!apex_is_finite_f32(params[0]) || !apex_is_finite_f32(params[1]) || !apex_is_finite_f32(params[2])) {
+            continue;
+        }
+        if (f[0] == 137u && f[1] == 138u && (f[3] & 0x40u) != 0u) {
+            best = (int32_t)i;
+            break;
+        }
+        if (best < 0 && (f[3] & 0x40u) != 0u && f[0] > 0u && f[1] > 0u) {
+            best = (int32_t)i;
+        }
+    }
+    g_hl_no_los_tpl_ctx = best;
+    return best;
+}
 
 static uint8_t configure_highlight_slot(
     uintptr_t eboot_base, uint8_t raw_ctx,
     uint8_t inside_fn, uint8_t outline_fn, uint8_t radius,
-    float r, float g, float b, float hdr_mult) {
+    float r, float g, float b, float hdr_mult,
+    uint8_t state_bits = 0x40u) {
     uint32_t max_ctx = 64u;
     apex_safe_read((const void*)(eboot_base + 0x067D5B28ULL), &max_ctx, sizeof(max_ctx));
     if (max_ctx < 8u || max_ctx > 255u) max_ctx = 64u;
@@ -511,7 +540,7 @@ static uint8_t configure_highlight_slot(
     float hr = r * hdr_mult, hg = g * hdr_mult, hb = b * hdr_mult;
     HighlightSlotCache& sc = g_hl_slot_cache[ctx];
     if (sc.valid &&
-        sc.funcs[0] == inside_fn && sc.funcs[1] == outline_fn && sc.funcs[2] == radius && sc.funcs[3] == 0x40u &&
+        sc.funcs[0] == inside_fn && sc.funcs[1] == outline_fn && sc.funcs[2] == radius && sc.funcs[3] == state_bits &&
         fabsf(sc.rgb[0] - hr) < 0.05f && fabsf(sc.rgb[1] - hg) < 0.05f && fabsf(sc.rgb[2] - hb) < 0.05f &&
         (g_apex_frame_count & 31u) != 0u) {
         return ctx;
@@ -527,7 +556,20 @@ static uint8_t configure_highlight_slot(
                 g_hl_slot_backups[ctx].captured = true;
             }
         }
-        uint8_t funcs[4] = { inside_fn, outline_fn, radius, 0x40u };
+        if ((state_bits & 0x40u) != 0u && !sc.tail_cloned) {
+            int32_t tpl = find_no_los_highlight_template(settings_base, max_ctx);
+            if (tpl >= 0 && (uint32_t)tpl != (uint32_t)ctx) {
+                uint8_t tail[0x24]{};
+                if (apex_safe_read((const void*)(settings_base + (size_t)tpl * 0x34u + 0x10u), tail, sizeof(tail))) {
+                    apex_safe_write_rw((void*)(entry + 0x10u), tail, sizeof(tail));
+                }
+            } else {
+                const float tail_def[3] = { 1.0f, 1.0f, 1.0f };
+                apex_safe_write_rw((void*)(entry + 0x10u), tail_def, sizeof(tail_def));
+            }
+            sc.tail_cloned = true;
+        }
+        uint8_t funcs[4] = { inside_fn, outline_fn, radius, state_bits };
         float rgb[4]     = { hr, hg, hb, 1.0f };
         apex_safe_write_rw((void*)(entry + 0x00u), funcs, sizeof(funcs));
         apex_safe_write_rw((void*)(entry + 0x04u), rgb,   sizeof(float) * 3u);
@@ -541,13 +583,17 @@ static uint8_t configure_highlight_slot(
 static void apply_highlight_fields(
     uintptr_t eboot_base, uintptr_t ent, uint8_t ctx,
     float r, float g, float b, float hdr_mult) {
-    uint8_t cur_ctx = 0, cur_b8 = 0, cur_b9 = 0;
-    apex_safe_read((const void*)(ent + 0x29Cu), &cur_ctx, 1);
-    apex_safe_read((const void*)(ent + 0x2B8u), &cur_b8,  1);
-    apex_safe_read((const void*)(ent + 0x2B9u), &cur_b9,  1);
+    uint8_t cur_ctx = 0, cur_b8 = 0, cur_b9 = 0, cur_vis = 0, cur_290 = 0;
+    float   cur_dist = 0.0f;
+    apex_safe_read((const void*)(ent + 0x254u), &cur_dist, sizeof(cur_dist));
+    apex_safe_read((const void*)(ent + 0x25Cu), &cur_vis,  1);
+    apex_safe_read((const void*)(ent + 0x290u), &cur_290,  1);
+    apex_safe_read((const void*)(ent + 0x29Cu), &cur_ctx,  1);
+    apex_safe_read((const void*)(ent + 0x2B8u), &cur_b8,   1);
+    apex_safe_read((const void*)(ent + 0x2B9u), &cur_b9,   1);
 
     float hr = r * hdr_mult, hg = g * hdr_mult, hb = b * hdr_mult;
-    if (cur_ctx == ctx && cur_b8 == 1u && cur_b9 == 1u) {
+    if (cur_ctx == ctx && cur_b8 == 1u && cur_b9 == 1u && cur_vis == 1u && cur_290 == 1u && cur_dist >= 20000.0f) {
         float rgb_cur[3]{};
         if (apex_safe_read((const void*)(ent + 0x2BCu), rgb_cur, sizeof(rgb_cur)) &&
             fabsf(rgb_cur[0] - hr) < 0.05f && fabsf(rgb_cur[1] - hg) < 0.05f && fabsf(rgb_cur[2] - hb) < 0.05f) {
@@ -577,7 +623,18 @@ static void apply_highlight_fields(
     apex_safe_read((const void*)(ent + 0x2A5u), &a5, 1);
     a5 &= 0xF0u;
 
-    const float blk_fade[8] = { 1.0f, 1.0f, 1e9f, 1e9f, 1e9f, 1e9f, 2.0f, 2.0f };
+    // Match niggerware (0x58939): populate ent+0x244 from APX_RVA_HIGHLIGHT_CTX_CHECK+0x10 when valid
+    float server_fade_t = 2.0f;
+    uintptr_t ctx_chk_ptr = 0;
+    if (apex_safe_read((const void*)(eboot_base + APX_RVA_HIGHLIGHT_CTX_CHECK), &ctx_chk_ptr, sizeof(ctx_chk_ptr)) &&
+        apex_is_valid_ptr((const void*)ctx_chk_ptr)) {
+        float sv = 0.0f;
+        if (apex_safe_read((const void*)(ctx_chk_ptr + 0x10u), &sv, sizeof(sv)) &&
+            apex_is_finite_f32(sv) && sv >= 0.0f && sv < 1000000.0f) {
+            server_fade_t = sv;
+        }
+    }
+    const float blk_fade[8] = { 1.0f, 1.0f, 1e9f, 1e9f, 1e9f, 1e9f, 2.0f, server_fade_t };
     apex_safe_write_rw((void*)(ent + 0x228u), blk_fade, sizeof(blk_fade));
 
     struct __attribute__((packed)) HlDistBlk {
@@ -640,19 +697,31 @@ static void apply_player_glow_and_chams(uintptr_t eboot_base, uintptr_t ent, boo
                      : (want_chams ? (visible ? g_apex.col_chams_vis : g_apex.col_chams_hid)
                                    : (visible ? g_apex.col_glow_vis  : g_apex.col_glow_hid));
 
-    // Apex verified _no_los_check shader IDs: 137 (0x89) full solid through walls, 138 (0x8A) no-LOS outline
-    static const uint8_t kChamsInsideFn[4] = { 137u, 101u, 109u, 117u };
-    uint8_t inside_fn  = want_chams ? kChamsInsideFn[g_apex.chams_style & 3] : 0u;
-    uint8_t outline_fn = want_glow  ? (uint8_t)(g_apex.glow_outline_fn > 6 ? g_apex.glow_outline_fn : 138u)
-                                    : (want_chams ? 138u : 0u);
-    uint8_t radius     = want_glow  ? (uint8_t)(g_apex.glow_outline_radius > 0 ? g_apex.glow_outline_radius : 64u)
-                                    : 32u;
-    uint8_t raw_ctx    = want_chams ? (knocked ? 58u : (visible ? 56u : 57u))
+    bool thru_walls = want_glow || (want_chams && g_apex.chams_through_walls != 0);
+
+    // Chams styles: 0=Solid Rig, 1=Bright Bloom, 2=Pulse Scan, 3=Soft Tint
+    // When Chams Thru Walls is ON, force no-LOS inside/outline shaders (137/138 + 0x40 afterPostProcess)
+    static const uint8_t kChamsInsideVis[4]  = { 101u, 109u, 117u, 12u };
+    static const uint8_t kChamsInsideThru[4] = { 137u, 137u, 109u, 117u };
+    uint8_t inside_fn  = want_chams
+                       ? (thru_walls ? kChamsInsideThru[g_apex.chams_style & 3]
+                                     : kChamsInsideVis[g_apex.chams_style & 3])
+                       : 0u;
+    uint8_t outline_fn = want_glow
+                       ? (uint8_t)(g_apex.glow_outline_fn > 6 ? g_apex.glow_outline_fn : 138u)
+                       : (thru_walls ? 138u : 0u);
+    uint8_t radius     = want_glow
+                       ? (uint8_t)(g_apex.glow_outline_radius > 0 ? g_apex.glow_outline_radius : 64u)
+                       : (thru_walls ? 64u : 0u);
+    uint8_t state_bits = thru_walls ? 0x40u : 0x00u;
+    uint8_t raw_ctx    = want_chams ? (knocked ? 58u : (thru_walls ? 56u : 57u))
                                     : (knocked ? 61u : (visible ? 59u : 60u));
-    float hdr_mult     = want_chams ? 3.5f : 4.5f;
+    float hdr_mult     = want_chams
+                       ? ((g_apex.chams_style == 1) ? 6.5f : ((g_apex.chams_style == 3) ? 2.5f : 4.2f))
+                       : 4.5f;
 
     uint8_t ctx = configure_highlight_slot(eboot_base, raw_ctx, inside_fn, outline_fn, radius,
-                                           col[0], col[1], col[2], hdr_mult);
+                                           col[0], col[1], col[2], hdr_mult, state_bits);
     apply_highlight_fields(eboot_base, ent, ctx, col[0], col[1], col[2], hdr_mult);
 }
 

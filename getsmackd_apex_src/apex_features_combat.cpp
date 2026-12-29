@@ -94,15 +94,13 @@ static uint32_t xorshift32_hc(uint32_t x) {
 
 static bool trace_ray_visible(uintptr_t eboot_base, uintptr_t local_player, uintptr_t target_ent,
                               const ApexVec3& eye, const ApexVec3& end_pt) {
-    if (g_trace_fail_streak >= 300u) return true; // Safety bypass if game trace unavailable
-
     uintptr_t engine_trace = 0;
     if (!apex_safe_read((const void*)(eboot_base + APX_RVA_ENGINE_TRACE), &engine_trace, sizeof(engine_trace)) ||
         !apex_is_valid_ptr((const void*)engine_trace)) {
-        return true;
+        return false;
     }
 
-    uintptr_t et_vt = 0, trace_fn = 0, f_slot2 = 0, f_slot4 = 0;
+    uintptr_t et_vt = 0, trace_fn = 0, f_slot2 = 0, f_slot6 = 0;
     uintptr_t filter_vt = eboot_base + APX_RVA_TRACE_FILTER_VT;
     if (!apex_safe_read((const void*)engine_trace, &et_vt, sizeof(et_vt)) ||
         et_vt != (eboot_base + APX_RVA_ENGINE_TRACE_VT) ||
@@ -110,9 +108,9 @@ static bool trace_ray_visible(uintptr_t eboot_base, uintptr_t local_player, uint
         trace_fn != (eboot_base + APX_RVA_ENGINE_TRACERAY) ||
         !apex_safe_read((const void*)(filter_vt + 0x10u), &f_slot2, sizeof(f_slot2)) ||
         f_slot2 != (eboot_base + APX_RVA_TRACE_FILTER_SLOT2) ||
-        !apex_safe_read((const void*)(filter_vt + 0x20u), &f_slot4, sizeof(f_slot4)) ||
-        f_slot4 != (eboot_base + APX_RVA_TRACE_FILTER_SLOT4)) {
-        return true;
+        !apex_safe_read((const void*)(filter_vt + 0x30u), &f_slot6, sizeof(f_slot6)) ||
+        f_slot6 != (eboot_base + APX_RVA_TRACE_FILTER_SLOT4)) {
+        return false;
     }
 
     float dx = end_pt.x - eye.x, dy = end_pt.y - eye.y, dz = end_pt.z - eye.z;
@@ -135,8 +133,9 @@ static bool trace_ray_visible(uintptr_t eboot_base, uintptr_t local_player, uint
     memcpy(filter + 0x10, &local_player, sizeof(uintptr_t));
     memcpy(filter + 0x18, &local_player, sizeof(uintptr_t));
 
-    uint32_t neg2_bits = 0xC0000000u;
-    memcpy(trace + 0x30, &neg2_bits, 4);
+    // Match Spec (0x5e4cf..0x5e4da): NaN fraction + allsolid/startsolid=1 before TraceRay
+    uint32_t nan_bits = 0x7FC00000u;
+    memcpy(trace + 0x30, &nan_bits, 4);
     trace[0x38] = 1; // allsolid default until TraceRay writes output
     trace[0x39] = 1; // startsolid default
 
@@ -144,7 +143,7 @@ static bool trace_ray_visible(uintptr_t eboot_base, uintptr_t local_player, uint
     fn_trace_ray_t fn_ray = reinterpret_cast<fn_trace_ray_t>(trace_fn);
     fn_ray(engine_trace, ray, 0x6004081u, filter, trace);
 
-    float frac = -2.0f;
+    float frac = 0.0f;
     uintptr_t hit_ent = 0;
     memcpy(&frac, trace + 0x30, sizeof(frac));
     memcpy(&hit_ent, trace + 0x70, sizeof(hit_ent));
@@ -152,17 +151,11 @@ static bool trace_ray_visible(uintptr_t eboot_base, uintptr_t local_player, uint
     bool startsolid = (trace[0x39] != 0);
 
     if (!apex_is_finite_f32(frac) || frac < 0.0f || frac > 1.0f) {
-        g_trace_fail_streak++;
-        return true; // Fail-open rather than locking aimbot if trace output invalid
+        return false;
     }
-    if (frac <= 0.0001f && hit_ent == 0) {
-        g_trace_fail_streak++;
-    } else {
-        g_trace_fail_streak = 0;
-    }
-
     if (allsolid || startsolid) return false;
-    return (frac >= 0.97f) || (target_ent != 0 && hit_ent == target_ent);
+    g_trace_fail_streak = 0;
+    return (frac >= 0.96f) || (target_ent != 0 && hit_ent == target_ent);
 }
 
 static float median_of_3(float a, float b, float c) {

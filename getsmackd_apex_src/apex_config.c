@@ -265,6 +265,7 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->glow_outline_radius       = 64;
     out->chams_enabled             = 0;
     out->chams_style               = 0;
+    out->chams_through_walls       = 0;
 
     // 04 Loot & World Defaults
     out->loot_esp_enabled          = 0;
