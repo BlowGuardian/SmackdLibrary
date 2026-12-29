@@ -148,6 +148,15 @@ const api = {
         lastFireMs = performance.now() - t0;
         wr8(pa[0], pa[1], saved[0], saved[1]);
         return { ok: true, ms: lastFireMs };
+    },
+
+    dispose() {
+        try { ctxKeep.length = 0; } catch (e) {}
+        leakObj = null; master = null; victim = null; pivotObj = null;
+        marker_arr = null;
+        wired = false; armed = false;
+        setTimeout(function () { try { self.close(); } catch (e) {} }, 0);
+        return true;
     }
 };
 
