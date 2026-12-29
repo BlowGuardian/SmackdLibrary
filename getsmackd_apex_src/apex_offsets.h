@@ -83,6 +83,12 @@ typedef struct ApexEntitySlot {
 #define APX_RVA_HIGHLIGHT_SETTINGS      0x067D5B30ULL
 #define APX_RVA_HIGHLIGHT_VTABLE_PTR    0x01EA8388ULL
 #define APX_RVA_HIGHLIGHT_CTX_CHECK     0x0203C928ULL
+#define APX_RVA_ENGINE_TRACE            0x05784378ULL // IEngineTrace* singleton (verified MAG 0x5b84378 - 0x400000 & SPEC)
+#define APX_RVA_ENGINE_TRACE_VT         0x01E08D40ULL // IEngineTrace expected vtable (verified SPEC 0x5e0df)
+#define APX_RVA_ENGINE_TRACERAY         0x002495C0ULL // IEngineTrace::TraceRay vtable[3] (+0x18) (verified MAG & SPEC)
+#define APX_RVA_TRACE_FILTER_VT         0x01F4D370ULL // CTraceFilterSimple vtable (verified MAG 0x234d370 - 0x400000 & SPEC)
+#define APX_RVA_TRACE_FILTER_SLOT2      0x00DE8B60ULL // CTraceFilterSimple::ShouldHitEntity check (verified SPEC 0x5e129)
+#define APX_RVA_TRACE_FILTER_SLOT4      0x00026A80ULL // CTraceFilterSimple::GetTraceType check (verified SPEC 0x5e154)
 #define APX_RVA_HIGHLIGHT_GLOBAL_FLAG   0x020208C8ULL
 #define APX_RVA_GLOW_APPLY_FN_A         0x00E57A60ULL
 #define APX_RVA_GLOW_APPLY_FN_B         0x017A2FD0ULL

@@ -1022,8 +1022,8 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
         bool is_bg = (dd->CmdListsCount >= 2 && n < dd->CmdListsCount - 1);
         uint32_t list_rect_start = api.rects_drawn;
         uint32_t list_text_start = api.texts_drawn;
-        uint32_t list_rect_cap   = is_bg ? (list_rect_start + 360u)  : VGUI_MAX_RECTS_PER_FRAME;
-        uint32_t list_text_cap   = is_bg ? (list_text_start + 640u)  : VGUI_MAX_TEXTS_PER_FRAME;
+        uint32_t list_rect_cap   = is_bg ? (list_rect_start + 768u)  : VGUI_MAX_RECTS_PER_FRAME;
+        uint32_t list_text_cap   = is_bg ? (list_text_start + 960u)  : VGUI_MAX_TEXTS_PER_FRAME;
         if (list_rect_cap > VGUI_MAX_RECTS_PER_FRAME) list_rect_cap = VGUI_MAX_RECTS_PER_FRAME;
         if (list_text_cap > VGUI_MAX_TEXTS_PER_FRAME) list_text_cap = VGUI_MAX_TEXTS_PER_FRAME;
         for (int cmd_i = 0; cmd_i < cl->CmdBuffer.Size; ++cmd_i) {

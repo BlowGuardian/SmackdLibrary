@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.19"
+#define APEX_VERSION_STR        "v2.20"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -263,8 +263,16 @@ typedef struct ApexTemplateState {
     int32_t  fps_unlock_enabled;
     int32_t  fps_boost_enabled;
 
+    // Aimbot Visibility, Sticky Lock, Hit Chance & Integrated Recoil Comp (v2.20)
+    int32_t  aim_visible_only;
+    int32_t  aim_hitchance_pct;  // 1..100%
+    int32_t  aim_sticky_lock;    // Expand retention FOV while firing/locked
+    int32_t  aim_rcs_enabled;    // Integrated 1:1 recoil comp while locked
+    float    aim_rcs_pct;        // 0..100%
+    uint32_t cfg_mig_flags;      // Bit 0: v2.20 aim defaults initialized
+
     // Reserved for future upgrades without breaking profile binary magic
-    int32_t reserved[8];
+    int32_t reserved[2];
 } ApexTemplateState;
 
 typedef struct ApexPackedColors {

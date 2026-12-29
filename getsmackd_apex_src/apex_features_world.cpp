@@ -1934,13 +1934,13 @@ void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask) {
     uintptr_t dbg_mptr = 0, dbg_vr = 0, dbg_vt = 0, dbg_fn = 0;
     bool has_matrix = resolve_view_proj_matrix(base, view_proj, &vp_src, &dbg_mptr, &dbg_vr, &dbg_vt, &dbg_fn);
 
+    draw_crosshair_and_fov();
     step_spectator_and_hud(base, local_player, g_apex_telem.local_origin);
     step_player_esp_and_glow(base, local_player, local_team, g_apex_telem.local_origin, has_matrix ? view_proj : nullptr);
     step_loot_esp(base, g_apex_telem.local_origin, has_matrix ? view_proj : nullptr);
     render_radar_widget(base, local_player, local_team, g_apex_telem.local_origin);
     step_movement_and_auto_swap(base, local_player, held_pad_mask);
     apex_combat_step(base, local_player, has_matrix ? view_proj : nullptr, now_us, held_pad_mask);
-    draw_crosshair_and_fov();
 
     if (!g_esp_probe_logged || (vp_src != 0 && !g_esp_probe_matrix_ok) ||
         (!g_esp_probe_actor_ok && (g_apex_telem.tracked_players > 0 || g_npc_slot_count > 0))) {

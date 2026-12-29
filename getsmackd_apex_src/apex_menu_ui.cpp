@@ -27,7 +27,7 @@ static const char* const kFontNames[APEX_FONT_COUNT] = {
 };
 static const char* const kAimModes[]   = { "Off", "Normal", "pSilent" };
 static const char* const kAimBinds[]   = { "Keybind", "L2 or R2", "Always On" };
-static const char* const kPriority[]   = { "Crosshair", "Distance", "Lowest HP", "Blend" };
+static const char* const kPriority[]   = { "Crosshair", "Distance", "Lowest HP", "Xhair + Dist" };
 static const char* const kBones[]      = { "Head", "Neck", "Chest", "Stomach", "Pelvis" };
 static const char* const kPredModes[]  = { "Off", "Linear", "Ballistic" };
 static const char* const kBoxModes[]   = { "None", "2D", "Corners" };
@@ -668,8 +668,11 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
         if (col == 0) {
             *out_title = "Aimbot & Targeting";
             push({"Enable Aimbot",     ROW_BOOL,     false, &g_apex.aim_enabled,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Visible Only",      ROW_BOOL,     false, &g_apex.aim_visible_only,   0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Sticky Target Lock",ROW_BOOL,     false, &g_apex.aim_sticky_lock,    0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Target NPCs",       ROW_BOOL,     false, &g_apex.aim_npcs,           0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Aim Mode",          ROW_CYCLE,    (g_apex.aim_mode == 2), &g_apex.aim_mode, 0,0,0, 0,0,0, kAimModes, 3, nullptr, nullptr, nullptr});
+            push({"Hit Chance",        ROW_INT,      false, &g_apex.aim_hitchance_pct,  0,0,0, 1,100,5, nullptr, 0, "%d%%", nullptr, nullptr});
             push({"Aim Activation",    ROW_CYCLE,    false, &g_apex.aim_bind_mode,      0,0,0, 0,0,0, kAimBinds, 3, nullptr, nullptr, nullptr});
             push({"Aim Keybind",       ROW_AIM_BIND, false, &g_apex.aim_bind_mask,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Auto-Legit Spec",   ROW_BOOL,     false, &g_apex.aim_auto_legit_spec,0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
@@ -691,7 +694,9 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             push({"Trigger Max Dist",  ROW_FLOAT, false, &g_apex.trig_max_dist_m,    10.0f,300.0f,10.0f,0,0,0,nullptr,0,"%.0fm",nullptr,nullptr});
             push({"Hitbox Tol (px)",   ROW_FLOAT, false, &g_apex.trig_hitbox_px,     2.0f,40.0f,1.0f,  0,0,0,nullptr,0,"%.1f",nullptr,nullptr});
             push({"Pre-Fire (ms)",     ROW_INT,   false, &g_apex.trig_delay_ms,      0,0,0, 0,250,10, nullptr,0,"%d", nullptr, nullptr});
-            push({"Aim-Punch RCS",     ROW_BOOL,  false, &g_apex.rcs_enabled,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Aimbot Recoil Comp",ROW_BOOL,  false, &g_apex.aim_rcs_enabled,    0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Aim RCS",           ROW_FLOAT, false, &g_apex.aim_rcs_pct,        0.0f,100.0f,5.0f,0,0,0, nullptr,0,"%.0f%%",nullptr,nullptr});
+            push({"Standalone RCS",    ROW_BOOL,  false, &g_apex.rcs_enabled,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"RCS Pitch %%",      ROW_FLOAT, false, &g_apex.rcs_pitch_pct,      0.0f,100.0f,5.0f,0,0,0, nullptr,0,"%.0f%%",nullptr,nullptr});
             push({"RCS Yaw %%",        ROW_FLOAT, false, &g_apex.rcs_yaw_pct,        0.0f,100.0f,5.0f,0,0,0, nullptr,0,"%.0f%%",nullptr,nullptr});
         }

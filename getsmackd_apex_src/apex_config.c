@@ -228,8 +228,15 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->trig_delay_ms             = 45;
 
     out->rcs_enabled               = 1;
-    out->rcs_pitch_pct             = 65.0f;
-    out->rcs_yaw_pct               = 55.0f;
+    out->rcs_pitch_pct             = 90.0f;
+    out->rcs_yaw_pct               = 85.0f;
+
+    out->aim_visible_only          = 0;
+    out->aim_hitchance_pct         = 100;
+    out->aim_sticky_lock           = 1;
+    out->aim_rcs_enabled           = 1;
+    out->aim_rcs_pct               = 100.0f;
+    out->cfg_mig_flags             = 0x01u;
 
     // 03 Visuals & Glow Defaults
     out->esp_enabled               = 1;
@@ -422,6 +429,20 @@ int apex_config_load(int32_t profile_idx) {
             if (g_apex.aim_max_step_deg < 8.0f) g_apex.aim_max_step_deg = 25.0f;
             if (g_apex.aim_smooth > 4.5f)       g_apex.aim_smooth = 2.8f;
             g_apex.aim_vis_lof_check    = 0;
+        }
+        if ((g_apex.cfg_mig_flags & 0x01u) == 0u) {
+            g_apex.aim_visible_only  = 0;
+            g_apex.aim_hitchance_pct = 100;
+            g_apex.aim_sticky_lock   = 1;
+            g_apex.aim_rcs_enabled   = 1;
+            g_apex.aim_rcs_pct       = 100.0f;
+            g_apex.cfg_mig_flags    |= 0x01u;
+        }
+        if (g_apex.aim_hitchance_pct < 1 || g_apex.aim_hitchance_pct > 100) {
+            g_apex.aim_hitchance_pct = 100;
+        }
+        if (g_apex.aim_rcs_pct < 0.0f || g_apex.aim_rcs_pct > 100.0f) {
+            g_apex.aim_rcs_pct = 100.0f;
         }
         apex_config_apply_colors();
         return 0;
