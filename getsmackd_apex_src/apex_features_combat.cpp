@@ -11,6 +11,7 @@
 #include <math.h>
 
 extern "C" uint64_t sceKernelGetProcessTime(void);
+extern "C" int32_t  sceKernelMprotect(const void* addr, size_t len, int32_t prot);
 
 namespace {
 
@@ -83,6 +84,351 @@ static uint64_t        g_hc_last_us         = 0;
 static bool            g_hc_shot_hit        = true;
 static bool            g_hc_prev_fire       = false;
 static uint32_t        g_trace_fail_streak  = 0;
+
+struct CombatVtableHook {
+    uintptr_t* slot;
+    uintptr_t  orig;
+    uintptr_t  detour;
+    bool       installed;
+};
+
+struct SilentTargetState {
+    volatile uint32_t seq;
+    bool     active;
+    bool     forceFire;
+    float    pitch;
+    float    yaw;
+    float    fovDeg;
+    uint64_t updatedUs;
+};
+
+struct SilentCmdEntry {
+    int32_t  cmdNum;
+    uint8_t  active;
+    uint8_t  origBytes[APX_USERCMD_SIZE];
+    uint8_t  silentBytes[APX_USERCMD_SIZE];
+    float    origPitch;
+    float    origYaw;
+    float    silentPitch;
+    float    silentYaw;
+};
+
+struct ViewSpoofState {
+    bool     active;
+    float    origPitch;
+    float    origYaw;
+    float    silentPitch;
+    float    silentYaw;
+    uint64_t updatedUs;
+};
+
+static uintptr_t         g_combat_eboot = 0;
+static CombatVtableHook  g_vt_createmove{};
+static CombatVtableHook  g_vt_writecmd{};
+static CombatVtableHook  g_vt_viewspoof{};
+static volatile int      g_silent_lock  = 0;
+static SilentTargetState g_psilent{};
+static SilentCmdEntry    g_silent_cmds[APX_USERCMD_RING_COUNT]{};
+static ViewSpoofState    g_view_spoof{};
+static int               g_psilent_shot_logged = 0;
+
+static uintptr_t cas_uintptr_combat(uintptr_t* slot, uintptr_t expected, uintptr_t desired) {
+    return __sync_val_compare_and_swap(slot, expected, desired);
+}
+
+static void clear_psilent_target(void) {
+    while (__sync_lock_test_and_set(&g_silent_lock, 1) != 0) {}
+    g_psilent.active    = false;
+    g_psilent.forceFire = false;
+    g_psilent.seq++;
+    __sync_lock_release(&g_silent_lock);
+}
+
+static void publish_psilent_target(float pitch, float yaw, float fov_deg, bool force_fire, uint64_t now_us) {
+    while (__sync_lock_test_and_set(&g_silent_lock, 1) != 0) {}
+    g_psilent.pitch     = pitch;
+    g_psilent.yaw       = yaw;
+    g_psilent.fovDeg    = fov_deg;
+    g_psilent.forceFire = force_fire;
+    g_psilent.updatedUs = now_us;
+    g_psilent.active    = true;
+    g_psilent.seq++;
+    __sync_lock_release(&g_silent_lock);
+}
+
+static bool calc_usercmd_hash(int32_t cmd_num, float pitch, float yaw, float roll, int32_t* out_hash) {
+    if (cmd_num <= 0 || !out_hash) return false;
+    if (!apex_is_finite_f32(pitch) || !apex_is_finite_f32(yaw) || !apex_is_finite_f32(roll)) return false;
+    if (fabsf(pitch) > 3600.0f || fabsf(yaw) > 3600.0f || fabsf(roll) > 3600.0f) return false;
+
+    static const uint32_t kMd5T[64] = {
+        0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu, 0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u,
+        0x698098d8u, 0x8b44f7afu, 0xffff5bb1u, 0x895cd7beu, 0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u,
+        0xf61e2562u, 0xc040b340u, 0x265e5a51u, 0xe9b6c7aau, 0xd62f105du, 0x02441453u, 0xd8a1e681u, 0xe7d3fbc8u,
+        0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu, 0xa9e3e905u, 0xfcefa3f8u, 0x676f02d9u, 0x8d2a4c8au,
+        0xfffa3942u, 0x8771f681u, 0x6d9d6122u, 0xfde5380cu, 0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u,
+        0x289b7ec6u, 0xeaa127fau, 0xd4ef3085u, 0x04881d05u, 0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u,
+        0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u, 0x655b59c3u, 0x8f0ccc92u, 0xffeff47du, 0x85845dd1u,
+        0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u, 0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u
+    };
+    static const uint8_t kMd5S[64] = {
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+    };
+
+    uint32_t w[16]{};
+    w[0]  = (uint32_t)cmd_num;
+    w[1]  = (uint32_t)((int32_t)pitch % 360);
+    w[2]  = (uint32_t)((int32_t)yaw   % 360);
+    w[3]  = 0x00000080u;
+    w[14] = 0x00000060u;
+
+    uint32_t a = 0x67452301u, b = 0xefcdab89u, c = 0x98badcfeu, d = 0x10325476u;
+    for (uint32_t i = 0; i < 64u; ++i) {
+        uint32_t f = 0, g = 0;
+        if (i < 16u) {
+            f = (b & c) | ((~b) & d);
+            g = i;
+        } else if (i < 32u) {
+            f = (d & b) | ((~d) & c);
+            g = (5u * i + 1u) & 15u;
+        } else if (i < 48u) {
+            f = b ^ c ^ d;
+            g = (3u * i + 5u) & 15u;
+        } else {
+            f = c ^ (b | (~d));
+            g = (7u * i) & 15u;
+        }
+        uint32_t sum = a + f + kMd5T[i] + w[g];
+        uint8_t sh = kMd5S[i];
+        uint32_t rot = (sum << sh) | (sum >> (32u - sh));
+        uint32_t next_b = b + rot;
+        a = d; d = c; c = b; b = next_b;
+    }
+    *out_hash = (int32_t)((a + 0x67452301u) & 0x7FFFFFFFu);
+    return true;
+}
+
+static bool build_silent_usercmd(
+    const uint8_t* orig_cmd, int32_t seq_num,
+    float silent_p, float silent_y, bool force_fire,
+    uint8_t* out_cmd, float* out_orig_p, float* out_orig_y) {
+    float orig_ang[3]{};
+    float move_xy[2]{};
+    uint32_t buttons = 0;
+    int32_t orig_hash = 0;
+    memcpy(orig_ang,   orig_cmd + APX_USERCMD_OFF_VIEWANGLES,  sizeof(orig_ang));
+    memcpy(move_xy,    orig_cmd + APX_USERCMD_OFF_FORWARDMOVE, sizeof(move_xy));
+    memcpy(&buttons,   orig_cmd + APX_USERCMD_OFF_BUTTONS,     sizeof(buttons));
+    memcpy(&orig_hash, orig_cmd + APX_USERCMD_OFF_HASH,        sizeof(orig_hash));
+
+    if (!apex_is_finite_f32(orig_ang[0]) || !apex_is_finite_f32(orig_ang[1]) ||
+        !apex_is_finite_f32(move_xy[0])  || !apex_is_finite_f32(move_xy[1])) {
+        return false;
+    }
+
+    memcpy(out_cmd, orig_cmd, APX_USERCMD_SIZE);
+
+    float new_ang[3] = {
+        apex_clamp_f32(apex_norm_angle(silent_p), -89.0f, 89.0f),
+        apex_norm_angle(silent_y),
+        0.0f
+    };
+    memcpy(out_cmd + APX_USERCMD_OFF_VIEWANGLES, new_ang, sizeof(new_ang));
+
+    // Preserve intended WASD / left-stick world travel direction across silent bullet rotation
+    float delta_rad = apex_norm_angle(new_ang[1] - orig_ang[1]) * (3.14159265f / 180.0f);
+    float cs = cosf(delta_rad), sn = sinf(delta_rad);
+    float new_fm = move_xy[0] * cs - move_xy[1] * sn;
+    float new_sm = move_xy[0] * sn + move_xy[1] * cs;
+    float max_m = fmaxf(fabsf(new_fm), fabsf(new_sm));
+    if (max_m > 1.0f) {
+        new_fm /= max_m;
+        new_sm /= max_m;
+    }
+    memcpy(out_cmd + APX_USERCMD_OFF_FORWARDMOVE, &new_fm, sizeof(new_fm));
+    memcpy(out_cmd + APX_USERCMD_OFF_SIDEMOVE,    &new_sm, sizeof(new_sm));
+
+    if (force_fire) {
+        buttons |= 1u;
+        memcpy(out_cmd + APX_USERCMD_OFF_BUTTONS, &buttons, sizeof(buttons));
+    }
+
+    int32_t expected_orig_hash = 0;
+    int32_t new_hash = 0;
+    if (calc_usercmd_hash(seq_num, orig_ang[0], orig_ang[1], orig_ang[2], &expected_orig_hash) &&
+        orig_hash == expected_orig_hash &&
+        calc_usercmd_hash(seq_num, new_ang[0], new_ang[1], new_ang[2], &new_hash)) {
+        memcpy(out_cmd + APX_USERCMD_OFF_HASH, &new_hash, sizeof(new_hash));
+    }
+
+    if (out_orig_p) *out_orig_p = orig_ang[0];
+    if (out_orig_y) *out_orig_y = orig_ang[1];
+    return true;
+}
+
+typedef void    (*fn_cinput_createmove_t)(void* this_input, int32_t seq_num, float frametime, uint8_t active);
+typedef uint8_t (*fn_cinput_writecmd_t)(void* this_input, int32_t unk_slot, void* buf, int32_t from, int32_t to, uint8_t is_new);
+typedef void    (*fn_view_spoof_t)(void* this_ptr, uintptr_t r_ctx, float* out_ang);
+
+static void hook_cinput_createmove(void* this_input, int32_t seq_num, float frametime, uint8_t active) {
+    fn_cinput_createmove_t orig = reinterpret_cast<fn_cinput_createmove_t>(g_vt_createmove.orig);
+    if (orig) orig(this_input, seq_num, frametime, active);
+
+    uintptr_t base = g_combat_eboot;
+    if (!base || !apex_is_valid_ptr((const void*)base)) return;
+    if (this_input != reinterpret_cast<void*>(base + APX_RVA_CINPUT_SINGLETON)) return;
+    if (seq_num <= 0 || g_apex.menu_open != 0) return;
+
+    uint32_t slot_idx = (uint32_t)seq_num % APX_USERCMD_RING_COUNT;
+    g_silent_cmds[slot_idx].active = 0;
+
+    if (apex_get_combat_effective_mode() != 2) return;
+
+    SilentTargetState st{};
+    while (__sync_lock_test_and_set(&g_silent_lock, 1) != 0) {}
+    st = g_psilent;
+    __sync_lock_release(&g_silent_lock);
+    if (!st.active) return;
+
+    uint64_t now_us = sceKernelGetProcessTime();
+    if (now_us > st.updatedUs && (now_us - st.updatedUs) > 150000ULL) return;
+
+    uintptr_t cmd_ring = 0;
+    if (!apex_safe_read((const void*)(base + APX_RVA_CINPUT_COMMANDS), &cmd_ring, sizeof(cmd_ring)) ||
+        !apex_is_valid_ptr((const void*)cmd_ring)) {
+        return;
+    }
+
+    uintptr_t cmd_ptr = cmd_ring + (uintptr_t)slot_idx * APX_USERCMD_SIZE;
+    uint8_t orig_cmd[APX_USERCMD_SIZE];
+    if (!apex_safe_read((const void*)cmd_ptr, orig_cmd, sizeof(orig_cmd))) return;
+
+    int32_t cmd_num = 0;
+    uint32_t buttons = 0;
+    memcpy(&cmd_num, orig_cmd + APX_USERCMD_OFF_NUMBER,  sizeof(cmd_num));
+    memcpy(&buttons, orig_cmd + APX_USERCMD_OFF_BUTTONS, sizeof(buttons));
+    if (cmd_num != seq_num) return;
+
+    // Only redirect bullets when actually firing (IN_ATTACK) or Triggerbot fires — never spin view/weapon idle
+    bool shooting = ((buttons & 1u) != 0u) || st.forceFire;
+    if (!shooting) return;
+
+    float orig_ang[3]{};
+    memcpy(orig_ang, orig_cmd + APX_USERCMD_OFF_VIEWANGLES, sizeof(orig_ang));
+    float dp = apex_norm_angle(st.pitch - orig_ang[0]);
+    float dy = apex_norm_angle(st.yaw   - orig_ang[1]);
+    float max_fov = fmaxf(st.fovDeg, 1.0f) + 6.0f;
+    if (sqrtf(dp * dp + dy * dy) > max_fov) return;
+
+    SilentCmdEntry& ent = g_silent_cmds[slot_idx];
+    float orig_p = 0.0f, orig_y = 0.0f;
+    if (!build_silent_usercmd(orig_cmd, seq_num, st.pitch, st.yaw, st.forceFire,
+                              ent.silentBytes, &orig_p, &orig_y)) {
+        return;
+    }
+
+    memcpy(ent.origBytes, orig_cmd, sizeof(orig_cmd));
+    ent.cmdNum      = seq_num;
+    ent.origPitch   = orig_p;
+    ent.origYaw     = orig_y;
+    ent.silentPitch = apex_clamp_f32(apex_norm_angle(st.pitch), -89.0f, 89.0f);
+    ent.silentYaw   = apex_norm_angle(st.yaw);
+    ent.active      = 1;
+
+    g_view_spoof.origPitch   = orig_p;
+    g_view_spoof.origYaw     = orig_y;
+    g_view_spoof.silentPitch = ent.silentPitch;
+    g_view_spoof.silentYaw   = ent.silentYaw;
+    g_view_spoof.updatedUs   = now_us;
+    g_view_spoof.active      = true;
+
+    // Update CInput::m_pCommands[slot] directly ONLY if WriteUsercmdDelta isn't hooked;
+    // when WriteUsercmdDelta IS hooked, m_pCommands stays at orig_cmd for camera/prediction and swaps cleanly at net-send!
+    if (!g_vt_writecmd.installed) {
+        apex_safe_write_rw((void*)cmd_ptr, ent.silentBytes, sizeof(ent.silentBytes));
+    }
+
+    if (!g_psilent_shot_logged) {
+        g_psilent_shot_logged = 1;
+        char msg[160];
+        snprintf(msg, sizeof(msg), "seq=%d wc=%d vs=%d orig=(%.2f,%.2f) sil=(%.2f,%.2f)",
+                 (int)seq_num, g_vt_writecmd.installed ? 1 : 0, g_vt_viewspoof.installed ? 1 : 0,
+                 orig_p, orig_y, ent.silentPitch, ent.silentYaw);
+        apex_crashlog_step("PSILENT_SHOT", msg);
+    }
+}
+
+static uint8_t hook_cinput_writeusercmd(
+    void* this_input, int32_t unk_slot, void* buf, int32_t from, int32_t to, uint8_t is_new) {
+    fn_cinput_writecmd_t orig = reinterpret_cast<fn_cinput_writecmd_t>(g_vt_writecmd.orig);
+    uintptr_t base = g_combat_eboot;
+    if (!orig || !base || this_input != reinterpret_cast<void*>(base + APX_RVA_CINPUT_SINGLETON) ||
+        to <= 0 || apex_get_combat_effective_mode() != 2 || g_apex.menu_open != 0) {
+        return orig ? orig(this_input, unk_slot, buf, from, to, is_new) : 0;
+    }
+
+    uint32_t slot_idx = (uint32_t)to % APX_USERCMD_RING_COUNT;
+    SilentCmdEntry& ent = g_silent_cmds[slot_idx];
+    if (!ent.active || ent.cmdNum != to) {
+        return orig(this_input, unk_slot, buf, from, to, is_new);
+    }
+
+    uintptr_t cmd_ring = 0;
+    if (!apex_safe_read((const void*)(base + APX_RVA_CINPUT_COMMANDS), &cmd_ring, sizeof(cmd_ring)) ||
+        !apex_is_valid_ptr((const void*)cmd_ring)) {
+        return orig(this_input, unk_slot, buf, from, to, is_new);
+    }
+
+    uintptr_t cmd_ptr = cmd_ring + (uintptr_t)slot_idx * APX_USERCMD_SIZE;
+    int32_t cur_num = 0;
+    float   cur_ang[2]{};
+    if (!apex_safe_read((const void*)(cmd_ptr + APX_USERCMD_OFF_NUMBER), &cur_num, sizeof(cur_num)) ||
+        cur_num != to ||
+        !apex_safe_read((const void*)(cmd_ptr + APX_USERCMD_OFF_VIEWANGLES), cur_ang, sizeof(cur_ang)) ||
+        fabsf(cur_ang[0] - ent.origPitch) > 0.01f || fabsf(cur_ang[1] - ent.origYaw) > 0.01f) {
+        return orig(this_input, unk_slot, buf, from, to, is_new);
+    }
+
+    apex_safe_write_rw((void*)cmd_ptr, ent.silentBytes, sizeof(ent.silentBytes));
+    uint8_t rc = orig(this_input, unk_slot, buf, from, to, is_new);
+    apex_safe_write_rw((void*)cmd_ptr, ent.origBytes, sizeof(ent.origBytes));
+    return rc;
+}
+
+static void hook_view_spoof(void* this_ptr, uintptr_t r_ctx, float* out_ang) {
+    fn_view_spoof_t orig = reinterpret_cast<fn_view_spoof_t>(g_vt_viewspoof.orig);
+    if (orig) orig(this_ptr, r_ctx, out_ang);
+
+    uintptr_t base = g_combat_eboot;
+    if (!base || this_ptr != reinterpret_cast<void*>(base + APX_RVA_VIEW_SPOOF_SINGLETON) ||
+        !out_ang || apex_get_combat_effective_mode() != 2 || g_apex.menu_open != 0 || !g_view_spoof.active) {
+        return;
+    }
+
+    uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
+    uintptr_t rva = (ret_addr >= base) ? (ret_addr - base) : 0ULL;
+    bool match_a = (rva == APX_RVA_VIEW_SPOOF_RET_A) && (r_ctx == ((uintptr_t)out_ang + 0x10ULL));
+    bool match_b = (rva == APX_RVA_VIEW_SPOOF_RET_B) &&
+                   (r_ctx == (base + APX_RVA_VIEW_SPOOF_ARG_OBJ)) &&
+                   ((uintptr_t)out_ang == (base + APX_RVA_VIEW_SPOOF_ARG_OUT));
+    if (!match_a && !match_b) return;
+
+    uint64_t now_us = sceKernelGetProcessTime();
+    if (now_us > g_view_spoof.updatedUs && (now_us - g_view_spoof.updatedUs) > 100000ULL) return;
+
+    float cur[3]{};
+    if (!apex_safe_read(out_ang, cur, sizeof(cur))) return;
+    if (fabsf(cur[0] - g_view_spoof.origPitch) > 0.05f ||
+        fabsf(cur[1] - g_view_spoof.origYaw)   > 0.05f) {
+        return;
+    }
+
+    float rep[3] = { g_view_spoof.silentPitch, g_view_spoof.silentYaw, 0.0f };
+    apex_safe_write_rw(out_ang, rep, sizeof(rep));
+}
 
 static uint32_t xorshift32_hc(uint32_t x) {
     if (x == 0u) x = 0x9E3779B9u;
@@ -396,7 +742,12 @@ int apex_get_combat_effective_mode(void) {
 }
 
 void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float* view_proj, uint64_t now_us, uint32_t pad_mask) {
+    g_combat_eboot = eboot_base;
+    if (!g_vt_createmove.installed && (g_apex_frame_count % 60ULL) == 0ULL && apex_is_valid_ptr((const void*)eboot_base)) {
+        apex_install_combat_vtable_hooks(eboot_base);
+    }
     if (!apex_is_valid_ptr((const void*)eboot_base) || !apex_is_valid_ptr((const void*)local_player)) {
+        clear_psilent_target();
         g_rcs_state.hasPrev     = false;
         g_aim_has_prev_punch    = false;
         g_aim_applied_comp      = ApexQAngle{};
@@ -417,6 +768,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     ApexQAngle cur_ang{};
     if (!apex_safe_read((const void*)(local_player + APX_ENT_VIEW_ANGLES), &cur_ang, sizeof(cur_ang)) ||
         !apex_is_finite_f32(cur_ang.pitch) || !apex_is_finite_f32(cur_ang.yaw)) {
+        clear_psilent_target();
         g_locked_ent = 0;
         g_aim_has_prev_punch = false;
         g_aim_applied_comp   = ApexQAngle{};
@@ -468,7 +820,8 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         if (g_apex.aim_bind_mode == 2) {
             aim_key_active = true;
         } else if (g_apex.aim_bind_mode == 1) {
-            aim_key_active = (ads_held || fire_held);
+            // For pSilent, pre-track FOV targets so single-frame hipfire R2 taps redirect instantly in CreateMove
+            aim_key_active = (eff_mode == 2) ? true : (ads_held || fire_held);
         } else {
             uint32_t amask = g_apex.aim_bind_mask & APX_PAD_ALLOWED_MASK;
             if (amask == 0u) amask = APX_PAD_L2;
@@ -477,6 +830,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     }
     bool want_trig = (g_apex.trig_enabled != 0) && (!g_apex.trig_require_ads || ads_held);
     if (((eff_mode == 0 || !aim_key_active) && !want_trig) || wpn.isSpecialAbility) {
+        clear_psilent_target();
         g_trig_state.locked  = false;
         g_locked_ent         = 0;
         g_aim_has_prev_punch = false;
@@ -485,6 +839,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         run_standalone_rcs();
         return;
     }
+    if (eff_mode != 2) clear_psilent_target();
 
     float max_dist_m = (g_apex.aim_max_dist_m >= 10.0f) ? g_apex.aim_max_dist_m : 250.0f;
     float scan_max_m = max_dist_m;
@@ -637,6 +992,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     }
 
     if (eff_mode == 0 || !aim_key_active) {
+        clear_psilent_target();
         g_locked_ent         = 0;
         g_aim_has_prev_punch = false;
         g_aim_applied_comp   = ApexQAngle{};
@@ -714,6 +1070,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     }
 
     if (!best) {
+        clear_psilent_target();
         g_locked_ent         = 0;
         g_aim_has_prev_punch = false;
         g_aim_applied_comp   = ApexQAngle{};
@@ -744,6 +1101,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         wpn.projSpeed, wpn.gravScale, g_apex.aim_drag_coeff, eff_pred);
 
     if (g_apex.aim_vis_lof_check && check_line_of_fire_obstructed(cam_eye, pred_pt, cands, cand_count, best->entityPtr)) {
+        clear_psilent_target();
         return;
     }
 
@@ -809,13 +1167,22 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     float comp_p = eff_punch_p * comp;
     float comp_y = eff_punch_y * comp;
 
+    // True pSilent (mode 2): leave camera APX_ENT_VIEW_ANGLES completely untouched and publish silent target to CreateMove/UserCmd!
+    if (eff_mode == 2) {
+        float silent_p = apex_clamp_f32(apex_norm_angle(targ_ang.x - comp_p), -89.0f, 89.0f);
+        float silent_y = apex_norm_angle(targ_ang.y - comp_y);
+        publish_psilent_target(silent_p, silent_y, retain_fov, trig_fired_frame, now_us);
+        return;
+    }
+    clear_psilent_target();
+
     float unp_p = apex_clamp_f32(apex_norm_angle(cur_ang.pitch + g_aim_applied_comp.pitch), -89.0f, 89.0f);
     float unp_y = apex_norm_angle(cur_ang.yaw + g_aim_applied_comp.yaw);
     float raw_dp = apex_norm_angle(targ_ang.x - unp_p);
     float raw_dy = apex_norm_angle(targ_ang.y - unp_y);
     float dp = raw_dp;
     float dy = raw_dy;
-    float sm = (eff_mode == 2) ? 1.0f : (g_apex.aim_smooth >= 1.0f ? g_apex.aim_smooth : 1.0f);
+    float sm = (g_apex.aim_smooth >= 1.0f ? g_apex.aim_smooth : 1.0f);
     if (sm > 1.05f) {
         float gain = 1.0f / sm;
         dp *= gain;
@@ -843,6 +1210,62 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
                  eff_punch_p, eff_punch_y, raw_dp, raw_dy, dp, dy,
                  (int)g_apex.aim_visible_only, (int)hc_pct, wr_ok ? 1 : 0);
         apex_crashlog_step("AIM_FIRST_LOCK", alog);
+    }
+}
+
+int apex_install_combat_vtable_hooks(uintptr_t eboot_base) {
+    if (!apex_is_valid_ptr((const void*)eboot_base)) return -1;
+    g_combat_eboot = eboot_base;
+
+    auto install_slot = [&](CombatVtableHook& hk, uintptr_t slot_rva, uintptr_t exp_rva, void* detour_fn) -> bool {
+        if (hk.installed) return true;
+        uintptr_t* slot = reinterpret_cast<uintptr_t*>(eboot_base + slot_rva);
+        uintptr_t orig = 0;
+        if (!apex_safe_read(slot, &orig, sizeof(orig)) || orig != (eboot_base + exp_rva)) {
+            return false;
+        }
+        uintptr_t pg = reinterpret_cast<uintptr_t>(slot) & ~uintptr_t(0x3FFF);
+        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7) != 0) return false;
+        if (cas_uintptr_combat(slot, orig, (uintptr_t)detour_fn) == orig) {
+            hk = CombatVtableHook{ slot, orig, (uintptr_t)detour_fn, true };
+            return true;
+        }
+        return false;
+    };
+
+    uintptr_t cinput_vt = 0;
+    if (apex_safe_read((const void*)(eboot_base + APX_RVA_CINPUT_SINGLETON), &cinput_vt, sizeof(cinput_vt)) &&
+        cinput_vt == (eboot_base + APX_RVA_CINPUT_VTABLE)) {
+        install_slot(g_vt_writecmd,   APX_RVA_CINPUT_WRITECMD_SLOT,   APX_RVA_CINPUT_WRITECMD_FN,   (void*)hook_cinput_writeusercmd);
+        install_slot(g_vt_createmove, APX_RVA_CINPUT_CREATEMOVE_SLOT, APX_RVA_CINPUT_CREATEMOVE_FN, (void*)hook_cinput_createmove);
+    }
+
+    uintptr_t vs_vt = 0;
+    if (apex_safe_read((const void*)(eboot_base + APX_RVA_VIEW_SPOOF_SINGLETON), &vs_vt, sizeof(vs_vt)) &&
+        vs_vt == (eboot_base + APX_RVA_VIEW_SPOOF_VTABLE)) {
+        install_slot(g_vt_viewspoof, APX_RVA_VIEW_SPOOF_SLOT, APX_RVA_VIEW_SPOOF_FN, (void*)hook_view_spoof);
+    }
+
+    char hmsg[96];
+    snprintf(hmsg, sizeof(hmsg), "cm=%d wc=%d vs=%d",
+             g_vt_createmove.installed ? 1 : 0,
+             g_vt_writecmd.installed ? 1 : 0,
+             g_vt_viewspoof.installed ? 1 : 0);
+    apex_crashlog_step("PSILENT_HOOKS", hmsg);
+    return (g_vt_createmove.installed) ? 0 : -1;
+}
+
+void apex_remove_combat_vtable_hooks(void) {
+    clear_psilent_target();
+    g_view_spoof.active = false;
+    CombatVtableHook* hooks[3] = { &g_vt_createmove, &g_vt_writecmd, &g_vt_viewspoof };
+    for (int i = 0; i < 3; ++i) {
+        if (hooks[i]->installed && apex_is_valid_ptr(hooks[i]->slot)) {
+            uintptr_t pg = reinterpret_cast<uintptr_t>(hooks[i]->slot) & ~uintptr_t(0x3FFF);
+            sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7);
+            cas_uintptr_combat(hooks[i]->slot, hooks[i]->detour, hooks[i]->orig);
+            hooks[i]->installed = false;
+        }
     }
 }
 

@@ -39,9 +39,11 @@ int32_t apex_get_cached_npc_slots(const int32_t** out_slots);
 int  apex_http_start_or_poll(uint64_t now_us);
 void apex_http_stop(void);
 
-// Vtable hook management (Highlight + ThirdPerson)
+// Vtable hook management (Highlight + ThirdPerson + Combat CreateMove/WriteCmd/ViewSpoof)
 int  apex_install_game_vtable_hooks(void);
 void apex_remove_game_vtable_hooks(void);
+int  apex_install_combat_vtable_hooks(uintptr_t eboot_base);
+void apex_remove_combat_vtable_hooks(void);
 
 #ifdef __cplusplus
 }

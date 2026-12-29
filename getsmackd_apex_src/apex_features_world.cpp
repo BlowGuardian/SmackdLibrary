@@ -2243,10 +2243,12 @@ int apex_install_game_vtable_hooks(void) {
             }
         }
     }
-    return (g_vtable_highlight.installed || g_vtable_thirdperson.installed) ? 0 : -1;
+    int combat_ok = apex_install_combat_vtable_hooks(base);
+    return (g_vtable_highlight.installed || g_vtable_thirdperson.installed || combat_ok == 0) ? 0 : -1;
 }
 
 void apex_remove_game_vtable_hooks(void) {
+    apex_remove_combat_vtable_hooks();
     if (g_vtable_highlight.installed && apex_is_valid_ptr(g_vtable_highlight.slot)) {
         uintptr_t pg = reinterpret_cast<uintptr_t>(g_vtable_highlight.slot) & ~uintptr_t(0x3FFF);
         sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7);
