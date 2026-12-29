@@ -54,7 +54,7 @@ struct VguiShapeCmd {
     float    thickness;
 };
 
-static constexpr uint32_t VGUI_SHAPE_CAP = 3072u;
+static constexpr uint32_t VGUI_SHAPE_CAP = 4096u;
 
 static GlyphUvEntry      g_glyph_uvs[APEX_FONT_COUNT * 112];
 static int               g_glyph_uv_count    = 0;
@@ -372,8 +372,8 @@ typedef void    (*fn_vgui_set_tex_rgba_t)(void* surf, int tex_id, const unsigned
 typedef void    (*fn_vgui_set_tex_t)(void* surf, int tex_id);
 typedef void    (*fn_vgui_tex_rect_t)(void* surf, int x0, int y0, int x1, int y1);
 
-static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 2048u;
-static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 2400u;
+static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 4096u;
+static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 4096u;
 
 struct VguiSurfaceApi {
     void*                  surf;
@@ -385,12 +385,21 @@ struct VguiSurfaceApi {
     fn_vgui_line_t         draw_line;
     uint32_t               default_font;
     uint32_t               cached_col;
+    int32_t                cached_tex;
     int                    has_col;
     uint32_t               rects_drawn;
     uint32_t               texts_drawn;
+    uint32_t               tex_glyphs_drawn;
     int                    fb_w;
     int                    fb_h;
 };
+
+static inline void vgui_set_tex(VguiSurfaceApi* api, int32_t tid) {
+    if (api->cached_tex != tid && api->set_tex) {
+        api->cached_tex = tid;
+        api->set_tex(api->surf, tid);
+    }
+}
 
 struct VguiTextRun {
     char     text[256];
@@ -680,7 +689,7 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
             int ix1 = (int)floorf(s.x1 + 0.5f), iy1 = (int)floorf(s.y1 + 0.5f);
             if (ix1 > ix0 && iy1 > iy0) {
                 vgui_set_color(api, s.col);
-                api->set_tex(api->surf, g_tex_ps_icons[slot]);
+                vgui_set_tex(api, g_tex_ps_icons[slot]);
                 api->tex_rect(api->surf, ix0, iy0, ix1, iy1);
                 api->texts_drawn++;
             }
@@ -696,7 +705,7 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
             int ix1 = (int)floorf(s.x1 + 0.5f), iy1 = (int)floorf(s.y1 + 0.5f);
             if (ix1 > ix0 && iy1 > iy0) {
                 vgui_set_color(api, s.col);
-                api->set_tex(api->surf, tid);
+                vgui_set_tex(api, tid);
                 api->tex_rect(api->surf, ix0, iy0, ix1, iy1);
                 api->rects_drawn++;
             }
@@ -734,10 +743,10 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
             vgui_fill_rect(api, ix0 + r, iy1 - r, ix1 - r, iy1, s.col);
         }
         vgui_set_color(api, s.col);
-        api->set_tex(api->surf, g_tex_corner_fill[0]); api->tex_rect(api->surf, ix0,     iy0,     ix0 + r, iy0 + r);
-        api->set_tex(api->surf, g_tex_corner_fill[1]); api->tex_rect(api->surf, ix1 - r, iy0,     ix1,     iy0 + r);
-        api->set_tex(api->surf, g_tex_corner_fill[2]); api->tex_rect(api->surf, ix0,     iy1 - r, ix0 + r, iy1);
-        api->set_tex(api->surf, g_tex_corner_fill[3]); api->tex_rect(api->surf, ix1 - r, iy1 - r, ix1,     iy1);
+        vgui_set_tex(api, g_tex_corner_fill[0]); api->tex_rect(api->surf, ix0,     iy0,     ix0 + r, iy0 + r);
+        vgui_set_tex(api, g_tex_corner_fill[1]); api->tex_rect(api->surf, ix1 - r, iy0,     ix1,     iy0 + r);
+        vgui_set_tex(api, g_tex_corner_fill[2]); api->tex_rect(api->surf, ix0,     iy1 - r, ix0 + r, iy1);
+        vgui_set_tex(api, g_tex_corner_fill[3]); api->tex_rect(api->surf, ix1 - r, iy1 - r, ix1,     iy1);
     } else {
         int t = (int)floorf((s.thickness >= 1.0f ? s.thickness : 1.0f) + 0.5f);
         if (t < 1) t = 1;
@@ -750,10 +759,10 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
             vgui_fill_rect(api, ix1 - t, iy0 + r, ix1,     iy1 - r, s.col);
         }
         vgui_set_color(api, s.col);
-        api->set_tex(api->surf, g_tex_corner_ring[0]); api->tex_rect(api->surf, ix0,     iy0,     ix0 + r, iy0 + r);
-        api->set_tex(api->surf, g_tex_corner_ring[1]); api->tex_rect(api->surf, ix1 - r, iy0,     ix1,     iy0 + r);
-        api->set_tex(api->surf, g_tex_corner_ring[2]); api->tex_rect(api->surf, ix0,     iy1 - r, ix0 + r, iy1);
-        api->set_tex(api->surf, g_tex_corner_ring[3]); api->tex_rect(api->surf, ix1 - r, iy1 - r, ix1,     iy1);
+        vgui_set_tex(api, g_tex_corner_ring[0]); api->tex_rect(api->surf, ix0,     iy0,     ix0 + r, iy0 + r);
+        vgui_set_tex(api, g_tex_corner_ring[1]); api->tex_rect(api->surf, ix1 - r, iy0,     ix1,     iy0 + r);
+        vgui_set_tex(api, g_tex_corner_ring[2]); api->tex_rect(api->surf, ix0,     iy1 - r, ix0 + r, iy1);
+        vgui_set_tex(api, g_tex_corner_ring[3]); api->tex_rect(api->surf, ix1 - r, iy1 - r, ix1,     iy1);
     }
 }
 
@@ -779,11 +788,13 @@ static bool vgui_draw_textured_glyph_tex(
     int ix1 = ix0 + qw, iy1 = iy0 + qh;
     if (ix1 <= cx0 || ix0 >= cx1 || iy1 <= cy0 || iy0 >= cy1) return true;
     if (api->texts_drawn >= VGUI_MAX_TEXTS_PER_FRAME) return true;
+    if (api->tex_glyphs_drawn >= 780u && api->colored_text) return false;
 
     vgui_set_color(api, col_abgr);
-    api->set_tex(api->surf, g_tex_glyphs[tidx]);
+    vgui_set_tex(api, g_tex_glyphs[tidx]);
     api->tex_rect(api->surf, ix0, iy0, ix1, iy1);
     api->texts_drawn++;
+    api->tex_glyphs_drawn++;
     return true;
 }
 
@@ -1009,7 +1020,7 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
     uint32_t font_h = (uint32_t)default_font;
     if (font_h == 0) font_h = 19u;
 
-    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text, nullptr, nullptr, fn_line, font_h, 0u, 0, 0u, 0u, fb_w, fb_h };
+    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text, nullptr, nullptr, fn_line, font_h, 0u, -1, 0, 0u, 0u, 0u, fb_w, fb_h };
     vgui_ensure_textures(eboot_base, &api);
     VguiTextRun run{};
     g_backend = APEX_BACKEND_VGUI_SURFACE;
@@ -1022,8 +1033,9 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
         bool is_bg = (dd->CmdListsCount >= 2 && n < dd->CmdListsCount - 1);
         uint32_t list_rect_start = api.rects_drawn;
         uint32_t list_text_start = api.texts_drawn;
-        uint32_t list_rect_cap   = is_bg ? (list_rect_start + 768u)  : VGUI_MAX_RECTS_PER_FRAME;
-        uint32_t list_text_cap   = is_bg ? (list_text_start + 960u)  : VGUI_MAX_TEXTS_PER_FRAME;
+        // Isolate BackgroundDrawList (ESP/Loot/Radar) from ForegroundDrawList (Menu) so ESP never starves menu pages
+        uint32_t list_rect_cap   = is_bg ? (list_rect_start + 560u)  : VGUI_MAX_RECTS_PER_FRAME;
+        uint32_t list_text_cap   = is_bg ? (list_text_start + 420u)  : VGUI_MAX_TEXTS_PER_FRAME;
         if (list_rect_cap > VGUI_MAX_RECTS_PER_FRAME) list_rect_cap = VGUI_MAX_RECTS_PER_FRAME;
         if (list_text_cap > VGUI_MAX_TEXTS_PER_FRAME) list_text_cap = VGUI_MAX_TEXTS_PER_FRAME;
         for (int cmd_i = 0; cmd_i < cl->CmdBuffer.Size; ++cmd_i) {
@@ -1071,10 +1083,11 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                                 vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
                             }
                         } else if (api.texts_drawn < list_text_cap) {
-                            if (g_active_font == APEX_FONT_SYSTEM && fn_text) {
+                            // World/ESP/Loot (is_bg) always batch via native colored_text (0 SetTexture switches!)
+                            if ((is_bg || g_active_font == APEX_FONT_SYSTEM) && fn_text) {
                                 vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
                             } else if (vgui_draw_textured_glyph_tex(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col)) {
-                                // Drawn with 1 uniform GPU glyph texture
+                                // Drawn with cached glyph texture
                             } else if (fn_text) {
                                 vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
                             }

@@ -24,9 +24,11 @@ typedef struct ApexThemePreset {
     float border[4];
 } ApexThemePreset;
 
+#define APEX_AUTOLOAD_MAGIC_V2 0x41504132u // 'APA2'
+
 typedef struct ApexAutoloadRecord {
     uint32_t magic;
-    int32_t  profile_idx;
+    int32_t  enabled;
 } ApexAutoloadRecord;
 
 typedef struct ApexLootBlob {
@@ -88,8 +90,12 @@ static uint32_t pack_rgba_to_abgr(const float c[4]) {
 }
 
 static void build_profile_path(int32_t profile_idx, char* out, size_t out_sz) {
-    int32_t p = (profile_idx >= 0 && profile_idx < APEX_NUM_PROFILES) ? profile_idx : 0;
-    snprintf(out, out_sz, "%s/config_p%d.bin", APEX_DATA_DIR, p);
+    (void)profile_idx;
+    snprintf(out, out_sz, "%s/config.bin", APEX_DATA_DIR);
+}
+
+static void build_legacy_profile_path(char* out, size_t out_sz) {
+    snprintf(out, out_sz, "%s/config_p0.bin", APEX_DATA_DIR);
 }
 
 static int atomic_write_blob(const char* path, const void* data, size_t len) {
@@ -336,133 +342,152 @@ void apex_config_save_autoload(void) {
     sceKernelMkdir(GOLDHEN_PATH, 0777);
     sceKernelMkdir(APEX_DATA_DIR, 0777);
     ApexAutoloadRecord rec;
-    rec.magic       = APEX_AUTOLOAD_MAGIC;
-    rec.profile_idx = g_apex.active_profile;
+    rec.magic   = APEX_AUTOLOAD_MAGIC_V2;
+    rec.enabled = g_apex.auto_load_config ? 1 : 0;
     atomic_write_blob(APEX_DATA_DIR "/autoload.bin", &rec, sizeof(rec));
 }
 
-static int32_t load_autoload_profile_idx(void) {
+static int32_t load_autoload_enabled(void) {
     FILE* f = fopen(APEX_DATA_DIR "/autoload.bin", "rb");
-    if (!f) return 0;
+    if (!f) return 1;
     ApexAutoloadRecord rec;
     size_t n = fread(&rec, 1, sizeof(rec), f);
     fclose(f);
-    if (n == sizeof(rec) && rec.magic == APEX_AUTOLOAD_MAGIC &&
-        rec.profile_idx >= 0 && rec.profile_idx < APEX_NUM_PROFILES) {
-        return rec.profile_idx;
+    if (n == sizeof(rec) && rec.magic == APEX_AUTOLOAD_MAGIC_V2) {
+        return rec.enabled ? 1 : 0;
     }
-    return 0;
+    return 1; // Legacy 'APAL' defaults to enabled
 }
 
 int apex_config_save(int32_t profile_idx) {
-    int32_t p = (profile_idx >= 0 && profile_idx < APEX_NUM_PROFILES) ? profile_idx : g_apex.active_profile;
-    if (p < 0 || p >= APEX_NUM_PROFILES) p = 0;
-    g_apex.active_profile = p;
+    (void)profile_idx;
+    g_apex.active_profile = 0;
     g_apex.magic   = APEX_CFG_MAGIC;
     g_apex.version = APEX_CFG_VERSION;
+    g_apex.cfg_mig_flags |= 0x01u;
 
     sceKernelMkdir(GOLDHEN_PATH, 0777);
     sceKernelMkdir(APEX_DATA_DIR, 0777);
 
-    char path[260];
-    build_profile_path(p, path, sizeof(path));
+    char path[260], legacy[260];
+    build_profile_path(0, path, sizeof(path));
+    build_legacy_profile_path(legacy, sizeof(legacy));
     int rc = atomic_write_blob(path, &g_apex, sizeof(g_apex));
+    if (rc == 0) {
+        atomic_write_blob(legacy, &g_apex, sizeof(g_apex));
+    }
     apex_config_save_autoload();
     apex_config_save_loot_blob();
     return rc;
 }
 
-int apex_config_load(int32_t profile_idx) {
-    int32_t target = (profile_idx < 0) ? load_autoload_profile_idx() : profile_idx;
-    if (target < 0 || target >= APEX_NUM_PROFILES) target = 0;
+static int load_config_blob_from_disk(ApexTemplateState* out) {
+    char path[260], legacy[260];
+    build_profile_path(0, path, sizeof(path));
+    build_legacy_profile_path(legacy, sizeof(legacy));
 
-    char path[260];
-    build_profile_path(target, path, sizeof(path));
-    FILE* f = fopen(path, "rb");
-    if (!f) {
-        apex_config_write_defaults(&g_apex);
-        g_apex.active_profile = target;
-        if (g_apex.aim_bind_mask == 0u) {
-            // Migrate pre-v2.14 saved profile cleanly
-            g_apex.aim_bind_mask        = APX_PAD_L2;
-            g_apex.aim_bind_mode        = 1;
-            g_apex.esp_text_outline     = 1;
-            g_apex.esp_skeleton_outline = 1;
-            g_apex.esp_outlines         = 1;
-            if (g_apex.aim_max_step_deg < 8.0f) g_apex.aim_max_step_deg = 25.0f;
-            if (g_apex.aim_smooth > 4.5f)       g_apex.aim_smooth = 2.8f;
-            g_apex.aim_vis_lof_check    = 0;
+    const char* tries[2] = { path, legacy };
+    for (int t = 0; t < 2; ++t) {
+        FILE* f = fopen(tries[t], "rb");
+        if (!f) continue;
+        ApexTemplateState tmp;
+        size_t n = fread(&tmp, 1, sizeof(tmp), f);
+        fclose(f);
+        if (n == sizeof(tmp) && tmp.magic == APEX_CFG_MAGIC && tmp.version == APEX_CFG_VERSION) {
+            *out = tmp;
+            return 0;
         }
-        apex_config_apply_colors();
-        return -1;
     }
+    return -1;
+}
 
-    ApexTemplateState loaded;
-    size_t n = fread(&loaded, 1, sizeof(loaded), f);
-    fclose(f);
+static void apply_loaded_config_state(const ApexTemplateState* loaded) {
+    int32_t keep_open = g_apex.menu_open;
+    memcpy(&g_apex, loaded, sizeof(g_apex));
+    g_apex.menu_open      = keep_open;
+    g_apex.active_profile = 0;
+    if (g_apex.col_bg[3] < 0.80f) {
+        g_apex.col_bg[3] = 0.94f;
+    }
+    if ((g_apex.menu_bind_mask & APX_PAD_ALLOWED_MASK) == 0u) {
+        g_apex.menu_bind_mask = APX_PAD_L1 | APX_PAD_R1;
+    }
+    if (g_apex.fov_changer_deg < 60.0f || g_apex.fov_changer_deg > 140.0f) {
+        g_apex.fov_changer_deg = 110.0f;
+    }
+    if (g_apex.watermark_x <= 0.0f || g_apex.watermark_x > 4000.0f) g_apex.watermark_x = -1.0f;
+    if (g_apex.watermark_y <= 0.0f || g_apex.watermark_y > 4000.0f) g_apex.watermark_y = -1.0f;
+    if (g_apex.fps_hud_x <= 0.0f   || g_apex.fps_hud_x > 4000.0f)   g_apex.fps_hud_x   = -1.0f;
+    if (g_apex.fps_hud_y <= 0.0f   || g_apex.fps_hud_y > 4000.0f)   g_apex.fps_hud_y   = -1.0f;
+    if (g_apex.aim_bind_mask == 0u) {
+        g_apex.aim_bind_mask        = APX_PAD_L2;
+        g_apex.aim_bind_mode        = 1;
+        g_apex.esp_text_outline     = 1;
+        g_apex.esp_skeleton_outline = 1;
+        g_apex.esp_outlines         = 1;
+        if (g_apex.aim_max_step_deg < 8.0f) g_apex.aim_max_step_deg = 25.0f;
+        if (g_apex.aim_smooth > 4.5f)       g_apex.aim_smooth = 2.8f;
+        g_apex.aim_vis_lof_check    = 0;
+    }
+    if ((g_apex.cfg_mig_flags & 0x01u) == 0u) {
+        g_apex.aim_visible_only  = 0;
+        g_apex.aim_hitchance_pct = 100;
+        g_apex.aim_sticky_lock   = 1;
+        g_apex.aim_rcs_enabled   = 1;
+        g_apex.aim_rcs_pct       = 100.0f;
+        g_apex.cfg_mig_flags    |= 0x01u;
+    }
+    if (g_apex.aim_hitchance_pct < 1 || g_apex.aim_hitchance_pct > 100) {
+        g_apex.aim_hitchance_pct = 100;
+    }
+    if (g_apex.aim_rcs_pct < 0.0f || g_apex.aim_rcs_pct > 100.0f) {
+        g_apex.aim_rcs_pct = 100.0f;
+    }
+    apex_config_load_loot_blob();
+    apex_config_apply_colors();
+}
 
-    if (n == sizeof(loaded) && loaded.magic == APEX_CFG_MAGIC && loaded.version == APEX_CFG_VERSION) {
-        int32_t keep_open = g_apex.menu_open;
-        memcpy(&g_apex, &loaded, sizeof(g_apex));
-        g_apex.menu_open      = keep_open;
-        g_apex.active_profile = target;
-        if (g_apex.col_bg[3] < 0.80f) {
-            g_apex.col_bg[3] = 0.94f;
-        }
-        if ((g_apex.menu_bind_mask & APX_PAD_ALLOWED_MASK) == 0u) {
-            g_apex.menu_bind_mask = APX_PAD_L1 | APX_PAD_R1;
-        }
-        if (g_apex.fov_changer_deg < 60.0f || g_apex.fov_changer_deg > 140.0f) {
-            g_apex.fov_changer_deg = 110.0f;
-        }
-        if (g_apex.watermark_x <= 0.0f || g_apex.watermark_x > 4000.0f) g_apex.watermark_x = -1.0f;
-        if (g_apex.watermark_y <= 0.0f || g_apex.watermark_y > 4000.0f) g_apex.watermark_y = -1.0f;
-        if (g_apex.fps_hud_x <= 0.0f   || g_apex.fps_hud_x > 4000.0f)   g_apex.fps_hud_x   = -1.0f;
-        if (g_apex.fps_hud_y <= 0.0f   || g_apex.fps_hud_y > 4000.0f)   g_apex.fps_hud_y   = -1.0f;
-        if (g_apex.aim_bind_mask == 0u) {
-            // Migrate pre-v2.14 saved profile cleanly
-            g_apex.aim_bind_mask        = APX_PAD_L2;
-            g_apex.aim_bind_mode        = 1;
-            g_apex.esp_text_outline     = 1;
-            g_apex.esp_skeleton_outline = 1;
-            g_apex.esp_outlines         = 1;
-            if (g_apex.aim_max_step_deg < 8.0f) g_apex.aim_max_step_deg = 25.0f;
-            if (g_apex.aim_smooth > 4.5f)       g_apex.aim_smooth = 2.8f;
-            g_apex.aim_vis_lof_check    = 0;
-        }
-        if ((g_apex.cfg_mig_flags & 0x01u) == 0u) {
-            g_apex.aim_visible_only  = 0;
-            g_apex.aim_hitchance_pct = 100;
-            g_apex.aim_sticky_lock   = 1;
-            g_apex.aim_rcs_enabled   = 1;
-            g_apex.aim_rcs_pct       = 100.0f;
-            g_apex.cfg_mig_flags    |= 0x01u;
-        }
-        if (g_apex.aim_hitchance_pct < 1 || g_apex.aim_hitchance_pct > 100) {
-            g_apex.aim_hitchance_pct = 100;
-        }
-        if (g_apex.aim_rcs_pct < 0.0f || g_apex.aim_rcs_pct > 100.0f) {
-            g_apex.aim_rcs_pct = 100.0f;
-        }
+void apex_config_boot_load(void) {
+    apex_config_write_defaults(&g_apex);
+    int32_t boot_enabled = load_autoload_enabled();
+    if (!boot_enabled) {
+        g_apex.auto_load_config = 0;
         apex_config_apply_colors();
+        return;
+    }
+    ApexTemplateState loaded;
+    if (load_config_blob_from_disk(&loaded) == 0 && loaded.auto_load_config != 0) {
+        apply_loaded_config_state(&loaded);
+    } else {
+        g_apex.auto_load_config = boot_enabled;
+        apex_config_apply_colors();
+    }
+}
+
+int apex_config_load(int32_t profile_idx) {
+    (void)profile_idx;
+    ApexTemplateState loaded;
+    if (load_config_blob_from_disk(&loaded) == 0) {
+        int32_t keep_autoload = g_apex.auto_load_config;
+        apply_loaded_config_state(&loaded);
+        g_apex.auto_load_config = keep_autoload ? 1 : (loaded.auto_load_config ? 1 : 0);
         return 0;
     }
-
     apex_config_write_defaults(&g_apex);
-    g_apex.active_profile = target;
+    g_apex.active_profile = 0;
     apex_config_apply_colors();
     return -1;
 }
 
 int apex_config_save_profile(int32_t profile_idx) {
     int rc = apex_config_save(profile_idx);
-    apex_toast_push(g_apex_colors.accent, (rc == 0) ? "Saved Apex Profile %d" : "Save failed (Profile %d)", profile_idx + 1);
+    apex_toast_push(g_apex_colors.accent, (rc == 0) ? "Config saved" : "Config save failed");
     return rc;
 }
 
 int apex_config_load_profile(int32_t profile_idx) {
     int rc = apex_config_load(profile_idx);
-    apex_toast_push(g_apex_colors.accent2, (rc == 0) ? "Loaded Apex Profile %d" : "Profile %d not found (defaults)", profile_idx + 1);
+    apex_toast_push(g_apex_colors.accent2, (rc == 0) ? "Config loaded" : "No saved config (defaults)");
     return rc;
 }
 

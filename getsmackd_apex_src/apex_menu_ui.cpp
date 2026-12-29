@@ -168,11 +168,12 @@ static void draw_rect_outline(ImDrawList* dl, float x0, float y0, float x1, floa
 }
 
 static void on_act_save_cfg(void) {
-    apex_config_save_profile(g_apex.active_profile);
+    apex_config_save_profile(0);
     g_cfg_feedback = CFG_MSG_SAVED;
 }
 static void on_act_load_cfg(void) {
-    apex_config_load_profile(g_apex.active_profile);
+    apex_config_load_profile(0);
+    apex_apply_scene_and_cosmetics_now();
     g_cfg_feedback = CFG_MSG_LOADED;
 }
 static void on_act_reset_cfg(void) {
@@ -251,15 +252,8 @@ static void draw_ps_button_icon(ImDrawList* dl, float cx, float cy, float s, uin
 }
 
 static void draw_watermark_pill(uint64_t now_us, float mx, float my, bool mouse_down, bool mouse_just_clicked, bool* click_consumed) {
-    if (g_last_fps_us != 0 && now_us > g_last_fps_us) {
-        float dt = (float)(now_us - g_last_fps_us) * 1e-6f;
-        if (dt > 0.0005f && dt < 0.5f) {
-            float inst = 1.0f / dt;
-            if (inst > 1000.0f) inst = 1000.0f;
-            g_smoothed_fps = g_smoothed_fps * 0.90f + inst * 0.10f;
-        }
-    }
-    g_last_fps_us = now_us;
+    (void)now_us;
+    g_smoothed_fps = apex_get_real_fps();
     if (!g_apex.show_watermark) return;
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
@@ -681,9 +675,9 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             push({"Force Head Vis",    ROW_BOOL,     false, &g_apex.aim_force_head_vis, 0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Show FOV Circle",   ROW_BOOL,     false, &g_apex.show_fov_circle,    0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Aim FOV",           ROW_FLOAT,    false, &g_apex.aim_fov_deg,        1.0f,180.0f,2.0f, 0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
+            push({"Aim Max Distance",  ROW_FLOAT,    false, &g_apex.aim_max_dist_m,     25.0f,500.0f,25.0f,0,0,0,nullptr,0,"%.0fm",nullptr, nullptr});
             push({"Smoothing (1=Snap)",ROW_FLOAT,    false, &g_apex.aim_smooth,         1.0f,20.0f,0.5f,  0,0,0, nullptr,0,"%.1f", nullptr, nullptr});
             push({"Max Step Deg",      ROW_FLOAT,    false, &g_apex.aim_max_step_deg,   1.0f,35.0f,1.0f,  0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
-            push({"Max Dist (m)",      ROW_FLOAT,    false, &g_apex.aim_max_dist_m,     25.0f,500.0f,25.0f,0,0,0,nullptr,0,"%.0fm",nullptr, nullptr});
             push({"Prediction",        ROW_CYCLE,    false, &g_apex.aim_predict_mode,   0,0,0, 0,0,0, kPredModes, 3, nullptr, nullptr, nullptr});
             push({"LOF Obstruction",   ROW_BOOL,     false, &g_apex.aim_vis_lof_check,  0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
         } else {
@@ -793,16 +787,14 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
         }
     } else {
         if (col == 0) {
-            static const char* const kProfs[3] = { "Profile 1", "Profile 2", "Profile 3" };
             *out_title = "Config, Keybind & UI";
-            push({"Config Profile",    ROW_CYCLE, false, &g_apex.active_profile,     0,0,0, 0,0,0, kProfs, 3, nullptr, nullptr, nullptr});
             push({"Save Config",       ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_save_cfg,  (g_cfg_feedback == CFG_MSG_SAVED) ? "SAVED!" : "SAVE"});
             push({"Load Config",       ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_load_cfg,  (g_cfg_feedback == CFG_MSG_LOADED) ? "LOADED!" : "LOAD"});
-            push({"Reset Defaults",    ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_reset_cfg, (g_cfg_feedback == CFG_MSG_RESET) ? "RESET!" : "RESET"});
-            push({"Boot Autoload",     ROW_BOOL,         false, &g_apex.auto_load_config,   0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
+            push({"Reset Config",      ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_reset_cfg, (g_cfg_feedback == CFG_MSG_RESET) ? "RESET!" : "RESET"});
+            push({"Load Config on Boot",ROW_BOOL,        false, &g_apex.auto_load_config,   0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
             push({"Open Menu Bind",    ROW_BIND_CAPTURE, false, &g_apex.menu_bind_mask,     0,0,0, 0,0,0, nullptr,0,nullptr, on_act_bind_capture, nullptr});
             push({"Cycle Bind Preset", ROW_BIND_PRESET,  false, &g_apex.menu_bind_mask,     0,0,0, 0,0,0, nullptr,0,nullptr, on_act_bind_cycle, nullptr});
-            push({"Watermark pill",    ROW_BOOL,         false, &g_apex.show_watermark,     0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
+            push({"Watermark Pill",    ROW_BOOL,         false, &g_apex.show_watermark,     0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
             push({"Menu Theme",        ROW_CYCLE, false, &g_apex.theme_id,           0,0,0, 0,0,0, kThemeNames, APEX_THEME_COUNT, nullptr, nullptr, nullptr});
             push({"Menu Layout",       ROW_CYCLE, false, &g_apex.layout_id,          0,0,0, 0,0,0, kLayoutNames, APEX_LAYOUT_COUNT, nullptr, nullptr, nullptr});
             push({"Menu Border",       ROW_BOOL,  false, &g_apex.border_enabled,     0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});

@@ -76,6 +76,8 @@ static CmdShotGate     g_shot_gate;
 static uintptr_t       g_locked_ent         = 0;
 static ApexQAngle      g_aim_prev_punch{};
 static bool            g_aim_has_prev_punch = false;
+static ApexQAngle      g_aim_applied_comp{};
+static uint64_t        g_last_fire_us       = 0;
 static uint32_t        g_hc_seed            = 0x6D2B79F5u;
 static uint64_t        g_hc_last_us         = 0;
 static bool            g_hc_shot_hit        = true;
@@ -404,6 +406,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     if (!apex_is_valid_ptr((const void*)eboot_base) || !apex_is_valid_ptr((const void*)local_player)) {
         g_rcs_state.hasPrev     = false;
         g_aim_has_prev_punch    = false;
+        g_aim_applied_comp      = ApexQAngle{};
         g_locked_ent            = 0;
         return;
     }
@@ -423,11 +426,13 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         !apex_is_finite_f32(cur_ang.pitch) || !apex_is_finite_f32(cur_ang.yaw)) {
         g_locked_ent = 0;
         g_aim_has_prev_punch = false;
+        g_aim_applied_comp   = ApexQAngle{};
         return;
     }
 
     bool ads_held  = (pad_mask & APX_PAD_L2) != 0;
     bool fire_held = (pad_mask & APX_PAD_R2) != 0;
+    if (fire_held) g_last_fire_us = now_us;
 
     // 0x25F0 holds swayAngles = viewAngles + aimPunch (verified MAG @ 0x4c52 / 0x597f)
     float true_punch_p = 0.0f, true_punch_y = 0.0f;
@@ -464,11 +469,11 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         }
     };
 
-    int eff_mode = apex_get_combat_effective_mode();
     if ((eff_mode == 0 && !g_apex.trig_enabled) || wpn.isSpecialAbility) {
         g_trig_state.locked  = false;
         g_locked_ent         = 0;
         g_aim_has_prev_punch = false;
+        g_aim_applied_comp   = ApexQAngle{};
         run_standalone_rcs();
         return;
     }
@@ -619,6 +624,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     if (eff_mode == 0 || !aim_key_active) {
         g_locked_ent         = 0;
         g_aim_has_prev_punch = false;
+        g_aim_applied_comp   = ApexQAngle{};
         g_hc_prev_fire       = fire_held;
         run_standalone_rcs();
         return;
@@ -696,6 +702,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     if (!best) {
         g_locked_ent         = 0;
         g_aim_has_prev_punch = false;
+        g_aim_applied_comp   = ApexQAngle{};
         g_hc_prev_fire       = fire_held;
         run_standalone_rcs();
 
@@ -713,6 +720,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     if (g_locked_ent != best->entityPtr) {
         g_locked_ent         = best->entityPtr;
         g_aim_has_prev_punch = false;
+        g_aim_applied_comp   = ApexQAngle{};
     }
     g_rcs_state.hasPrev = false; // Standalone RCS yields cleanly while Aimbot owns recoil comp
 
@@ -729,6 +737,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     int32_t hc_pct = g_apex.aim_hitchance_pct;
     if (hc_pct <= 0 || hc_pct > 100) hc_pct = 100;
     bool firing_now = fire_held || trig_fired_frame;
+    if (firing_now) g_last_fire_us = now_us;
     if (hc_pct >= 100) {
         g_hc_shot_hit = true;
     } else if (firing_now) {
@@ -751,34 +760,45 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         targ_ang.x = apex_clamp_f32(targ_ang.x + sp * miss_mag, -89.0f, 89.0f);
         targ_ang.y = apex_norm_angle(targ_ang.y + sy * miss_mag);
     }
-
-    // Integrated Aimbot Recoil Compensation:
-    // 1) Subtract full active recoil punch from desired target angle (100% by default)
-    // 2) Apply frame-to-frame recoil kick delta 1:1 BEFORE smoothing so even smooth > 1 never climbs off target!
-    float comp = (g_apex.aim_rcs_enabled != 0) ? apex_clamp_f32(g_apex.aim_rcs_pct * 0.01f, 0.0f, 1.0f) : 0.0f;
-    float d_punch_p = 0.0f, d_punch_y = 0.0f;
-    if (g_aim_has_prev_punch && comp > 0.0f) {
-        d_punch_p = apex_clamp_f32(true_punch_p - g_aim_prev_punch.pitch, -15.0f, 15.0f) * comp;
-        d_punch_y = apex_clamp_f32(true_punch_y - g_aim_prev_punch.yaw,   -15.0f, 15.0f) * comp;
-    }
-    g_aim_prev_punch     = ApexQAngle{ true_punch_p, true_punch_y, 0.0f };
-    g_aim_has_prev_punch = true;
-
-    if (comp > 0.0f) {
-        targ_ang.x = apex_clamp_f32(apex_norm_angle(targ_ang.x - apex_clamp_f32(true_punch_p, -25.0f, 25.0f) * comp), -89.0f, 89.0f);
-        targ_ang.y = apex_norm_angle(targ_ang.y - apex_clamp_f32(true_punch_y, -25.0f, 25.0f) * comp);
-    }
     if (g_apex.aim_sway_amp > 0.0f) {
         float phase = (float)(g_apex_frame_count % 3600u) * 0.05f;
         targ_ang.x += sinf(phase) * g_apex.aim_sway_amp;
         targ_ang.y += cosf(phase * 0.83f) * g_apex.aim_sway_amp;
     }
 
-    float base_p = apex_clamp_f32(apex_norm_angle(cur_ang.pitch - d_punch_p), -89.0f, 89.0f);
-    float base_y = apex_norm_angle(cur_ang.yaw - d_punch_y);
+    // Bounce-free Aimbot Recoil Compensation:
+    // - Only compensate active firing recoil (zero false sway-lag punch while not shooting!)
+    // - Filter any 1-frame sign-flip artifact between 0x25F0 (sway) and 0x2600 (viewAngles)
+    // - Decouple target smoothing (unpunched angle) from full active recoil subtraction
+    bool recoil_window = firing_now || (g_last_fire_us != 0 && now_us >= g_last_fire_us && (now_us - g_last_fire_us) <= 180000ULL);
+    float eff_punch_p = 0.0f, eff_punch_y = 0.0f;
+    if (recoil_window && g_apex.aim_rcs_enabled != 0) {
+        float raw_p = apex_clamp_f32(true_punch_p, -14.0f, 14.0f);
+        float raw_y = apex_clamp_f32(true_punch_y, -9.0f,  9.0f);
+        if (g_aim_has_prev_punch) {
+            if (raw_p * g_aim_prev_punch.pitch < -0.5f && fabsf(raw_p - g_aim_prev_punch.pitch) > 2.2f) {
+                raw_p = g_aim_prev_punch.pitch * 0.85f;
+            }
+            if (raw_y * g_aim_prev_punch.yaw < -0.5f && fabsf(raw_y - g_aim_prev_punch.yaw) > 2.2f) {
+                raw_y = g_aim_prev_punch.yaw * 0.85f;
+            }
+        }
+        eff_punch_p = raw_p;
+        eff_punch_y = raw_y;
+        g_aim_prev_punch     = ApexQAngle{ raw_p, raw_y, 0.0f };
+        g_aim_has_prev_punch = true;
+    } else {
+        g_aim_has_prev_punch = false;
+    }
 
-    float raw_dp = apex_norm_angle(targ_ang.x - base_p);
-    float raw_dy = apex_norm_angle(targ_ang.y - base_y);
+    float comp   = (g_apex.aim_rcs_enabled != 0 && recoil_window) ? apex_clamp_f32(g_apex.aim_rcs_pct * 0.01f, 0.0f, 1.0f) : 0.0f;
+    float comp_p = eff_punch_p * comp;
+    float comp_y = eff_punch_y * comp;
+
+    float unp_p = apex_clamp_f32(apex_norm_angle(cur_ang.pitch + g_aim_applied_comp.pitch), -89.0f, 89.0f);
+    float unp_y = apex_norm_angle(cur_ang.yaw + g_aim_applied_comp.yaw);
+    float raw_dp = apex_norm_angle(targ_ang.x - unp_p);
+    float raw_dy = apex_norm_angle(targ_ang.y - unp_y);
     float dp = raw_dp;
     float dy = raw_dy;
     float sm = (eff_mode == 2) ? 1.0f : (g_apex.aim_smooth >= 1.0f ? g_apex.aim_smooth : 1.0f);
@@ -791,8 +811,12 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
             dy = apex_clamp_f32(dy, -g_apex.aim_max_step_deg, g_apex.aim_max_step_deg);
         }
     }
-    cur_ang.pitch = apex_clamp_f32(apex_norm_angle(base_p + dp), -89.0f, 89.0f);
-    cur_ang.yaw   = apex_norm_angle(base_y + dy);
+    float next_unp_p = apex_clamp_f32(apex_norm_angle(unp_p + dp), -89.0f, 89.0f);
+    float next_unp_y = apex_norm_angle(unp_y + dy);
+
+    cur_ang.pitch      = apex_clamp_f32(apex_norm_angle(next_unp_p - comp_p), -89.0f, 89.0f);
+    cur_ang.yaw        = apex_norm_angle(next_unp_y - comp_y);
+    g_aim_applied_comp = ApexQAngle{ comp_p, comp_y, 0.0f };
     bool wr_ok = apex_safe_write_rw((void*)(local_player + APX_ENT_VIEW_ANGLES), &cur_ang, sizeof(cur_ang));
 
     static int s_aim_lock_logged = 0;
@@ -802,7 +826,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         snprintf(alog, sizeof(alog),
                  "mode=%d k=%d cands=%d dist=%.1fm spd=%.0f p=(%.2f,%.2f) raw=(%.2f,%.2f) out=(%.2f,%.2f) vis=%d hc=%d wr=%d",
                  eff_mode, (int)g_apex.aim_bind_mode, (int)cand_count, best->worldDist, wpn.projSpeed,
-                 true_punch_p, true_punch_y, raw_dp, raw_dy, dp, dy,
+                 eff_punch_p, eff_punch_y, raw_dp, raw_dy, dp, dy,
                  (int)g_apex.aim_visible_only, (int)hc_pct, wr_ok ? 1 : 0);
         apex_crashlog_step("AIM_FIRST_LOCK", alog);
     }

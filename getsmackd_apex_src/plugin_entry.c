@@ -44,6 +44,9 @@ static Detour           g_det_reg_bufs;
 static Detour           g_det_submit_flip;
 static int              g_video_hooks_installed = 0;
 static uint64_t         g_last_frame_us         = 0;
+static volatile uint64_t g_real_flip_seq        = 0;
+static volatile uint64_t g_real_flip_last_us    = 0;
+static float            g_real_flip_fps         = 60.0f;
 static volatile int     g_overlay_started       = 0;
 static volatile int     g_worker_stop           = 0;
 static uintptr_t        g_pending_base          = 0;
@@ -647,17 +650,43 @@ static int32_t hook_sceVideoOutSubmitFlip(
     int32_t flipMode,
     int64_t flipArg) {
     apex_set_video_out_handle(handle);
-    if (bufferIndex >= 0 && bufferIndex < 16 && g_surfaces[bufferIndex].valid) {
-        render_tick_on_surface(
-            g_surfaces[bufferIndex].addr,
-            g_surfaces[bufferIndex].width,
-            g_surfaces[bufferIndex].height,
-            g_surfaces[bufferIndex].pitch,
-            g_surfaces[bufferIndex].tiling);
-    } else {
-        render_tick_on_surface(NULL, 1920u, 1080u, 1920u, 0);
+    uint64_t now_us = sceKernelGetProcessTime();
+    uint64_t prev_us = g_real_flip_last_us;
+    g_real_flip_last_us = now_us;
+    g_real_flip_seq++;
+    if (prev_us != 0 && now_us > prev_us) {
+        uint64_t fdt = now_us - prev_us;
+        if (fdt >= 2500ULL && fdt <= 500000ULL) {
+            float inst = 1000000.0f / (float)fdt;
+            if (inst > 240.0f) inst = 240.0f;
+            g_real_flip_fps = g_real_flip_fps * 0.90f + inst * 0.10f;
+        }
+    }
+
+    if (!g_vgui_hook_installed) {
+        if (bufferIndex >= 0 && bufferIndex < 16 && g_surfaces[bufferIndex].valid) {
+            render_tick_on_surface(
+                g_surfaces[bufferIndex].addr,
+                g_surfaces[bufferIndex].width,
+                g_surfaces[bufferIndex].height,
+                g_surfaces[bufferIndex].pitch,
+                g_surfaces[bufferIndex].tiling);
+        } else {
+            render_tick_on_surface(NULL, 1920u, 1080u, 1920u, 0);
+        }
     }
     return Detour_Stub(&g_det_submit_flip, sce_vo_submit_flip_t, handle, bufferIndex, flipMode, flipArg);
+}
+
+float apex_get_real_fps(void) {
+    if (g_real_flip_seq > 2ULL && g_real_flip_fps >= 1.0f && g_real_flip_fps <= 300.0f) {
+        return g_real_flip_fps;
+    }
+    return 60.0f;
+}
+
+uint64_t apex_get_real_flip_seq(void) {
+    return g_real_flip_seq;
 }
 
 static int is_supported_apex_title(const char* tid) {
@@ -722,11 +751,7 @@ static void* apex_worker_thread(void* arg) {
     apex_features_init(g_pending_base);
 
     apex_crashlog_step("W2_CONFIG_LOAD", "");
-    if (apex_config_load(-1) != 0) {
-        apex_config_write_defaults(&g_apex);
-        apex_config_apply_colors();
-    }
-    apex_config_load_loot_blob();
+    apex_config_boot_load();
 
     apex_crashlog_step("W3_PAD_INIT", "");
     apex_pad_init();
@@ -749,9 +774,8 @@ static void* apex_worker_thread(void* arg) {
 
     apex_crashlog_step("W7_VTABLE_HOOKS", "");
     apex_install_game_vtable_hooks();
-    if (install_vgui_paint_hook(1) != 0) {
-        install_video_hooks();
-    }
+    install_vgui_paint_hook(1);
+    install_video_hooks();
     apex_crashlog_step("W9_WATCHDOG_ENTER", "");
 
     // Watchdog loop retries VGUI hook + drives notifications & fallback pad polling
@@ -842,9 +866,6 @@ attr_public int32_t plugin_unload(int32_t argc, const char* argv[]) {
     remove_vgui_paint_hook();
     remove_video_hooks();
     apex_features_shutdown();
-    if (g_overlay_started) {
-        apex_config_save(g_apex.active_profile);
-    }
     apex_bridge_shutdown();
     apex_pad_shutdown();
     apex_crashlog_uninstall();

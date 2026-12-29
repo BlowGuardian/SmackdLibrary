@@ -79,6 +79,47 @@ struct RadarLootBlip {
 static RadarLootBlip g_radar_loot_blips[64]{};
 static int32_t       g_radar_loot_count = 0;
 
+// Per-flip visual cache so redundant VGUI passes never repeat syscalls, entity scans, Glow/Loot, or Combat
+struct CachedEspEntry {
+    float    bx, by, box_w, box_h;
+    float    sfx, sfy;
+    uint32_t box_col;
+    float    hp_frac;
+    bool     has_sh;
+    float    sh_frac;
+    uint32_t sh_col;
+    int32_t  valid_bones;
+    ApexVec2 js[17];
+    bool     j_ok[17];
+    float    bone_len2[16];
+    char     tag[64];
+    bool     has_tag;
+    bool     draw_skel;
+};
+
+struct CachedLootEntry {
+    float    x, y;
+    uint8_t  tier;
+    char     body[64];
+    uint32_t col;
+};
+
+struct CachedRadarDot {
+    float    px, py;
+    uint32_t col;
+};
+
+static uint64_t       g_last_sim_flip      = ~0ULL;
+static uint64_t       g_last_sim_us        = 0;
+static bool           g_cached_in_game     = false;
+static ApexVec3       g_cached_local_org{};
+static CachedEspEntry g_cached_esp[16]{};
+static int32_t        g_cached_esp_count   = 0;
+static CachedLootEntry g_cached_loot[32]{};
+static int32_t        g_cached_loot_count  = 0;
+static CachedRadarDot g_cached_radar_dots[64]{};
+static int32_t        g_cached_radar_count = 0;
+
 // Exact 23-field entity Highlight offsets (verified Spectrum_Apex_ImGui.sprx 0x2f2dc0)
 static constexpr uint32_t kHighlightFieldOffsets[23] = {
     0x228, 0x22C, 0x230, 0x234, 0x238, 0x23C,
@@ -726,12 +767,16 @@ static void render_radar_widget(uintptr_t eboot_base, uintptr_t local_player, in
     };
 
     // Draw Loot dots on radar first (compact 4x4 squares = zero scanline triangle bloat)
+    g_cached_radar_count = 0;
     if (g_apex.radar_show_loot && g_radar_loot_count > 0) {
         int32_t lcap = (g_radar_loot_count < 28) ? g_radar_loot_count : 28;
         for (int32_t i = 0; i < lcap; ++i) {
             float px, py;
             project_dot(g_radar_loot_blips[i].org, px, py);
             apex_overlay_rect(px - 2.0f, py - 2.0f, 4.0f, 4.0f, g_radar_loot_blips[i].col, 1.0f, 1);
+            if (g_cached_radar_count < 64) {
+                g_cached_radar_dots[g_cached_radar_count++] = CachedRadarDot{ px, py, g_radar_loot_blips[i].col };
+            }
         }
     }
 
@@ -766,6 +811,9 @@ static void render_radar_widget(uintptr_t eboot_base, uintptr_t local_player, in
         uint32_t col = is_ally ? 0xFF40D8FFu : (bleed > 0 ? 0xFF60A0FFu : (is_npc ? 0xFFFF9838u : 0xFF3E44FFu));
         apex_overlay_rect(px - 3.5f, py - 3.5f, 7.0f, 7.0f, 0xEE000000u, 1.0f, 1);
         apex_overlay_rect(px - 2.5f, py - 2.5f, 5.0f, 5.0f, col, 1.0f, 1);
+        if (g_cached_radar_count < 64) {
+            g_cached_radar_dots[g_cached_radar_count++] = CachedRadarDot{ px, py, col };
+        }
         blips_drawn++;
     }
 
@@ -889,6 +937,14 @@ static void step_player_esp_and_glow(
     int32_t tracked = 0;
     int32_t esp_drawn = 0;
     int32_t esp_cap = g_apex.menu_open ? 4 : 14;
+    static uint8_t kSkelPairs[16][2] = {
+        {0, 1}, {1, 2}, {2, 3}, {3, 4},
+        {1, 5}, {5, 6}, {6, 7},
+        {1, 8}, {8, 9}, {9, 10},
+        {4, 11}, {11, 12}, {12, 13},
+        {4, 14}, {14, 15}, {15, 16}
+    };
+    g_cached_esp_count = 0;
     for (int32_t pass_i = 0; pass_i < total_pass; ++pass_i) {
         int32_t idx = (pass_i < 128) ? (pass_i + 1) : g_npc_slots[pass_i - 128];
         ApexEntitySlot slot{};
@@ -1106,7 +1162,7 @@ static void step_player_esp_and_glow(
         if (g_apex.esp_snaplines) {
             apex_overlay_line(g_apex_screen_w * 0.5f, g_apex_screen_h, sf.x, sf.y, box_col, 1.2f);
         }
-        if (!menu_lite && g_apex.esp_name_tag || !menu_lite && g_apex.esp_dist_tag) {
+        if (!menu_lite && (g_apex.esp_name_tag || g_apex.esp_dist_tag)) {
             char name[32]{};
             if (!is_npc && idx <= 128) {
                 apex_safe_read((const void*)(names_base + (size_t)idx * 0x20u), name, 31);
@@ -1118,6 +1174,33 @@ static void step_player_esp_and_glow(
             else if (g_apex.esp_name_tag) snprintf(tag, sizeof(tag), "%s", name);
             else snprintf(tag, sizeof(tag), "%.0fm", dist_m);
             apex_overlay_text_ex(bx, by - 16.0f, tag, 0xFFFFFFFFu, g_apex.esp_text_outline);
+            if (g_cached_esp_count < 16) {
+                CachedEspEntry& ce = g_cached_esp[g_cached_esp_count++];
+                ce.bx = bx; ce.by = by; ce.box_w = box_w; ce.box_h = box_h;
+                ce.sfx = sf.x; ce.sfy = sf.y;
+                ce.box_col = box_col;
+                ce.hp_frac = apex_clamp_f32((float)hp / (float)(max_hp > 0 ? max_hp : 100), 0.0f, 1.0f);
+                ce.has_sh  = (max_sh > 0);
+                ce.sh_frac = (max_sh > 0) ? apex_clamp_f32((float)sh / (float)max_sh, 0.0f, 1.0f) : 0.0f;
+                ce.sh_col  = (max_sh > 0) ? shield_tier_color(max_sh) : 0u;
+                ce.has_tag = true;
+                ce.draw_skel = (!menu_lite && g_apex.esp_skeleton != 0);
+                ce.valid_bones = 0;
+                snprintf(ce.tag, sizeof(ce.tag), "%s", tag);
+            }
+        } else if (g_cached_esp_count < 16) {
+            CachedEspEntry& ce = g_cached_esp[g_cached_esp_count++];
+            ce.bx = bx; ce.by = by; ce.box_w = box_w; ce.box_h = box_h;
+            ce.sfx = sf.x; ce.sfy = sf.y;
+            ce.box_col = box_col;
+            ce.hp_frac = apex_clamp_f32((float)hp / (float)(max_hp > 0 ? max_hp : 100), 0.0f, 1.0f);
+            ce.has_sh  = (max_sh > 0);
+            ce.sh_frac = (max_sh > 0) ? apex_clamp_f32((float)sh / (float)max_sh, 0.0f, 1.0f) : 0.0f;
+            ce.sh_col  = (max_sh > 0) ? shield_tier_color(max_sh) : 0u;
+            ce.has_tag = false;
+            ce.draw_skel = (!menu_lite && g_apex.esp_skeleton != 0);
+            ce.valid_bones = 0;
+            ce.tag[0] = '\0';
         }
     }
     g_apex_telem.tracked_players = tracked;
@@ -1290,6 +1373,7 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
     int32_t tracked = 0;
     int32_t labels_drawn = 0;
     int32_t max_labels = g_apex.menu_open ? 10 : 32;
+    g_cached_loot_count = 0;
     for (int32_t k = 0; k < g_loot_slot_count; ++k) {
         int32_t idx = g_loot_slots[k];
         ApexEntitySlot slot{};
@@ -1364,6 +1448,11 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
                 else                       snprintf(body, sizeof(body), "%s", iname);
                 const char* rlbl = g_apex.loot_show_rarity ? loot_rarity_short_label(tier) : nullptr;
                 apex_overlay_loot_tag(sp.x, sp.y, rlbl, body, rcol, g_apex.loot_outline);
+                if (g_cached_loot_count < 32) {
+                    CachedLootEntry& ce = g_cached_loot[g_cached_loot_count++];
+                    ce.x = sp.x; ce.y = sp.y; ce.tier = (uint8_t)tier; ce.col = rcol;
+                    snprintf(ce.body, sizeof(ce.body), "%s", body);
+                }
                 labels_drawn++;
             }
         }
@@ -1906,35 +1995,150 @@ void apex_remove_game_vtable_hooks(void) {
     }
 }
 
+static void replay_hud_and_radar_on_cached_pass(void) {
+    bool menu_lite = (g_apex.menu_open != 0);
+    if (g_apex.esp_enabled) {
+        for (int32_t i = 0; i < g_cached_esp_count; ++i) {
+            const CachedEspEntry& ce = g_cached_esp[i];
+            float bx = ce.bx, by = ce.by, box_w = ce.box_w, box_h = ce.box_h;
+            uint32_t box_col = ce.box_col;
+            if (g_apex.esp_full_box) {
+                apex_overlay_rect(bx, by, box_w, box_h, (box_col & 0x00FFFFFFu) | 0x2E000000u, 1.0f, 1);
+            }
+            if (g_apex.esp_box_mode == 1) {
+                if (g_apex.esp_outlines) {
+                    apex_overlay_rect(bx - 1.0f, by - 1.0f, box_w + 2.0f, box_h + 2.0f, 0xEC000000u, 1.0f, 0);
+                    apex_overlay_rect(bx + 1.5f, by + 1.5f, box_w - 3.0f, box_h - 3.0f, 0xEC000000u, 1.0f, 0);
+                }
+                apex_overlay_rect(bx, by, box_w, box_h, box_col, 1.8f, 0);
+            } else if (g_apex.esp_box_mode == 2) {
+                float cw = box_w * 0.25f, ch = box_h * 0.22f;
+                auto dc = [&](float pad, uint32_t col, float th) {
+                    apex_overlay_line(bx - pad, by - pad, bx + cw + pad, by - pad, col, th);
+                    apex_overlay_line(bx - pad, by - pad, bx - pad, by + ch + pad, col, th);
+                    apex_overlay_line(bx + box_w + pad, by - pad, bx + box_w - cw - pad, by - pad, col, th);
+                    apex_overlay_line(bx + box_w + pad, by - pad, bx + box_w + pad, by + ch + pad, col, th);
+                    apex_overlay_line(bx - pad, by + box_h + pad, bx + cw + pad, by + box_h + pad, col, th);
+                    apex_overlay_line(bx - pad, by + box_h + pad, bx - pad, by + box_h - ch - pad, col, th);
+                    apex_overlay_line(bx + box_w + pad, by + box_h + pad, bx + box_w - cw - pad, by + box_h + pad, col, th);
+                    apex_overlay_line(bx + box_w + pad, by + box_h + pad, bx + box_w + pad, by + box_h - ch - pad, col, th);
+                };
+                if (g_apex.esp_outlines) dc(1.0f, 0xEC000000u, 3.0f);
+                dc(0.0f, box_col, 1.8f);
+            }
+            float bar_x = bx - 5.0f;
+            if (g_apex.esp_health_bar) {
+                if (g_apex.esp_outlines) apex_overlay_rect(bar_x - 1.0f, by - 1.0f, 5.0f, box_h + 2.0f, 0xEC000000u, 1.0f, 1);
+                apex_overlay_rect(bar_x, by, 3.0f, box_h, 0xAA0E1016u, 1.0f, 1);
+                apex_overlay_rect(bar_x, by + box_h * (1.0f - ce.hp_frac), 3.0f, box_h * ce.hp_frac, 0xFF38E848u, 1.0f, 1);
+                bar_x -= 5.0f;
+            }
+            if (g_apex.esp_shield_bar && ce.has_sh) {
+                if (g_apex.esp_outlines) apex_overlay_rect(bar_x - 1.0f, by - 1.0f, 5.0f, box_h + 2.0f, 0xEC000000u, 1.0f, 1);
+                apex_overlay_rect(bar_x, by, 3.0f, box_h, 0xAA0E1016u, 1.0f, 1);
+                apex_overlay_rect(bar_x, by + box_h * (1.0f - ce.sh_frac), 3.0f, box_h * ce.sh_frac, ce.sh_col, 1.0f, 1);
+            }
+            if (g_apex.esp_snaplines) {
+                apex_overlay_line(g_apex_screen_w * 0.5f, g_apex_screen_h, ce.sfx, ce.sfy, box_col, 1.2f);
+            }
+            if (!menu_lite && ce.has_tag) {
+                apex_overlay_text_ex(bx, by - 16.0f, ce.tag, 0xFFFFFFFFu, g_apex.esp_text_outline);
+            }
+        }
+    }
+    if (g_apex.hud_world_coords) {
+        char coords[96];
+        snprintf(coords, sizeof(coords), "POS: %.1f, %.1f, %.1f",
+                 g_cached_local_org.x, g_cached_local_org.y, g_cached_local_org.z);
+        apex_overlay_text(18.0f, 48.0f, coords, g_apex_colors.text);
+    }
+    if (g_apex.hud_spectators && g_apex_telem.spectator_count > 0) {
+        int shown = (g_apex_telem.spectator_count < 8) ? g_apex_telem.spectator_count : 8;
+        float x = 18.0f, y = 78.0f;
+        apex_overlay_rect(x, y, 224.0f, 24.0f + (float)shown * 18.0f, 0xCC161018u, 1.0f, 1);
+        apex_overlay_rect(x, y, 224.0f, 24.0f + (float)shown * 18.0f, 0xFF3848FFu, 1.2f, 0);
+        char hdr[48];
+        snprintf(hdr, sizeof(hdr), "SPECTATORS (%d)", g_apex_telem.spectator_count);
+        apex_overlay_text(x + 8.0f, y + 4.0f, hdr, 0xFF4860FFu);
+        for (int i = 0; i < shown; ++i) {
+            apex_overlay_text(x + 10.0f, y + 24.0f + (float)i * 18.0f, g_apex_telem.spectator_names[i], 0xFFFFFFFFu);
+        }
+    }
+    if (g_apex.radar_enabled) {
+        float cx = g_apex.radar_pos_x, cy = g_apex.radar_pos_y;
+        float r  = (g_apex.radar_radius_px > 24.0f) ? g_apex.radar_radius_px : 90.0f;
+        if (cx < r + 4.0f) cx = r + 4.0f;
+        if (cy < r + 4.0f) cy = r + 4.0f;
+        if (g_apex.radar_circular) {
+            apex_overlay_radar_disc(cx, cy, r, 0xCC0D1018u, g_apex_colors.border);
+        } else {
+            apex_overlay_rect(cx - r, cy - r, r * 2.0f, r * 2.0f, 0xCC0D1018u, 1.0f, 1);
+            apex_overlay_rect(cx - r, cy - r, r * 2.0f, r * 2.0f, g_apex_colors.border, 1.5f, 0);
+        }
+        apex_overlay_line(cx - r * 0.85f, cy, cx + r * 0.85f, cy, 0x2CFFFFFFu, 1.0f);
+        apex_overlay_line(cx, cy - r * 0.85f, cx, cy + r * 0.85f, 0x2CFFFFFFu, 1.0f);
+        float cone_d = r * 0.68f;
+        apex_overlay_line(cx, cy, cx - cone_d * 0.707f, cy - cone_d * 0.707f, 0x55FFFFFFu, 1.0f);
+        apex_overlay_line(cx, cy, cx + cone_d * 0.707f, cy - cone_d * 0.707f, 0x55FFFFFFu, 1.0f);
+        for (int32_t i = 0; i < g_cached_radar_count; ++i) {
+            const CachedRadarDot& d = g_cached_radar_dots[i];
+            apex_overlay_rect(d.px - 3.0f, d.py - 3.0f, 6.0f, 6.0f, d.col, 1.0f, 1);
+        }
+        apex_overlay_rect(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f, 0xEE000000u, 1.0f, 1);
+        apex_overlay_rect(cx - 3.0f, cy - 3.0f, 6.0f, 6.0f, 0xFF38E848u, 1.0f, 1);
+    }
+    for (int32_t i = 0; i < g_cached_loot_count; ++i) {
+        const CachedLootEntry& cl = g_cached_loot[i];
+        const char* rlbl = g_apex.loot_show_rarity ? loot_rarity_short_label(cl.tier) : nullptr;
+        apex_overlay_loot_tag(cl.x, cl.y, rlbl, cl.body, cl.col, g_apex.loot_outline);
+    }
+}
+
 void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask) {
+    draw_crosshair_and_fov();
+
     uintptr_t base = g_apex_telem.eboot_base;
     if (!apex_is_valid_ptr((const void*)base)) {
-        draw_crosshair_and_fov();
         return;
     }
+
+    uint64_t cur_flip = apex_get_real_flip_seq();
+    bool do_sim = (cur_flip != g_last_sim_flip) || ((now_us - g_last_sim_us) >= 15000ULL);
+    if (!do_sim) {
+        if (g_cached_in_game) {
+            replay_hud_and_radar_on_cached_pass();
+        }
+        return;
+    }
+    g_last_sim_flip = cur_flip;
+    g_last_sim_us   = now_us;
 
     uint32_t h1 = 0xFFFFFFFFu, h2 = 0xFFFFFFFFu;
     uintptr_t local_player = resolve_local_player(base, &h1, &h2);
     if (!local_player) {
         g_apex_telem.in_game = 0;
+        g_cached_in_game     = false;
+        g_cached_esp_count   = 0;
+        g_cached_loot_count  = 0;
+        g_cached_radar_count = 0;
         g_cached_heirloom_id  = -1;
         g_cached_heirloom_idx = -1;
         g_heirloom_warned_miss = false;
-        draw_crosshair_and_fov();
         return;
     }
     g_apex_telem.in_game = 1;
+    g_cached_in_game     = true;
 
     int32_t local_team = 0;
     apex_safe_read((const void*)(local_player + APX_ENT_TEAM), &local_team, sizeof(local_team));
     read_entity_origin(base, local_player, g_apex_telem.local_origin);
+    g_cached_local_org = g_apex_telem.local_origin;
 
     float view_proj[16]{};
     int vp_src = 0;
     uintptr_t dbg_mptr = 0, dbg_vr = 0, dbg_vt = 0, dbg_fn = 0;
     bool has_matrix = resolve_view_proj_matrix(base, view_proj, &vp_src, &dbg_mptr, &dbg_vr, &dbg_vt, &dbg_fn);
 
-    draw_crosshair_and_fov();
     step_spectator_and_hud(base, local_player, g_apex_telem.local_origin);
     step_player_esp_and_glow(base, local_player, local_team, g_apex_telem.local_origin, has_matrix ? view_proj : nullptr);
     step_loot_esp(base, g_apex_telem.local_origin, has_matrix ? view_proj : nullptr);

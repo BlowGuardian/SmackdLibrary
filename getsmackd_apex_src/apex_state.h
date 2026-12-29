@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.20"
+#define APEX_VERSION_STR        "v2.21"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -320,6 +320,7 @@ extern uint64_t             g_apex_frame_count;
 void apex_config_write_defaults(ApexTemplateState* out);
 void apex_config_apply_colors(void);
 void apex_config_apply_theme_preset(int32_t theme_id);
+void apex_config_boot_load(void);
 int  apex_config_load(int32_t profile_idx);
 int  apex_config_save(int32_t profile_idx);
 int  apex_config_save_profile(int32_t profile_idx);
