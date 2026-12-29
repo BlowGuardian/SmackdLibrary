@@ -2386,7 +2386,7 @@ int apex_install_game_vtable_hooks(void) {
     uintptr_t hl_orig = 0;
     if (apex_safe_read(hl_slot, &hl_orig, sizeof(hl_orig)) && apex_is_valid_ptr((const void*)hl_orig)) {
         uintptr_t pg = reinterpret_cast<uintptr_t>(hl_slot) & ~uintptr_t(0x3FFF);
-        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7) == 0) {
+        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, APX_PROT_RW) == 0) {
             if (cas_uintptr(hl_slot, hl_orig, (uintptr_t)hook_highlight_stub) == hl_orig) {
                 g_vtable_highlight = { hl_slot, hl_orig, (uintptr_t)hook_highlight_stub, true };
             }
@@ -2405,7 +2405,7 @@ int apex_install_game_vtable_hooks(void) {
     if (apex_safe_read(tp_slot, &tp_orig, sizeof(tp_orig)) &&
         tp_orig == (base + APX_RVA_THIRDPERSON_HOOK_FN)) {
         uintptr_t pg = reinterpret_cast<uintptr_t>(tp_slot) & ~uintptr_t(0x3FFF);
-        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7) == 0) {
+        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, APX_PROT_RW) == 0) {
             if (cas_uintptr(tp_slot, tp_orig, (uintptr_t)hook_thirdperson_check) == tp_orig) {
                 g_vtable_thirdperson = { tp_slot, tp_orig, (uintptr_t)hook_thirdperson_check, true };
                 apex_crashlog_step("TP_HOOK_OK", "CInput+0x130 hooked");
@@ -2420,13 +2420,13 @@ void apex_remove_game_vtable_hooks(void) {
     apex_remove_combat_vtable_hooks();
     if (g_vtable_highlight.installed && apex_is_valid_ptr(g_vtable_highlight.slot)) {
         uintptr_t pg = reinterpret_cast<uintptr_t>(g_vtable_highlight.slot) & ~uintptr_t(0x3FFF);
-        sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7);
+        sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, APX_PROT_RW);
         cas_uintptr(g_vtable_highlight.slot, g_vtable_highlight.detour, g_vtable_highlight.orig);
         g_vtable_highlight.installed = false;
     }
     if (g_vtable_thirdperson.installed && apex_is_valid_ptr(g_vtable_thirdperson.slot)) {
         uintptr_t pg = reinterpret_cast<uintptr_t>(g_vtable_thirdperson.slot) & ~uintptr_t(0x3FFF);
-        sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7);
+        sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, APX_PROT_RW);
         cas_uintptr(g_vtable_thirdperson.slot, g_vtable_thirdperson.detour, g_vtable_thirdperson.orig);
         g_vtable_thirdperson.installed = false;
     }

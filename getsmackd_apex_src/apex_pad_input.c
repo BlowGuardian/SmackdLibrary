@@ -225,7 +225,7 @@ static int record_and_swap_got_slot(uintptr_t* slot, uintptr_t expected, uintptr
         if (g_got_patches[i].slot == slot) return 0;
     }
     uintptr_t page = ((uintptr_t)slot) & ~0x3FFFULL;
-    if (sceKernelMprotect((const void*)page, 0x4000, 7) != 0) return 0;
+    if (sceKernelMprotect((const void*)page, 0x4000, APX_PROT_RW) != 0) return 0;
     uintptr_t prev = __sync_val_compare_and_swap(slot, expected, replacement);
     if (prev == expected) {
         g_got_patches[g_got_patch_count].slot = slot;
@@ -338,7 +338,7 @@ void apex_pad_remove_hooks(void) {
     for (int i = 0; i < g_got_patch_count; ++i) {
         if (g_got_patches[i].slot) {
             uintptr_t page = ((uintptr_t)g_got_patches[i].slot) & ~0x3FFFULL;
-            sceKernelMprotect((const void*)page, 0x4000, 7);
+            sceKernelMprotect((const void*)page, 0x4000, APX_PROT_RW);
             __sync_val_compare_and_swap(g_got_patches[i].slot,
                                         g_got_patches[i].hook,
                                         g_got_patches[i].orig);

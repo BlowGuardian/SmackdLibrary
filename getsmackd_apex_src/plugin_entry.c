@@ -9,7 +9,11 @@
 #include "apex_features.h"
 #include "apex_crashlog.h"
 #include <Common.h>
+#ifndef APEX_PS5
 #include <Detour.h>
+#else
+#include <orbis/libkernel.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -40,8 +44,22 @@ typedef struct ApexVideoSurface {
 } ApexVideoSurface;
 
 static ApexVideoSurface g_surfaces[16];
+#ifndef APEX_PS5
 static Detour           g_det_reg_bufs;
 static Detour           g_det_submit_flip;
+#else
+typedef int32_t (*fn_vo_reg_t)(int32_t, int32_t, void* const*, int32_t, const void*);
+typedef int32_t (*fn_vo_flip_t)(int32_t, int32_t, int32_t, int64_t);
+static uintptr_t*       g_vo_reg_slot           = NULL;
+static uintptr_t*       g_vo_flip_slot          = NULL;
+static uintptr_t        g_vo_reg_orig           = 0;
+static uintptr_t        g_vo_flip_orig          = 0;
+static void*            g_vo_reg_fn             = NULL;
+static void*            g_vo_flip_fn            = NULL;
+static void*            g_vo_reg_target         = NULL;
+static void*            g_vo_flip_target        = NULL;
+static volatile int     g_ps5_started           = 0;
+#endif
 static int              g_video_hooks_installed = 0;
 static uint64_t         g_last_frame_us         = 0;
 static volatile uint64_t g_real_flip_seq        = 0;
@@ -577,12 +595,12 @@ static int install_vgui_paint_hook(int log_probe) {
     }
 
     uintptr_t pt_page = pt_slot_addr & ~(uintptr_t)0x3FFFull;
-    if (sceKernelMprotect((const void*)pt_page, 0x4000, 7) != 0) {
+    if (sceKernelMprotect((const void*)pt_page, 0x4000, APX_PROT_RW) != 0) {
         apex_crashlog_step("VGUI_MPROTECT_FAIL", "pt");
         return -1;
     }
     uintptr_t push_page = push_slot_addr & ~(uintptr_t)0x3FFFull;
-    if (push_page != pt_page && sceKernelMprotect((const void*)push_page, 0x4000, 7) != 0) {
+    if (push_page != pt_page && sceKernelMprotect((const void*)push_page, 0x4000, APX_PROT_RW) != 0) {
         apex_crashlog_step("VGUI_MPROTECT_FAIL", "push");
         return -1;
     }
@@ -614,7 +632,7 @@ static int install_vgui_paint_hook(int log_probe) {
     if (apex_safe_read((const void*)p8e_slot_addr, &cur_8e_fn, sizeof(cur_8e_fn)) &&
         cur_8e_fn == p8e_expected) {
         uintptr_t p8e_page = p8e_slot_addr & ~(uintptr_t)0x3FFFull;
-        if (sceKernelMprotect((const void*)p8e_page, 0x4000, 7) == 0) {
+        if (sceKernelMprotect((const void*)p8e_page, 0x4000, APX_PROT_RW) == 0) {
             uintptr_t* p8e_slot = (uintptr_t*)p8e_slot_addr;
             if (__sync_val_compare_and_swap(p8e_slot, cur_8e_fn, (uintptr_t)hook_vgui_paint_8e) == cur_8e_fn) {
                 g_vgui_8e_slot      = p8e_slot;
@@ -632,17 +650,17 @@ static void remove_vgui_paint_hook(void) {
     if (g_vgui_hook_installed) {
         if (g_vgui_8e_slot && g_vgui_8e_orig_addr) {
             uintptr_t page = ((uintptr_t)g_vgui_8e_slot) & ~(uintptr_t)0x3FFFull;
-            sceKernelMprotect((const void*)page, 0x4000, 7);
+            sceKernelMprotect((const void*)page, 0x4000, APX_PROT_RW);
             __sync_val_compare_and_swap(g_vgui_8e_slot, (uintptr_t)hook_vgui_paint_8e, g_vgui_8e_orig_addr);
         }
         if (g_push_mc_slot && g_push_orig_addr) {
             uintptr_t page = ((uintptr_t)g_push_mc_slot) & ~(uintptr_t)0x3FFFull;
-            sceKernelMprotect((const void*)page, 0x4000, 7);
+            sceKernelMprotect((const void*)page, 0x4000, APX_PROT_RW);
             __sync_val_compare_and_swap(g_push_mc_slot, (uintptr_t)hook_push_make_current, g_push_orig_addr);
         }
         if (g_vgui_paint_slot && g_vgui_paint_orig_addr) {
             uintptr_t page = ((uintptr_t)g_vgui_paint_slot) & ~(uintptr_t)0x3FFFull;
-            sceKernelMprotect((const void*)page, 0x4000, 7);
+            sceKernelMprotect((const void*)page, 0x4000, APX_PROT_RW);
             __sync_val_compare_and_swap(g_vgui_paint_slot, (uintptr_t)hook_paint_traverse, g_vgui_paint_orig_addr);
         }
         g_vgui_hook_installed = 0;
@@ -697,7 +715,12 @@ static int32_t hook_sceVideoOutRegisterBuffers(
     void* const* addresses,
     int32_t bufferNum,
     const void* attribute) {
+#ifndef APEX_PS5
     int32_t rc = Detour_Stub(&g_det_reg_bufs, sce_vo_reg_bufs_t, handle, startIndex, addresses, bufferNum, attribute);
+#else
+    fn_vo_reg_t orig = g_vo_reg_target ? (fn_vo_reg_t)g_vo_reg_target : (fn_vo_reg_t)g_vo_reg_fn;
+    int32_t rc = orig ? orig(handle, startIndex, addresses, bufferNum, attribute) : -1;
+#endif
     apex_set_video_out_handle(handle);
     if (rc == 0 && addresses && bufferNum > 0) {
         int32_t tiling = 0;
@@ -765,7 +788,12 @@ static int32_t hook_sceVideoOutSubmitFlip(
             render_tick_on_surface(NULL, 1920u, 1080u, 1920u, 0);
         }
     }
+#ifndef APEX_PS5
     return Detour_Stub(&g_det_submit_flip, sce_vo_submit_flip_t, handle, bufferIndex, flipMode, flipArg);
+#else
+    fn_vo_flip_t orig = g_vo_flip_target ? (fn_vo_flip_t)g_vo_flip_target : (fn_vo_flip_t)g_vo_flip_fn;
+    return orig ? orig(handle, bufferIndex, flipMode, flipArg) : -1;
+#endif
 }
 
 float apex_get_real_fps(void) {
@@ -806,6 +834,7 @@ static int install_video_hooks(void) {
     sceKernelDlsym(vo, "sceVideoOutRegisterBuffers", &fn_reg);
     sceKernelDlsym(vo, "sceVideoOutSubmitFlip", &fn_flip);
 
+#ifndef APEX_PS5
     if (fn_reg) {
         Detour_Construct(&g_det_reg_bufs, DetourMode_x64);
         Detour_DetourFunction(&g_det_reg_bufs, (uint64_t)(uintptr_t)fn_reg, (void*)hook_sceVideoOutRegisterBuffers);
@@ -819,14 +848,102 @@ static int install_video_hooks(void) {
     }
     apex_crashlog_step("VIDEO_DLSYM_FAIL", "");
     return -1;
+#else
+    g_vo_reg_fn = fn_reg;
+    g_vo_flip_fn = fn_flip;
+    auto resolve_stub = [](void* stub) -> void* {
+        uint8_t code[8]{};
+        if (!stub || !apex_safe_read(stub, code, sizeof(code))) return NULL;
+        uintptr_t a = (uintptr_t)stub;
+        if (code[0] == 0xFF && code[1] == 0x25) {
+            int32_t disp = 0;
+            memcpy(&disp, code + 2, sizeof(disp));
+            uintptr_t slot = (uintptr_t)((int64_t)(a + 6) + (int64_t)disp);
+            uintptr_t dst = 0;
+            if (apex_safe_read((const void*)slot, &dst, sizeof(dst)) && apex_is_valid_ptr((const void*)dst)) {
+                return (void*)dst;
+            }
+        }
+        return NULL;
+    };
+    g_vo_reg_target  = resolve_stub(fn_reg);
+    g_vo_flip_target = resolve_stub(fn_flip);
+
+    OrbisKernelModule mods[64];
+    size_t mcount = 0;
+    if (sceKernelGetModuleList(mods, 64, &mcount) == 0) {
+        for (size_t i = 0; i < mcount; ++i) {
+            OrbisKernelModuleInfo mi;
+            memset(&mi, 0, sizeof(mi));
+            mi.size = sizeof(mi);
+            if (sceKernelGetModuleInfo(mods[i], &mi) != 0) continue;
+            int is_eboot = (i == 0);
+            for (uint32_t s = 0; s < mi.segmentCount && s < 4; ++s) {
+                if ((uintptr_t)mi.segmentInfo[s].address == g_pending_base) is_eboot = 1;
+            }
+            if (!is_eboot) continue;
+            for (uint32_t s = 0; s < mi.segmentCount && s < 4; ++s) {
+                uintptr_t cur = (uintptr_t)mi.segmentInfo[s].address & ~0x7ULL;
+                uintptr_t end = (uintptr_t)mi.segmentInfo[s].address + mi.segmentInfo[s].size;
+                while (cur < end) {
+                    OrbisKernelVirtualQueryInfo vq;
+                    memset(&vq, 0, sizeof(vq));
+                    if (sceKernelVirtualQuery((const void*)cur, 0, &vq, sizeof(vq)) != 0 || (uintptr_t)vq.end <= cur) {
+                        cur = (cur + 0x4000ULL) & ~0x3FFFULL;
+                        continue;
+                    }
+                    uintptr_t rend = ((uintptr_t)vq.end < end) ? (uintptr_t)vq.end : end;
+                    if ((vq.protection & 1) != 0 && (vq.protection & 4) == 0) {
+                        for (uintptr_t p = cur; p + 8 <= rend; p += 8) {
+                            uintptr_t v = *(const uintptr_t*)p;
+                            if (!g_vo_reg_slot && fn_reg && (v == (uintptr_t)fn_reg || v == (uintptr_t)g_vo_reg_target)) {
+                                uintptr_t pg = p & ~0x3FFFULL;
+                                if (sceKernelMprotect((const void*)pg, 0x4000, APX_PROT_RW) == 0 &&
+                                    __sync_val_compare_and_swap((uintptr_t*)p, v, (uintptr_t)hook_sceVideoOutRegisterBuffers) == v) {
+                                    g_vo_reg_slot = (uintptr_t*)p;
+                                    g_vo_reg_orig = v;
+                                }
+                            } else if (!g_vo_flip_slot && fn_flip && (v == (uintptr_t)fn_flip || v == (uintptr_t)g_vo_flip_target)) {
+                                uintptr_t pg = p & ~0x3FFFULL;
+                                if (sceKernelMprotect((const void*)pg, 0x4000, APX_PROT_RW) == 0 &&
+                                    __sync_val_compare_and_swap((uintptr_t*)p, v, (uintptr_t)hook_sceVideoOutSubmitFlip) == v) {
+                                    g_vo_flip_slot = (uintptr_t*)p;
+                                    g_vo_flip_orig = v;
+                                }
+                            }
+                        }
+                    }
+                    cur = (rend + 7ULL) & ~7ULL;
+                }
+            }
+            break;
+        }
+    }
+    g_video_hooks_installed = 1;
+    apex_crashlog_step("VIDEO_HOOKS_OK", g_vo_flip_slot ? "PS5 GOT hooked" : "VGUI primary only");
+    return 0;
+#endif
 }
 
 static void remove_video_hooks(void) {
     if (g_video_hooks_installed) {
+#ifndef APEX_PS5
         Detour_RestoreFunction(&g_det_submit_flip);
         Detour_RestoreFunction(&g_det_reg_bufs);
         Detour_Destroy(&g_det_submit_flip);
         Detour_Destroy(&g_det_reg_bufs);
+#else
+        if (g_vo_flip_slot && g_vo_flip_orig) {
+            uintptr_t pg = ((uintptr_t)g_vo_flip_slot) & ~0x3FFFULL;
+            sceKernelMprotect((const void*)pg, 0x4000, APX_PROT_RW);
+            __sync_val_compare_and_swap(g_vo_flip_slot, (uintptr_t)hook_sceVideoOutSubmitFlip, g_vo_flip_orig);
+        }
+        if (g_vo_reg_slot && g_vo_reg_orig) {
+            uintptr_t pg = ((uintptr_t)g_vo_reg_slot) & ~0x3FFFULL;
+            sceKernelMprotect((const void*)pg, 0x4000, APX_PROT_RW);
+            __sync_val_compare_and_swap(g_vo_reg_slot, (uintptr_t)hook_sceVideoOutRegisterBuffers, g_vo_reg_orig);
+        }
+#endif
         g_video_hooks_installed = 0;
     }
 }
@@ -898,12 +1015,70 @@ attr_public int32_t plugin_load(int32_t argc, const char* argv[]) {
     apex_crashlog_install();
 
     apex_crashlog_step("P1_PRE_PROC_INFO", "");
+#ifndef APEX_PS5
     struct proc_info pi;
     for (size_t zi = 0; zi < sizeof(pi); ++zi) ((volatile uint8_t*)&pi)[zi] = 0;
     apex_crashlog_step("P1A_PI_ZEROED", "");
     int32_t pi_rc = sys_sdk_proc_info(&pi);
     apex_crashlog_step("P1B_SYS_SDK_RETURNED", "");
     pi.titleid[sizeof(pi.titleid) - 1] = '\0';
+#else
+    struct {
+        uintptr_t base_address;
+        char      titleid[16];
+    } pi;
+    memset(&pi, 0, sizeof(pi));
+    snprintf(pi.titleid, sizeof(pi.titleid), "%s", "CUSA12552");
+    {
+        FILE* f = fopen("/app0/sce_sys/param.sfo", "rb");
+        if (f) {
+            uint8_t buf[4096];
+            size_t n = fread(buf, 1, sizeof(buf), f);
+            fclose(f);
+            for (size_t k = 0; k + 9 <= n; ++k) {
+                if (memcmp(buf + k, "CUSA", 4) == 0 &&
+                    buf[k + 4] >= '0' && buf[k + 4] <= '9' &&
+                    buf[k + 5] >= '0' && buf[k + 5] <= '9' &&
+                    buf[k + 6] >= '0' && buf[k + 6] <= '9' &&
+                    buf[k + 7] >= '0' && buf[k + 7] <= '9' &&
+                    buf[k + 8] >= '0' && buf[k + 8] <= '9') {
+                    memcpy(pi.titleid, buf + k, 9);
+                    pi.titleid[9] = '\0';
+                    break;
+                }
+            }
+        }
+    }
+    int32_t pi_rc = -1;
+    {
+        OrbisKernelModule mods[64];
+        size_t mcount = 0;
+        if (sceKernelGetModuleList(mods, 64, &mcount) == 0 && mcount > 0) {
+            for (size_t i = 0; i < mcount; ++i) {
+                OrbisKernelModuleInfo mi;
+                memset(&mi, 0, sizeof(mi));
+                mi.size = sizeof(mi);
+                if (sceKernelGetModuleInfo(mods[i], &mi) == 0 && mi.segmentCount > 0) {
+                    if (strstr(mi.name, ".sprx") == NULL && strstr(mi.name, ".prx") == NULL) {
+                        pi.base_address = (uintptr_t)mi.segmentInfo[0].address;
+                        pi_rc = 0;
+                        break;
+                    }
+                }
+            }
+            if (pi_rc != 0) {
+                OrbisKernelModuleInfo mi;
+                memset(&mi, 0, sizeof(mi));
+                mi.size = sizeof(mi);
+                if (sceKernelGetModuleInfo(mods[0], &mi) == 0 && mi.segmentCount > 0) {
+                    pi.base_address = (uintptr_t)mi.segmentInfo[0].address;
+                    pi_rc = 0;
+                }
+            }
+        }
+    }
+    apex_crashlog_step("P1B_PS5_PROC_RESOLVED", pi.titleid);
+#endif
 
     {
         char pmsg[96];
@@ -968,6 +1143,11 @@ attr_public int32_t module_start(size_t argc, const void* args) {
     (void)args;
     apex_crashlog_reset();
     apex_crashlog_step("M0_MODULE_START", APEX_VERSION_STR);
+#ifdef APEX_PS5
+    if (__sync_bool_compare_and_swap(&g_ps5_started, 0, 1)) {
+        return plugin_load(0, NULL);
+    }
+#endif
     return 0;
 }
 

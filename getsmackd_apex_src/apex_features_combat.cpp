@@ -1366,7 +1366,7 @@ int apex_install_combat_vtable_hooks(uintptr_t eboot_base) {
             return false;
         }
         uintptr_t pg = reinterpret_cast<uintptr_t>(slot) & ~uintptr_t(0x3FFF);
-        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7) != 0) return false;
+        if (sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, APX_PROT_RW) != 0) return false;
         if (cas_uintptr_combat(slot, orig, (uintptr_t)detour_fn) == orig) {
             hk = CombatVtableHook{ slot, orig, (uintptr_t)detour_fn, true };
             return true;
@@ -1402,7 +1402,7 @@ void apex_remove_combat_vtable_hooks(void) {
     for (int i = 0; i < 3; ++i) {
         if (hooks[i]->installed && apex_is_valid_ptr(hooks[i]->slot)) {
             uintptr_t pg = reinterpret_cast<uintptr_t>(hooks[i]->slot) & ~uintptr_t(0x3FFF);
-            sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, 7);
+            sceKernelMprotect(reinterpret_cast<void*>(pg), 0x4000, APX_PROT_RW);
             cas_uintptr_combat(hooks[i]->slot, hooks[i]->detour, hooks[i]->orig);
             hooks[i]->installed = false;
         }

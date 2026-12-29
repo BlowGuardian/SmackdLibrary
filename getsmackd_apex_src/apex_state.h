@@ -22,10 +22,20 @@ extern "C" {
 #define APEX_GAME_NAME          "Apex Legends"
 #define APEX_VERSION_STR        "v2.33"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
+#ifdef APEX_PS5
+#define APEX_DATA_DIR           "/data/GetSmackdPS5/GetSmackdApex"
+#define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
+#ifndef GOLDHEN_PATH
+#define GOLDHEN_PATH            "/data/GetSmackdPS5"
+#endif
+#define APX_PROT_RW             3
+#else
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
 #ifndef GOLDHEN_PATH
 #define GOLDHEN_PATH            "/data/GoldHEN"
+#endif
+#define APX_PROT_RW             7
 #endif
 #define APEX_LOOT_BIN_PATH      APEX_DATA_DIR "/loot-settings.bin"
 #define APEX_WEAPON_BIN_PATH    APEX_DATA_DIR "/weapon-settings.bin"
