@@ -54,12 +54,24 @@ struct VguiShapeCmd {
     float    thickness;
 };
 
-static constexpr uint32_t VGUI_SHAPE_CAP = 4096u;
+static constexpr uint32_t  VGUI_SHAPE_CAP    = 4096u;
+static constexpr uint32_t  VGUI_TEXT_CAP     = 512u;
+static constexpr uintptr_t VGUI_TEXT_CB_BASE = 0x10000u;
+static constexpr uintptr_t VGUI_FLUSH_CB_VAL = 0x20000u;
+
+struct VguiTextCmd {
+    float    x, y;
+    uint32_t col;
+    char     text[96];
+};
 
 static GlyphUvEntry      g_glyph_uvs[APEX_FONT_COUNT * 112];
 static int               g_glyph_uv_count    = 0;
 static VguiShapeCmd      g_ui_shapes[VGUI_SHAPE_CAP];
 static uint32_t          g_ui_shape_count    = 0;
+static VguiTextCmd       g_ui_texts[VGUI_TEXT_CAP];
+static uint32_t          g_ui_text_count     = 0;
+static int               g_has_colored_text  = 0;
 
 static int               g_tex_init_tried    = 0;
 static int               g_tex_ready         = 0;
@@ -311,6 +323,7 @@ void apex_bridge_begin_frame(uint32_t width, uint32_t height, float delta_sec) {
     g_apex_screen_w = (float)(width > 0 ? width : 1920u);
     g_apex_screen_h = (float)(height > 0 ? height : 1080u);
     g_ui_shape_count = 0;
+    g_ui_text_count  = 0;
 
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(g_apex_screen_w, g_apex_screen_h);
@@ -584,60 +597,10 @@ static void vgui_ensure_textures(uintptr_t eboot_base, VguiSurfaceApi* api) {
                 free(rbuf);
             }
         }
-        for (int k = 0; k < 95 && ok; ++k) {
-            g_tex_glyphs[k] = fn_create(api->surf, 1);
-            if (g_tex_glyphs[k] <= 0) { ok = false; break; }
-        }
-#ifdef APEX_HAS_PS_ICONS
-        if (ok) {
-            int ps_ok = 1;
-            for (int p = 0; p < APX_PS_ICON_COUNT; ++p) {
-                g_tex_ps_icons[p] = fn_create(api->surf, 1);
-                if (g_tex_ps_icons[p] <= 0) { ps_ok = 0; break; }
-                fn_set_rgba(api->surf, g_tex_ps_icons[p],
-                            kApexPsIconSprites[p].rgba,
-                            (int)kApexPsIconSprites[p].w,
-                            (int)kApexPsIconSprites[p].h);
-            }
-            g_ps_icons_ready = ps_ok;
-        }
-#endif
         g_tex_ready = ok ? 1 : 0;
-        g_tex_uploaded_font = -1;
-    }
-
-    int target_font = (g_active_font >= 0 && g_active_font < APEX_FONT_COUNT) ? g_active_font : 0;
-    if (g_tex_ready && target_font != APEX_FONT_SYSTEM && g_tex_uploaded_font != target_font && g_atlas_rgba) {
-        int slot = target_font;
-        if (slot == APEX_FONT_PROGGY || !g_fonts[slot]) {
-            // Find matching slot in glyph table for default font
-            for (int i = 0; i < g_glyph_uv_count; ++i) {
-                if (g_fonts[g_glyph_uvs[i].font_slot] == g_fonts[slot]) {
-                    slot = g_glyph_uvs[i].font_slot;
-                    break;
-                }
-            }
-        }
-        uint8_t gbuf[64 * 64 * 4];
-        for (int i = 0; i < g_glyph_uv_count; ++i) {
-            const GlyphUvEntry& ge = g_glyph_uvs[i];
-            if (ge.font_slot != slot) continue;
-            int idx = (int)(unsigned char)ge.ch - 0x20;
-            if (idx <= 0 || idx >= 95 || ge.gw == 0 || ge.gh == 0) continue;
-            for (int dy = 0; dy < (int)ge.gh; ++dy) {
-                const uint8_t* src_row = g_atlas_rgba + ((size_t)(ge.ay0 + dy) * (size_t)g_atlas_w + (size_t)ge.ax0) * 4u;
-                uint8_t*       dst_row = gbuf + (size_t)dy * (size_t)ge.gw * 4u;
-                for (int dx = 0; dx < (int)ge.gw; ++dx) {
-                    dst_row[dx * 4 + 0] = 255;
-                    dst_row[dx * 4 + 1] = 255;
-                    dst_row[dx * 4 + 2] = 255;
-                    dst_row[dx * 4 + 3] = src_row[dx * 4 + 3];
-                }
-            }
-            fn_set_rgba(api->surf, g_tex_glyphs[idx], gbuf, (int)ge.gw, (int)ge.gh);
-        }
         g_tex_uploaded_font = target_font;
     }
+    (void)g_tex_uploaded_font;
 }
 
 static bool vgui_clip_line_screen(float& x0, float& y0, float& x1, float& y1, int fb_w, int fb_h) {
@@ -1081,6 +1044,7 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
     if (!apex_is_valid_ptr((const void*)fn_col) || !apex_is_valid_ptr((const void*)fn_rect)) return;
     if (!apex_is_valid_ptr((const void*)fn_line)) fn_line = nullptr;
     if (!apex_is_valid_ptr((const void*)fn_text)) fn_text = nullptr;
+    g_has_colored_text = fn_text ? 1 : 0;
 
     int fb_w = (int)g_apex_screen_w;
     int fb_h = (int)g_apex_screen_h;
@@ -1124,8 +1088,36 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                 vgui_flush_text_run(&api, &run);
                 if (cmd.UserCallback == vgui_shape_noop_cb) {
                     uintptr_t raw = (uintptr_t)cmd.UserCallbackData;
-                    if (raw > 0 && raw <= (uintptr_t)g_ui_shape_count &&
-                        (!is_bg || api.rects_drawn < list_rect_cap)) {
+                    if (raw == VGUI_FLUSH_CB_VAL) {
+                        if (apex_is_valid_ptr((const void*)fn_flush)) {
+                            fn_flush(surf);
+                        }
+                        if (api.set_color) api.set_color(surf, 255, 255, 255, 255);
+                        api.has_col = 0;
+                        api.cached_tex = -1;
+                    } else if (raw >= VGUI_TEXT_CB_BASE &&
+                               raw < VGUI_TEXT_CB_BASE + (uintptr_t)g_ui_text_count) {
+                        const VguiTextCmd& tc = g_ui_texts[raw - VGUI_TEXT_CB_BASE];
+                        if (api.colored_text && api.default_font != 0 && tc.text[0] &&
+                            api.texts_drawn < list_text_cap) {
+                            uint8_t r = (uint8_t)(tc.col & 0xFFu);
+                            uint8_t g = (uint8_t)((tc.col >> 8) & 0xFFu);
+                            uint8_t b = (uint8_t)((tc.col >> 16) & 0xFFu);
+                            uint8_t a = (uint8_t)((tc.col >> 24) & 0xFFu);
+                            int tx = (int)floorf(tc.x + 0.5f);
+                            int ty = (int)floorf(tc.y) - 1;
+                            if (a >= 8u && tx >= 0 && tx < fb_w && ty >= 0 && ty < fb_h) {
+                                float fh_base = (g_active_font == APEX_FONT_PROGGY) ? 14.0f : 15.5f;
+                                int fh = (int)(fh_base * (float)fb_h / 1080.0f + 0.5f);
+                                if (fh < 12) fh = 12;
+                                if (fh > 26) fh = 26;
+                                api.colored_text(api.surf, api.default_font, fh, tx, ty,
+                                                 (int)r, (int)g, (int)b, (int)a, "%s", tc.text);
+                                api.texts_drawn++;
+                            }
+                        }
+                    } else if (raw > 0 && raw <= (uintptr_t)g_ui_shape_count &&
+                               (!is_bg || api.rects_drawn < list_rect_cap)) {
                         vgui_draw_rounded_shape(&api, g_ui_shapes[raw - 1]);
                     }
                 } else {
@@ -1163,18 +1155,16 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                                 vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
                             }
                         } else if (api.texts_drawn + (uint32_t)glyph_batch_count < list_text_cap) {
-                            // World/ESP/Loot (is_bg) always batch via native colored_text (0 SetTexture switches!)
-                            if ((is_bg || g_active_font == APEX_FONT_SYSTEM) && fn_text) {
+                            // Always draw queued ImGui glyph text via native DrawColoredText (zero SetTexture overflow!)
+                            if (fn_text) {
                                 vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
                             } else {
                                 if (glyph_batch_count >= VGUI_GLYPH_BATCH_CAP) {
                                     vgui_flush_glyph_buckets(&api, glyph_batch, glyph_batch_count);
                                     glyph_batch_count = 0;
                                 }
-                                if (!vgui_enqueue_textured_glyph(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1,
-                                                                 v0.col, glyph_batch, &glyph_batch_count) && fn_text) {
-                                    vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
-                                }
+                                vgui_enqueue_textured_glyph(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1,
+                                                            v0.col, glyph_batch, &glyph_batch_count);
                             }
                         }
                         idx += 6;
@@ -1326,6 +1316,27 @@ void apex_ui_add_rounded_outline(void* im_draw_list, float x0, float y0, float x
         dl->AddRectFilled(ImVec2(x0, y0 + t), ImVec2(x0 + t, y1 - t), abgr);
         dl->AddRectFilled(ImVec2(x1 - t, y0 + t), ImVec2(x1, y1 - t), abgr);
     }
+}
+
+void apex_ui_add_text(void* im_draw_list, float x, float y, uint32_t abgr, const char* text) {
+    ImDrawList* dl = reinterpret_cast<ImDrawList*>(im_draw_list);
+    if (!dl || !text || !text[0] || ((abgr >> 24) & 0xFFu) < 8u) return;
+    if (g_backend == APEX_BACKEND_VGUI_SURFACE && g_has_colored_text && g_ui_text_count < VGUI_TEXT_CAP) {
+        uint32_t idx = g_ui_text_count++;
+        g_ui_texts[idx].x   = x;
+        g_ui_texts[idx].y   = y;
+        g_ui_texts[idx].col = abgr;
+        snprintf(g_ui_texts[idx].text, sizeof(g_ui_texts[idx].text), "%s", text);
+        dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(VGUI_TEXT_CB_BASE + idx));
+        return;
+    }
+    dl->AddText(ImVec2(x, y), abgr, text);
+}
+
+void apex_ui_flush_text(void* im_draw_list) {
+    ImDrawList* dl = reinterpret_cast<ImDrawList*>(im_draw_list);
+    if (!dl || g_backend != APEX_BACKEND_VGUI_SURFACE) return;
+    dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)VGUI_FLUSH_CB_VAL);
 }
 
 void apex_overlay_circle_filled(float cx, float cy, float radius, uint32_t abgr, int segments) {

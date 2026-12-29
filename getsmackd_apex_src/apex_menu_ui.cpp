@@ -121,7 +121,7 @@ static inline bool point_in_rect(float px, float py, float x0, float y0, float x
 static ImVec2 ui_calc_text_size(const char* text) {
     if (!text || !text[0]) return ImVec2(0.0f, 0.0f);
     ImVec2 im = ImGui::CalcTextSize(text);
-    if (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE || g_apex.font_id != APEX_FONT_SYSTEM) {
+    if (apex_bridge_backend() != APEX_BACKEND_VGUI_SURFACE) {
         return im;
     }
 
@@ -132,15 +132,19 @@ static ImVec2 ui_calc_text_size(const char* text) {
         if (c == ' ' || c == '|' || c == '.' || c == ',' || c == ':' || c == ';' || c == '!' || c == 'i' || c == 'l' || c == 'I') {
             vw += 5.5f * s;
         } else if (c == 'm' || c == 'w' || c == 'M' || c == 'W' || c == '#' || c == '%' || c == '@') {
-            vw += 12.0f * s;
+            vw += 11.8f * s;
         } else if ((c >= 'A' && c <= 'Z') || c == '&' || c == '+') {
-            vw += 10.2f * s;
+            vw += 10.0f * s;
         } else {
             vw += 8.6f * s;
         }
     }
     float vh = fmaxf(im.y, 16.0f * s);
-    return ImVec2(fmaxf(im.x, vw), vh);
+    return ImVec2(vw, vh);
+}
+
+static inline void ui_draw_text(ImDrawList* dl, float x, float y, ImU32 col, const char* text) {
+    apex_ui_add_text(dl, x, y, (uint32_t)col, text);
 }
 
 static void draw_ui_rect_filled(ImDrawList* dl, float x0, float y0, float x1, float y1, ImU32 col, float rounding) {
@@ -248,7 +252,7 @@ static void draw_ps_button_icon(ImDrawList* dl, float cx, float cy, float s, uin
     draw_rect_outline(dl, cx - 11.5f * s, cy - 6.5f * s, cx + 11.5f * s, cy + 6.5f * s, border, 1.2f, r, false);
     const char* lbl = apex_pad_button_short_label(btn_bit);
     ImVec2 ts = ui_calc_text_size(lbl);
-    dl->AddText(ImVec2(cx - ts.x * 0.5f, cy - ts.y * 0.5f), IM_COL32(242, 244, 250, 255), lbl);
+    ui_draw_text(dl, cx - ts.x * 0.5f, cy - ts.y * 0.5f, IM_COL32(242, 244, 250, 255), lbl);
 }
 
 static void draw_watermark_pill(uint64_t now_us, float mx, float my, bool mouse_down, bool mouse_just_clicked, bool* click_consumed) {
@@ -258,6 +262,7 @@ static void draw_watermark_pill(uint64_t now_us, float mx, float my, bool mouse_
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     if (!dl) return;
+    if (g_apex.menu_open) apex_ui_flush_text(dl);
 
     float s = apex_bridge_dpi_scale();
     char tail[64];
@@ -316,15 +321,16 @@ static void draw_watermark_pill(uint64_t now_us, float mx, float my, bool mouse_
 
     float tx = x0 + pad_x;
     float ty = y0 + pad_y;
-    dl->AddText(ImVec2(tx, ty), g_apex_colors.accent, APEX_BRAND_LEFT);
-    dl->AddText(ImVec2(tx + w_left, ty), g_apex_colors.accent2, APEX_BRAND_RIGHT);
-    dl->AddText(ImVec2(tx + w_left + w_right, ty), g_apex_colors.text, tail);
+    ui_draw_text(dl, tx, ty, g_apex_colors.accent, APEX_BRAND_LEFT);
+    ui_draw_text(dl, tx + w_left, ty, g_apex_colors.accent2, APEX_BRAND_RIGHT);
+    ui_draw_text(dl, tx + w_left + w_right, ty, g_apex_colors.text, tail);
 }
 
 static void draw_engine_fps_hud(float mx, float my, bool mouse_down, bool mouse_just_clicked, bool* click_consumed) {
     if (!g_apex.scene_cl_showfps) return;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     if (!dl) return;
+    if (g_apex.menu_open) apex_ui_flush_text(dl);
 
     float s = apex_bridge_dpi_scale();
     float fps = (g_smoothed_fps > 1.0f) ? g_smoothed_fps : 60.0f;
@@ -368,7 +374,7 @@ static void draw_engine_fps_hud(float mx, float my, bool mouse_down, bool mouse_
     ImU32 border = (g_hud_drag_kind == 2 || hover) ? g_apex_colors.accent2 : fcol;
     draw_ui_rect_filled(dl, x0, y0, x0 + bw, y0 + bh, IM_COL32(14, 16, 22, 232), r);
     draw_rect_outline(dl, x0, y0, x0 + bw, y0 + bh, border, (hover || g_hud_drag_kind == 2) ? 2.0f * s : 1.2f, r, false);
-    dl->AddText(ImVec2(x0 + pad_x, y0 + pad_y), fcol, fbuf);
+    ui_draw_text(dl, x0 + pad_x, y0 + pad_y, fcol, fbuf);
 }
 
 static void draw_startup_bind_banner(uint64_t now_us) {
@@ -403,13 +409,13 @@ static void draw_startup_bind_banner(uint64_t now_us) {
     float text_y  = y0 + 5.0f * s;
     float icon_cy = y0 + 14.0f * s;
 
-    dl->AddText(ImVec2(cur_x, text_y), g_apex_colors.text, prefix);
+    ui_draw_text(dl, cur_x, text_y, g_apex_colors.text, prefix);
     cur_x += w_lbl;
     draw_ps_button_icon(dl, cur_x + wa * 0.5f, icon_cy, s, a);
 
     if (btn_cnt >= 2) {
         cur_x += wa + 4.0f * s;
-        dl->AddText(ImVec2(cur_x, text_y), g_apex_colors.accent, "+");
+        ui_draw_text(dl, cur_x, text_y, g_apex_colors.accent, "+");
         cur_x += w_plus - 4.0f * s;
         draw_ps_button_icon(dl, cur_x + wb * 0.5f, icon_cy, s, b);
     }
@@ -423,6 +429,7 @@ static void draw_overlay_toasts(uint64_t now_us) {
 
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     if (!dl) return;
+    if (g_apex.menu_open) apex_ui_flush_text(dl);
 
     float s = apex_bridge_dpi_scale();
     float r = 8.0f * s;
@@ -435,8 +442,8 @@ static void draw_overlay_toasts(uint64_t now_us) {
         draw_ui_rect_filled(dl, x0, y, x0 + box_w, y + box_h, g_apex_colors.pill_bg, r);
         draw_rect_outline(dl, x0, y, x0 + box_w, y + box_h, items[i].accent_abgr, 1.5f, r, false);
         draw_ui_rect_filled(dl, x0 + 4.0f * s, y + 7.0f * s, x0 + 7.5f * s, y + box_h - 7.0f * s, items[i].accent_abgr, 2.0f * s);
-        dl->AddText(ImVec2(x0 + 14.0f * s, y + 6.0f * s), items[i].accent_abgr, APEX_FULL_TITLE);
-        dl->AddText(ImVec2(x0 + 14.0f * s, y + 23.0f * s), g_apex_colors.text, items[i].text);
+        ui_draw_text(dl, x0 + 14.0f * s, y + 6.0f * s, items[i].accent_abgr, APEX_FULL_TITLE);
+        ui_draw_text(dl, x0 + 14.0f * s, y + 23.0f * s, g_apex_colors.text, items[i].text);
         y += box_h + 8.0f * s;
     }
 }
@@ -447,6 +454,7 @@ static void draw_overlay_toasts(uint64_t now_us) {
 
 static void draw_crosshair_cursor(ImDrawList* dl, float mx, float my, bool down, float s) {
     if (!dl) return;
+    apex_ui_flush_text(dl);
     dl->AddDrawCmd();
     float cx  = floorf(mx + 0.5f);
     float cy  = floorf(my + 0.5f);
@@ -506,7 +514,7 @@ static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float
 
     if (!g_apex.esp_enabled && !g_apex.glow_enabled && !g_apex.chams_enabled && g_apex.crosshair_mode == 0) {
         ImVec2 ds = ui_calc_text_size("ESP OFF");
-        dl->AddText(ImVec2(cx - ds.x * 0.5f, cy - ds.y * 0.5f), g_apex_colors.muted, "ESP OFF");
+        ui_draw_text(dl, cx - ds.x * 0.5f, cy - ds.y * 0.5f, g_apex_colors.muted, "ESP OFF");
         return;
     }
 
@@ -620,14 +628,14 @@ static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float
         if (g_apex.esp_name_tag) {
             ImVec2 ns = ui_calc_text_size("Wraith");
             float nx = cx - ns.x * 0.5f, ny = by0 - ns.y - 3.0f * s;
-            if (g_apex.esp_text_outline) dl->AddText(ImVec2(nx + 1.0f, ny + 1.0f), IM_COL32(0, 0, 0, 235), "Wraith");
-            dl->AddText(ImVec2(nx, ny), IM_COL32(242, 244, 250, 255), "Wraith");
+            if (g_apex.esp_text_outline) ui_draw_text(dl, nx + 1.0f, ny + 1.0f, IM_COL32(0, 0, 0, 235), "Wraith");
+            ui_draw_text(dl, nx, ny, IM_COL32(242, 244, 250, 255), "Wraith");
         }
         if (g_apex.esp_dist_tag) {
             ImVec2 ds = ui_calc_text_size("38m");
             float dx = cx - ds.x * 0.5f, dy = by1 + 4.0f * s;
-            if (g_apex.esp_text_outline) dl->AddText(ImVec2(dx + 1.0f, dy + 1.0f), IM_COL32(0, 0, 0, 235), "38m");
-            dl->AddText(ImVec2(dx, dy), g_apex_colors.accent2, "38m");
+            if (g_apex.esp_text_outline) ui_draw_text(dl, dx + 1.0f, dy + 1.0f, IM_COL32(0, 0, 0, 235), "38m");
+            ui_draw_text(dl, dx, dy, g_apex_colors.accent2, "38m");
         }
         if (g_apex.esp_snaplines) {
             draw_vgui_line(dl, cx, y1 - 3.0f * s, cx, by1 + 1.0f, esp_col, 2.0f);
@@ -889,7 +897,7 @@ static void draw_custom_row(
     float tx = rx + 8.0f * s;
     float ty = ry + 4.0f * s;
     ImU32 label_col = selected ? (editing_slider ? g_apex_colors.accent2 : g_apex_colors.accent) : g_apex_colors.text;
-    dl->AddText(ImVec2(tx, ty), label_col, r.label);
+    ui_draw_text(dl, tx, ty, label_col, r.label);
 
     if (r.risky) {
         float tw = ui_calc_text_size(r.label).x;
@@ -898,7 +906,7 @@ static void draw_custom_row(
         float bx1 = bx0 + ui_calc_text_size("RISKY").x + 10.0f * s;
         float by1 = by0 + 16.0f * s;
         draw_ui_rect_filled(dl, bx0, by0, bx1, by1, IM_COL32(255, 56, 72, 238), 6.0f * s);
-        dl->AddText(ImVec2(bx0 + 5.0f * s, by0 + 1.0f * s), IM_COL32(255, 255, 255, 255), "RISKY");
+        ui_draw_text(dl, bx0 + 5.0f * s, by0 + 1.0f * s, IM_COL32(255, 255, 255, 255), "RISKY");
     }
 
     // 3. Right-aligned interactive widget
@@ -910,15 +918,19 @@ static void draw_custom_row(
         float x0 = x1 - sw_w;
         float y0 = ry + 4.0f * s;
         float y1 = y0 + sw_h;
-        draw_ui_rect_filled(dl, x0, y0, x1, y1, on ? g_apex_colors.accent2 : IM_COL32(39, 43, 54, 255), 8.0f * s);
+        draw_ui_rect_filled(dl, x0, y0, x1, y1, on ? g_apex_colors.accent2 : IM_COL32(32, 36, 46, 255), 8.0f * s);
+        if (!on) {
+            draw_rect_outline(dl, x0, y0, x1, y1, IM_COL32(66, 72, 88, 255), 1.0f, 0.0f, true);
+        }
         float m = 2.0f * s;
         float knob = 12.0f * s;
         float kx0 = on ? (x1 - m - knob) : (x0 + m);
-        draw_ui_rect_filled(dl, kx0, y0 + m, kx0 + knob, y1 - m, g_apex_colors.text, 6.0f * s);
+        draw_ui_rect_filled(dl, kx0, y0 + m, kx0 + knob, y1 - m,
+                            on ? IM_COL32(255, 255, 255, 255) : IM_COL32(148, 154, 170, 255), 6.0f * s);
         if (act_click && selected) apply_row_step(r, 1);
     } else if (r.kind == ROW_FLOAT || r.kind == ROW_INT) {
-        float val_space = 46.0f * s;
-        float bar_w = 76.0f * s;
+        float val_space = 52.0f * s;
+        float bar_w = 70.0f * s;
         float bx1 = rx + rw - val_space;
         float bx0 = bx1 - bar_w;
         float by0 = ry + 10.0f * s;
@@ -964,7 +976,7 @@ static void draw_custom_row(
         } else {
             snprintf(vbuf, sizeof(vbuf), "%s", num_buf);
         }
-        dl->AddText(ImVec2(bx1 + 6.0f * s, ty), editing_slider ? g_apex_colors.accent2 : g_apex_colors.text, vbuf);
+        ui_draw_text(dl, bx1 + 6.0f * s, ty, editing_slider ? g_apex_colors.accent2 : g_apex_colors.text, vbuf);
     } else if (r.kind == ROW_CYCLE) {
         int32_t idx = *(int32_t*)r.ptr;
         if (idx < 0 || idx >= r.item_count) idx = 0;
@@ -972,7 +984,7 @@ static void draw_custom_row(
         snprintf(cbuf, sizeof(cbuf), "< %s >", r.items[idx]);
         float cw = ui_calc_text_size(cbuf).x;
         float cx0 = rx + rw - pad_r - cw;
-        dl->AddText(ImVec2(cx0, ty), g_apex_colors.accent2, cbuf);
+        ui_draw_text(dl, cx0, ty, g_apex_colors.accent2, cbuf);
         if (act_click && selected) {
             int dir = (g_mouse_active && mx < (cx0 + cw * 0.5f)) ? -1 : 1;
             apply_row_step(r, dir);
@@ -997,7 +1009,7 @@ static void draw_custom_row(
         float y1 = y0 + 18.0f * s;
         draw_ui_rect_filled(dl, x0, y0, x1, y1, abgr_with_alpha(g_apex_colors.accent2, 0x38), 5.0f * s);
         draw_rect_outline(dl, x0, y0, x1, y1, g_apex_colors.accent2, 1.0f, 5.0f * s, false);
-        dl->AddText(ImVec2(x0 + 7.0f * s, y0 + 1.0f * s), g_apex_colors.text, tag);
+        ui_draw_text(dl, x0 + 7.0f * s, y0 + 1.0f * s, g_apex_colors.text, tag);
         if (act_click && selected) apply_row_step(r, 1);
     } else if (r.kind == ROW_BIND_CAPTURE || r.kind == ROW_BIND_PRESET || r.kind == ROW_AIM_BIND) {
         uint64_t now_us = sceKernelGetProcessTime();
@@ -1011,7 +1023,7 @@ static void draw_custom_row(
             float tw = ui_calc_text_size(msg).x;
             float bx0 = x1 - tw - 12.0f * s;
             dl->AddRectFilled(ImVec2(bx0, ry + 3.0f * s), ImVec2(x1, ry + 21.0f * s), abgr_with_alpha(g_apex_colors.accent, 0x48));
-            dl->AddText(ImVec2(bx0 + 6.0f * s, ry + 4.0f * s), g_apex_colors.accent, msg);
+            ui_draw_text(dl, bx0 + 6.0f * s, ry + 4.0f * s, g_apex_colors.accent, msg);
         } else {
             uint32_t a = 0, b = 0;
             int cnt = apex_pad_split_combo(mask_to_show, &a, &b);
@@ -1025,21 +1037,21 @@ static void draw_custom_row(
                               abgr_with_alpha(selected ? g_apex_colors.accent2 : IM_COL32(36, 40, 52, 255), selected ? 0x38 : 0xD8));
             float cx = bx0 + 5.0f * s;
             if (r.kind == ROW_BIND_PRESET) {
-                dl->AddText(ImVec2(cx, ty), g_apex_colors.accent2, "<");
+                ui_draw_text(dl, cx, ty, g_apex_colors.accent2, "<");
                 cx += arr_w;
             }
             if (cnt >= 1) {
                 draw_ps_button_icon(dl, cx + wa * 0.5f, icon_cy, s, a);
                 cx += wa;
                 if (cnt >= 2) {
-                    dl->AddText(ImVec2(cx + 3.0f * s, ty), g_apex_colors.accent, "+");
+                    ui_draw_text(dl, cx + 3.0f * s, ty, g_apex_colors.accent, "+");
                     cx += plus_w;
                     draw_ps_button_icon(dl, cx + wb * 0.5f, icon_cy, s, b);
                     cx += wb;
                 }
             }
             if (r.kind == ROW_BIND_PRESET) {
-                dl->AddText(ImVec2(x1 - arr_w, ty), g_apex_colors.accent2, ">");
+                ui_draw_text(dl, x1 - arr_w, ty, g_apex_colors.accent2, ">");
             }
             if (act_click && selected) {
                 if (r.kind == ROW_BIND_PRESET) {
@@ -1078,9 +1090,10 @@ static void draw_color_picker_popup(
         if (g_picker_is_theme) apex_config_apply_colors();
     }
 
+    apex_ui_flush_text(dl);
     draw_ui_rect_filled(dl, x0, y0, x1, y1, IM_COL32(20, 22, 30, 250), 10.0f * s);
     draw_rect_outline(dl, x0, y0, x1, y1, g_apex_colors.accent, 1.5f, 10.0f * s, false);
-    dl->AddText(ImVec2(x0 + 14.0f * s, y0 + 12.0f * s), g_apex_colors.accent, g_picker_title);
+    ui_draw_text(dl, x0 + 14.0f * s, y0 + 12.0f * s, g_apex_colors.accent, g_picker_title);
     draw_ui_rect_filled(dl, x1 - 44.0f * s, y0 + 10.0f * s, x1 - 14.0f * s, y0 + 28.0f * s, float_rgb_to_abgr(g_picker_rgb), 4.5f * s);
 
     static const char* const kChNames[3] = { "R", "G", "B" };
@@ -1098,7 +1111,7 @@ static void draw_color_picker_popup(
                                 abgr_with_alpha(g_apex_colors.accent, 0x22), 5.0f * s);
             draw_ui_rect_filled(dl, x0 + 6.0f * s, ry + 1.0f * s, x0 + 9.0f * s, ry + 19.0f * s, g_apex_colors.accent, 1.5f * s);
         }
-        dl->AddText(ImVec2(x0 + 14.0f * s, ry + 2.0f * s), ch_sel ? g_apex_colors.accent : g_apex_colors.text, kChNames[ch]);
+        ui_draw_text(dl, x0 + 14.0f * s, ry + 2.0f * s, ch_sel ? g_apex_colors.accent : g_apex_colors.text, kChNames[ch]);
         draw_ui_rect_filled(dl, bx0, ry + 6.0f * s, bx1, ry + 14.0f * s, IM_COL32(39, 43, 54, 255), 3.0f * s);
         if (mouse_just_clicked && point_in_rect(mx, my, bx0 - 8.0f, ry, bx1 + 8.0f, ry + 24.0f * s)) {
             g_picker_drag_ch = ch;
@@ -1116,14 +1129,14 @@ static void draw_color_picker_popup(
         draw_ui_rect_filled(dl, fx - 3.5f * s, ry + 3.0f * s, fx + 3.5f * s, ry + 17.0f * s, g_apex_colors.text, 3.0f * s);
         char vbuf[16];
         snprintf(vbuf, sizeof(vbuf), "%d", (int)(g_picker_rgb[ch] * 255.0f + 0.5f));
-        dl->AddText(ImVec2(bx1 + 8.0f * s, ry + 2.0f * s), g_apex_colors.text, vbuf);
+        ui_draw_text(dl, bx1 + 8.0f * s, ry + 2.0f * s, g_apex_colors.text, vbuf);
     }
 
     float dx0 = x0 + 80.0f * s, dy0 = y1 - 36.0f * s, dx1 = x1 - 80.0f * s, dy1 = y1 - 12.0f * s;
     bool hover_done = g_mouse_active && point_in_rect(mx, my, dx0, dy0, dx1, dy1);
     draw_ui_rect_filled(dl, dx0, dy0, dx1, dy1, hover_done ? g_apex_colors.accent : abgr_with_alpha(g_apex_colors.accent, 0x44), 6.0f * s);
     ImVec2 dts = ui_calc_text_size("Done");
-    dl->AddText(ImVec2((dx0 + dx1 - dts.x) * 0.5f, dy0 + 3.0f * s), g_apex_colors.text, "Done");
+    ui_draw_text(dl, (dx0 + dx1 - dts.x) * 0.5f, dy0 + 3.0f * s, g_apex_colors.text, "Done");
     bool close_pad = ((rising & APX_PAD_CIRCLE) != 0) || (!g_mouse_active && ((rising & APX_PAD_CROSS) != 0));
     if (close_pad || (mouse_just_clicked && (hover_done || !point_in_rect(mx, my, x0, y0, x1, y1)))) {
         g_picker_open    = false;
@@ -1306,8 +1319,8 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
 
     // 2. Top-Left Two-Color Brand: #Get (Hot Pink) + Smackd (Electric Blue)
     float w_left = ui_calc_text_size(APEX_BRAND_LEFT).x;
-    dl->AddText(ImVec2(g_win_x + 18.0f * s, g_win_y + 13.0f * s), g_apex_colors.accent, APEX_BRAND_LEFT);
-    dl->AddText(ImVec2(g_win_x + 18.0f * s + w_left, g_win_y + 13.0f * s), g_apex_colors.accent2, APEX_BRAND_RIGHT);
+    ui_draw_text(dl, g_win_x + 18.0f * s, g_win_y + 13.0f * s, g_apex_colors.accent, APEX_BRAND_LEFT);
+    ui_draw_text(dl, g_win_x + 18.0f * s + w_left, g_win_y + 13.0f * s, g_apex_colors.accent2, APEX_BRAND_RIGHT);
 
     // 3. Six Tabs (Combat / Visuals / Players / World / FPS / Settings) + Clickable via Crosshair
     float tab_start = g_win_x + 134.0f * s;
@@ -1343,7 +1356,7 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         }
         ImU32 tcol = (active || hover_tab) ? g_apex_colors.accent : g_apex_colors.tab_dim;
         ImVec2 tts = ui_calc_text_size(kTabNames[t]);
-        dl->AddText(ImVec2((tx0 + tx1 - tts.x) * 0.5f, g_win_y + 14.0f * s), tcol, kTabNames[t]);
+        ui_draw_text(dl, (tx0 + tx1 - tts.x) * 0.5f, g_win_y + 14.0f * s, tcol, kTabNames[t]);
     }
 
     // 4. Full-Width 2px Electric Blue Horizontal Splitter Bar
@@ -1374,10 +1387,10 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     int n_right = build_tab_rows(g_apex.active_tab, 1, right_rows, 24, &right_title);
 
     // Section headers + 1.5px Electric Blue underline
-    dl->AddText(ImVec2(lc_x0 + 12.0f * s, card_y0 + 10.0f * s), g_apex_colors.text, left_title);
+    ui_draw_text(dl, lc_x0 + 12.0f * s, card_y0 + 10.0f * s, g_apex_colors.text, left_title);
     dl->AddRectFilled(ImVec2(lc_x0 + 12.0f * s, card_y0 + 29.0f * s), ImVec2(lc_x1 - 12.0f * s, card_y0 + 30.5f * s), g_apex_colors.accent2);
 
-    dl->AddText(ImVec2(rc_x0 + 12.0f * s, card_y0 + 10.0f * s), g_apex_colors.text, right_title);
+    ui_draw_text(dl, rc_x0 + 12.0f * s, card_y0 + 10.0f * s, g_apex_colors.text, right_title);
     dl->AddRectFilled(ImVec2(rc_x0 + 12.0f * s, card_y0 + 29.0f * s), ImVec2(rc_x1 - 12.0f * s, card_y0 + 30.5f * s), g_apex_colors.accent2);
 
     float row_step = 32.0f * s;
@@ -1518,13 +1531,13 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         process_card_rows(1, rc_x0, rc_x1, right_rows, n_right, g_right_scroll);
         if (g_apex.active_tab == APEX_TAB_WORLD) {
             float ty = row_top + (float)(n_right + 1) * row_step;
-            dl->AddText(ImVec2(rc_x0 + 12.0f * s, ty), g_apex_colors.muted,
-                        g_apex_telem.http_bound_port > 0 ? "HTTP: Listening" : "HTTP: Stopped");
+            ui_draw_text(dl, rc_x0 + 12.0f * s, ty, g_apex_colors.muted,
+                         g_apex_telem.http_bound_port > 0 ? "HTTP: Listening" : "HTTP: Stopped");
             char tbuf[64];
             snprintf(tbuf, sizeof(tbuf), "eboot: 0x%llX | Players: %d | Loot: %d",
                      (unsigned long long)g_apex_telem.eboot_base,
                      g_apex_telem.tracked_players, g_apex_telem.tracked_loot);
-            dl->AddText(ImVec2(rc_x0 + 12.0f * s, ty + 22.0f * s), g_apex_colors.text, tbuf);
+            ui_draw_text(dl, rc_x0 + 12.0f * s, ty + 22.0f * s, g_apex_colors.text, tbuf);
         }
     }
 

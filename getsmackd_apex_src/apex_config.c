@@ -129,6 +129,23 @@ uint32_t apex_crc32(const void* data, size_t len) {
 }
 
 void apex_config_apply_colors(void) {
+    if (g_apex.theme_id < 0 || g_apex.theme_id >= APEX_THEME_COUNT) {
+        apex_config_apply_theme_preset(APEX_THEME_SMACKD_NEON);
+        return;
+    }
+    if ((g_apex.col_accent[0] + g_apex.col_accent[1] + g_apex.col_accent[2]) < 0.08f) {
+        memcpy(g_apex.col_accent, kApexThemes[g_apex.theme_id].accent, sizeof(g_apex.col_accent));
+    }
+    if ((g_apex.col_accent2[0] + g_apex.col_accent2[1] + g_apex.col_accent2[2]) < 0.08f) {
+        memcpy(g_apex.col_accent2, kApexThemes[g_apex.theme_id].accent2, sizeof(g_apex.col_accent2));
+    }
+    g_apex.col_accent[3]  = 1.0f;
+    g_apex.col_accent2[3] = 1.0f;
+    g_apex.col_card[3]    = 1.0f;
+    g_apex.col_text[3]    = 1.0f;
+    g_apex.col_border[3]  = 1.0f;
+    if (g_apex.col_bg[3] < 0.90f) g_apex.col_bg[3] = 0.94f;
+
     float dim_rgba[4] = {
         0.5f * (g_apex.col_accent[0] + g_apex.col_text[0]),
         0.5f * (g_apex.col_accent[1] + g_apex.col_text[1]),
@@ -178,7 +195,7 @@ void apex_config_write_defaults(ApexTemplateState* out) {
 
     out->theme_id                  = APEX_THEME_SMACKD_NEON;
     out->layout_id                 = APEX_LAYOUT_STANDARD;
-    out->font_id                   = APEX_FONT_SATOSHI;
+    out->font_id                   = APEX_FONT_SYSTEM;
     out->font_scale                = 1.0f;
     out->show_watermark            = 1;
     out->border_enabled            = 1;

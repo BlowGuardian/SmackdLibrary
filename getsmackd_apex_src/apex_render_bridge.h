@@ -42,6 +42,8 @@ void apex_overlay_loot_tag(float x, float y, const char* rarity_lbl, const char*
 void apex_ui_add_rounded_filled(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding);
 void apex_ui_add_rounded_outline(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float rounding, float thickness);
 void apex_ui_add_line(void* im_draw_list, float x0, float y0, float x1, float y1, uint32_t abgr, float thickness);
+void apex_ui_add_text(void* im_draw_list, float x, float y, uint32_t abgr, const char* text);
+void apex_ui_flush_text(void* im_draw_list);
 int  apex_ui_draw_ps_icon(void* im_draw_list, float cx, float cy, float scale, uint32_t btn_bit, uint32_t tint_abgr);
 float apex_ui_ps_icon_width(float scale, uint32_t btn_bit);
 
