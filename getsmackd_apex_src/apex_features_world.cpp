@@ -1769,16 +1769,17 @@ struct FrameVmRegion {
     uintptr_t end;
     int32_t   prot;
 };
-static FrameVmRegion g_vm_rd_cache[32]{};
-static uint32_t      g_vm_rd_wr = 0;
-static FrameVmRegion g_vm_wr_cache[16]{};
-static uint32_t      g_vm_wr_wr = 0;
-static FrameVmRegion g_vm_ex_cache[16]{};
-static uint32_t      g_vm_ex_wr = 0;
+static volatile int   g_vm_cache_lock = 0;
+static FrameVmRegion  g_vm_rd_cache[32]{};
+static uint32_t       g_vm_rd_wr = 0;
+static FrameVmRegion  g_vm_wr_cache[16]{};
+static uint32_t       g_vm_wr_wr = 0;
 
 void apex_safe_cache_begin_frame(void) {
+    while (__sync_lock_test_and_set(&g_vm_cache_lock, 1) != 0) {}
     memset(g_vm_rd_cache, 0, sizeof(g_vm_rd_cache));
     memset(g_vm_wr_cache, 0, sizeof(g_vm_wr_cache));
+    __sync_lock_release(&g_vm_cache_lock);
 }
 
 void apex_features_invalidate_loot_cache(void) {
@@ -1797,18 +1798,27 @@ bool apex_safe_read(const void* src, void* dst, size_t size) {
     uintptr_t a = (uintptr_t)src;
     if (!apex_is_valid_ptr(src) || !dst || size == 0 || a > (0x800000000000ull - size)) return false;
     uintptr_t a_end = a + size;
+    while (__sync_lock_test_and_set(&g_vm_cache_lock, 1) != 0) {}
+    bool hit = false;
     for (int i = 0; i < 32; ++i) {
         if (g_vm_rd_cache[i].start && a >= g_vm_rd_cache[i].start && a_end <= g_vm_rd_cache[i].end) {
-            memcpy(dst, src, size);
-            return true;
+            hit = true;
+            break;
         }
+    }
+    __sync_lock_release(&g_vm_cache_lock);
+    if (hit) {
+        memcpy(dst, src, size);
+        return true;
     }
     if (!p_sceKernelVirtualQuery) return false;
     ApexVirtualQueryInfo info{};
     if (p_sceKernelVirtualQuery(src, 0, &info, sizeof(info)) != 0) return false;
     if ((info.protection & 1) == 0) return false;
     if (a < info.start || a_end > info.end) return false;
+    while (__sync_lock_test_and_set(&g_vm_cache_lock, 1) != 0) {}
     g_vm_rd_cache[g_vm_rd_wr++ & 31u] = FrameVmRegion{ info.start, info.end, info.protection };
+    __sync_lock_release(&g_vm_cache_lock);
     memcpy(dst, src, size);
     return true;
 }
@@ -1817,18 +1827,27 @@ bool apex_safe_write_rw(void* dst, const void* src, size_t size) {
     uintptr_t a = (uintptr_t)dst;
     if (!apex_is_valid_ptr(dst) || !src || size == 0 || a > (0x800000000000ull - size)) return false;
     uintptr_t a_end = a + size;
+    while (__sync_lock_test_and_set(&g_vm_cache_lock, 1) != 0) {}
+    bool hit = false;
     for (int i = 0; i < 16; ++i) {
         if (g_vm_wr_cache[i].start && a >= g_vm_wr_cache[i].start && a_end <= g_vm_wr_cache[i].end) {
-            memcpy(dst, src, size);
-            return true;
+            hit = true;
+            break;
         }
+    }
+    __sync_lock_release(&g_vm_cache_lock);
+    if (hit) {
+        memcpy(dst, src, size);
+        return true;
     }
     if (!p_sceKernelVirtualQuery) return false;
     ApexVirtualQueryInfo info{};
     if (p_sceKernelVirtualQuery(dst, 0, &info, sizeof(info)) != 0) return false;
     if ((info.protection & 3) != 3) return false;
     if (a < info.start || a_end > info.end) return false;
+    while (__sync_lock_test_and_set(&g_vm_cache_lock, 1) != 0) {}
     g_vm_wr_cache[g_vm_wr_wr++ & 15u] = FrameVmRegion{ info.start, info.end, info.protection };
+    __sync_lock_release(&g_vm_cache_lock);
     memcpy(dst, src, size);
     return true;
 }

@@ -308,7 +308,7 @@ void apex_crashlog_reset(void) {
     if (p_kread) {
         int prev = sceKernelOpen(APEX_BOOT_LOG_PATH, ORBIS_O_RDONLY, 0);
         if (prev >= 0) {
-            char tmp[4096];
+            char tmp[16384];
             int64_t n = p_kread(prev, tmp, sizeof(tmp));
             sceKernelClose(prev);
             if (n > 0) {
