@@ -283,11 +283,11 @@ struct MonoApi {
 MonoApi g_mono{};
 int     g_mono_handle = -1;
 
-typedef int32_t (*GetModuleListInternalFn)(int32_t*, size_t, size_t*);
+typedef int32_t (*GetModuleListInternalFn)(OrbisKernelModule*, size_t, size_t*);
 
 bool ResolveMonoApi() {
     SET_TRACE("S2:mono_resolve", "scan_modules");
-    int32_t handles[512];
+    OrbisKernelModule handles[512];
     size_t count = 0;
 
     // Try sceKernelGetModuleListInternal via libkernel handle 0x2001 first so we see system PRXs too.
