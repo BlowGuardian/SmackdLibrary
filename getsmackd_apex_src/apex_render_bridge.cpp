@@ -55,7 +55,9 @@ struct VguiShapeCmd {
 };
 
 static constexpr uint32_t  VGUI_SHAPE_CAP    = 4096u;
-static constexpr uint32_t  VGUI_TEXT_CAP     = 768u;
+static constexpr uint32_t  VGUI_TEXT_CAP     = 1536u;
+static constexpr uint32_t  VGUI_BG_SHAPE_MAX = 2048u;
+static constexpr uint32_t  VGUI_BG_TEXT_MAX  = 640u;
 static constexpr uintptr_t VGUI_TEXT_CB_BASE = 0x10000u;
 static constexpr uintptr_t VGUI_FLUSH_CB_VAL = 0x20000u;
 
@@ -1128,6 +1130,8 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                                 api.colored_text(api.surf, api.default_font, fh, tx, ty,
                                                  (int)r, (int)g, (int)b, (int)a, "%s", tc.text);
                                 api.texts_drawn++;
+                                api.has_col = 0;
+                                api.cached_tex = -1;
                             }
                         }
                     } else if (raw > 0 && raw <= (uintptr_t)g_ui_shape_count &&
@@ -1243,7 +1247,8 @@ void apex_ui_add_line(void* im_draw_list, float x0, float y0, float x1, float y1
         }
         return;
     }
-    if (g_ui_shape_count < VGUI_SHAPE_CAP) {
+    uint32_t shape_cap = (dl == ImGui::GetForegroundDrawList()) ? VGUI_SHAPE_CAP : VGUI_BG_SHAPE_MAX;
+    if (g_ui_shape_count < shape_cap) {
         uint32_t idx = g_ui_shape_count++;
         g_ui_shapes[idx] = VguiShapeCmd{ 2u, x0, y0, x1, y1, abgr, 0.0f, thickness };
         dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(idx + 1u));
@@ -1335,13 +1340,16 @@ void apex_ui_add_rounded_outline(void* im_draw_list, float x0, float y0, float x
 void apex_ui_add_text(void* im_draw_list, float x, float y, uint32_t abgr, const char* text) {
     ImDrawList* dl = reinterpret_cast<ImDrawList*>(im_draw_list);
     if (!dl || !text || !text[0] || ((abgr >> 24) & 0xFFu) < 8u) return;
-    if (g_backend == APEX_BACKEND_VGUI_SURFACE && g_has_colored_text && g_ui_text_count < VGUI_TEXT_CAP) {
-        uint32_t idx = g_ui_text_count++;
-        g_ui_texts[idx].x   = x;
-        g_ui_texts[idx].y   = y;
-        g_ui_texts[idx].col = abgr;
-        snprintf(g_ui_texts[idx].text, sizeof(g_ui_texts[idx].text), "%s", text);
-        dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(VGUI_TEXT_CB_BASE + idx));
+    if (g_backend == APEX_BACKEND_VGUI_SURFACE && g_has_colored_text) {
+        uint32_t cap = (dl == ImGui::GetForegroundDrawList()) ? VGUI_TEXT_CAP : VGUI_BG_TEXT_MAX;
+        if (g_ui_text_count < cap) {
+            uint32_t idx = g_ui_text_count++;
+            g_ui_texts[idx].x   = x;
+            g_ui_texts[idx].y   = y;
+            g_ui_texts[idx].col = abgr;
+            snprintf(g_ui_texts[idx].text, sizeof(g_ui_texts[idx].text), "%s", text);
+            dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(VGUI_TEXT_CB_BASE + idx));
+        }
         return;
     }
     dl->AddText(ImVec2(x, y), abgr, text);

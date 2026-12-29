@@ -1541,6 +1541,8 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         }
     }
 
+    apex_ui_flush_text(dl);
+
     // 6. Optional Color Picker Overlay (VA_FN_DRAW_PICKER)
     if (g_picker_open) {
         draw_color_picker_popup(dl, g_win_x + win_w * 0.5f, g_win_y + win_h * 0.5f, s,
@@ -1553,6 +1555,8 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
 
     // 8. Toast popups after menu so stacked toasts never starve menu tabs/rows
     draw_overlay_toasts(now_us);
+
+    apex_ui_flush_text(dl);
 
     // 9. Render Crosshair Mouse Cursor on screen while menu is open
     draw_crosshair_cursor(dl, mx, my, mouse_down, s);

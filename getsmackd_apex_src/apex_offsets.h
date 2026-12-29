@@ -167,6 +167,9 @@ typedef struct ApexEntitySlot {
 #define APX_RVA_SURF_ZPOS               0x0930ED80ULL
 #define APX_RVA_SURF_CLIP_ENABLE        0x092FE440ULL
 #define APX_RVA_SURF_CLIP_RECT          0x092FE444ULL
+#define APX_RVA_UI_CTX_PTR              0x0302A678ULL
+#define APX_RVA_UI_CTX_VTABLE           0x01EA5DE8ULL
+#define APX_RVA_UI_INGAME_FLAG          0x0302A6E8ULL
 
 // Entity Field Offsets
 #define APX_ENT_INDEX                   0x0038u

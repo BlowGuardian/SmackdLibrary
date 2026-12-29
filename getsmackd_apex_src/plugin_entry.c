@@ -79,10 +79,15 @@ static uintptr_t       g_push_b_panel           = 0;
 static uintptr_t       g_last_valid_surf_panel  = 0;
 static volatile int    g_vgui_8e_active         = 0;
 static volatile uint64_t g_vgui_8e_last_us      = 0;
-static volatile uint64_t g_vgui_p2b_last_us     = 0;
+static volatile uint64_t g_vgui_match_last_us   = 0;
 static volatile uint64_t g_vgui_retb_last_us    = 0;
 static volatile uint64_t g_vgui_120f_last_us    = 0;
 static volatile uint64_t g_vgui_last_draw_us    = 0;
+static volatile int    g_p2_depth               = 0;
+static volatile int    g_p2_matched             = 0;
+static volatile int    g_p2_drew                = 0;
+static uint8_t         g_p2_force               = 0;
+static uintptr_t       g_p2_panel               = 0;
 static int             g_pt_drew_ret_a          = 0;
 static int             g_vgui_menu_stats_logged = 0;
 static uintptr_t       g_pass_seen_rvas[12];
@@ -181,10 +186,18 @@ static void render_tick_on_vgui(void* surf, uint32_t width, uint32_t height, uin
 }
 
 static void hook_push_make_current(void* surf_this, uintptr_t panel, uint8_t force) {
-    uintptr_t rva = 0ULL;
-    if (g_pending_base && panel != 0) {
+    int prev_depth = __sync_fetch_and_add(&g_p2_depth, 1);
+    int is_outer = (prev_depth == 0);
+    if (is_outer) {
+        g_p2_matched = 0;
+        g_p2_drew    = 0;
+        g_p2_panel   = 0;
+        g_p2_force   = 0;
+    }
+
+    if (is_outer && g_overlay_started && !g_worker_stop && g_pending_base && panel != 0) {
         uintptr_t ret_addr = (uintptr_t)__builtin_return_address(0);
-        rva = (ret_addr >= g_pending_base) ? (ret_addr - g_pending_base) : 0ULL;
+        uintptr_t rva = (ret_addr >= g_pending_base) ? (ret_addr - g_pending_base) : 0ULL;
         trace_vgui_pass("P2", rva, panel);
         if (__sync_lock_test_and_set(&g_push_logged, 1) == 0) {
             char pmsg[112];
@@ -200,18 +213,39 @@ static void hook_push_make_current(void* surf_this, uintptr_t panel, uint8_t for
                 g_push_last_panel = panel;
                 g_pt_drew_ret_a   = 0;
             }
+
+            uintptr_t ui_ctx = 0, ui_vtable = 0, ui_mode = 0;
+            int has_ui = 0;
+            if (apex_safe_read((const void*)(g_pending_base + APX_RVA_UI_CTX_PTR), &ui_ctx, sizeof(ui_ctx)) &&
+                apex_is_valid_ptr((const void*)ui_ctx) &&
+                apex_safe_read((const void*)ui_ctx, &ui_vtable, sizeof(ui_vtable)) &&
+                ui_vtable == (g_pending_base + APX_RVA_UI_CTX_VTABLE)) {
+                apex_safe_read((const void*)(g_pending_base + APX_RVA_UI_INGAME_FLAG), &ui_mode, sizeof(ui_mode));
+                has_ui = 1;
+            }
+
+            // Match exact top-level Paint2 call for Lobby (0x403D9E, force=1, mode==0) or In-Game (0x404030, force=0, mode!=0).
+            // All rendering still happens inside PaintTraverse AFTER orig PaintTraverse finishes while in_paint==1!
+            int lobby_match  = (rva == APX_RVA_PUSH_RET_A && force == 1u && has_ui && ui_mode == 0);
+            int ingame_match = (rva == APX_RVA_PUSH_RET_B && force == 0u && has_ui && ui_mode != 0);
+            if (lobby_match || ingame_match) {
+                g_p2_panel   = panel;
+                g_p2_force   = force;
+                g_p2_drew    = 0;
+                g_p2_matched = 1;
+            }
         }
     }
+
     fn_push_mc_t orig = (fn_push_mc_t)(uintptr_t)g_push_orig_addr;
     if (orig) orig(surf_this, panel, force);
 
-    if (g_overlay_started && !g_worker_stop && g_pending_base && panel != 0 &&
-        surf_this == (void*)(g_pending_base + APX_RVA_SURF_SINGLETON) &&
-        rva == APX_RVA_PUSH_RET_B) {
-        if (draw_overlay_with_surf(panel, rva, -2)) {
-            g_vgui_p2b_last_us = sceKernelGetProcessTime();
-        }
+    if (is_outer) {
+        g_p2_matched = 0;
+        g_p2_panel   = 0;
+        g_p2_force   = 0;
     }
+    __sync_fetch_and_sub(&g_p2_depth, 1);
 }
 
 static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t stack_cnt) {
@@ -279,10 +313,12 @@ static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t
             int32_t zero = 0;
             uint8_t zero_u8 = 0;
             float   one  = 1.0f;
+            float   zpos_zero = 0.0f;
             int32_t full_clip[4] = { 0, 0, sw, sh };
             apex_safe_write_rw(sp + 0x10u, &zero, sizeof(zero));
             apex_safe_write_rw(sp + 0x14u, &zero, sizeof(zero));
             apex_safe_write_rw(sp + 0x18u, &one,  sizeof(one));
+            apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_ZPOS), &zpos_zero, sizeof(zpos_zero));
             apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &zero_u8, sizeof(zero_u8));
             apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_RECT), full_clip, sizeof(full_clip));
 
@@ -352,10 +388,8 @@ static void hook_vgui_paint_8e(void* this_ptr, uintptr_t a1, uint64_t a2, uint64
     g_vgui_8e_active  = 1;
     g_vgui_8e_last_us = now_us;
 
-    // Defer to later passes (Paint2 RET_B 0x404030, PaintTraverse RET_B 0x12EEF0B, or 0x120F43A) whenever active
-    if ((g_vgui_p2b_last_us  != 0ULL && (now_us - g_vgui_p2b_last_us)  < 150000ULL) ||
-        (g_vgui_retb_last_us != 0ULL && (now_us - g_vgui_retb_last_us) < 150000ULL) ||
-        (g_vgui_120f_last_us != 0ULL && (now_us - g_vgui_120f_last_us) < 150000ULL)) {
+    // Defer to primary PaintTraverse passes whenever recently active
+    if (g_vgui_last_draw_us != 0ULL && (now_us - g_vgui_last_draw_us) < 150000ULL) {
         return;
     }
 
@@ -392,10 +426,6 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
     }
 
     uint64_t now_us = sceKernelGetProcessTime();
-    if (g_vgui_p2b_last_us != 0ULL && (now_us - g_vgui_p2b_last_us) < 150000ULL) {
-        return;
-    }
-
     apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PANEL_COUNT), &stack_cnt, sizeof(stack_cnt));
     if (stack_cnt > 0 && stack_cnt <= 16) {
         apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_PANEL_STACK + (uintptr_t)(stack_cnt - 1) * 8u),
@@ -413,7 +443,33 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
 
     if (in_paint != 1 || !apex_is_valid_ptr(surf_panel)) return;
 
-    // Priority 1: PaintTraverse RET_B (0x12EEF0B) - topmost UI/GameUI overlay pass
+    // Primary exact Paint2 + PaintTraverse sync (In-Game RET_A w/ force==0, Lobby RET_A w/ force==1 & depth<=1, or RET_B w/ force==1)
+    if (g_p2_depth == 1 && g_p2_matched && !g_p2_drew) {
+        int hit = 0;
+        if (is_ret_a && vguiPanel == g_p2_panel) {
+            if (g_p2_force == 0u || stack_cnt <= 1) hit = 1;
+        } else if (is_ret_b && g_p2_force != 0u) {
+            if (stack_cnt >= 1 && (stack_cnt != 2 || stack_top == vguiPanel)) hit = 1;
+        }
+        if (hit) {
+            g_p2_drew = 1;
+            g_vgui_match_last_us = now_us;
+            g_vgui_retb_last_us  = now_us;
+            draw_overlay_with_surf((uintptr_t)surf_panel, rva, stack_cnt);
+            return;
+        }
+        // While primary matched context is active (<120ms), skip mismatched child panels
+        if (g_vgui_match_last_us != 0ULL && (now_us - g_vgui_match_last_us) < 120000ULL) {
+            return;
+        }
+    }
+
+    // Watchdog fallback when Paint2 UI-ctx did not match (e.g. loading screens)
+    if (g_vgui_match_last_us != 0ULL && (now_us - g_vgui_match_last_us) < 120000ULL) {
+        return;
+    }
+
+    // Fallback Priority 1: PaintTraverse RET_B (0x12EEF0B)
     if (is_ret_b) {
         if (stack_cnt >= 2 && stack_top != 0 && stack_top != vguiPanel) return;
         g_vgui_retb_last_us = now_us;
