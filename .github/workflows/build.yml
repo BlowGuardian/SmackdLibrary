@@ -370,6 +370,7 @@ jobs:
         uses: softprops/action-gh-release@v2.6.2
         with:
           files: |
-            release-files/*.pkg
-            release-files/*.pkg.sha256
+            release-files/**/*.pkg
+            release-files/**/*.pkg.sha256
+            release-files/**/*.prx
           generate_release_notes: true
