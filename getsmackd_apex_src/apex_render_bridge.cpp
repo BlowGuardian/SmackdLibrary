@@ -55,7 +55,7 @@ struct VguiShapeCmd {
 };
 
 static constexpr uint32_t  VGUI_SHAPE_CAP    = 4096u;
-static constexpr uint32_t  VGUI_TEXT_CAP     = 512u;
+static constexpr uint32_t  VGUI_TEXT_CAP     = 768u;
 static constexpr uintptr_t VGUI_TEXT_CB_BASE = 0x10000u;
 static constexpr uintptr_t VGUI_FLUSH_CB_VAL = 0x20000u;
 
@@ -1367,9 +1367,9 @@ void apex_overlay_text_ex(float x, float y, const char* text, uint32_t abgr, int
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
     if (outline) {
-        dl->AddText(ImVec2(x + 1.0f, y + 1.0f), 0xE8000000u, text);
+        apex_ui_add_text(dl, x + 1.0f, y + 1.0f, 0xE8000000u, text);
     }
-    dl->AddText(ImVec2(x, y), abgr, text);
+    apex_ui_add_text(dl, x, y, abgr, text);
 }
 
 void apex_overlay_radar_disc(float cx, float cy, float radius, uint32_t fill_abgr, uint32_t border_abgr) {
@@ -1405,16 +1405,16 @@ void apex_overlay_loot_tag(float x, float y, const char* rarity_lbl, const char*
         snprintf(full, sizeof(full), "%s", text);
     }
     ImVec2 ts = ImGui::CalcTextSize(full);
-    if (g_backend == APEX_BACKEND_VGUI_SURFACE && g_active_font == APEX_FONT_SYSTEM) {
+    if (g_backend == APEX_BACKEND_VGUI_SURFACE) {
         ts.x = (float)strlen(full) * 8.4f;
         ts.y = 15.0f;
     }
     float tx = floorf(x - ts.x * 0.5f);
     float ty = floorf(y - ts.y * 0.5f);
     if (outline) {
-        dl->AddText(ImVec2(tx + 1.0f, ty + 1.0f), 0xDC000000u, full);
+        apex_ui_add_text(dl, tx + 1.0f, ty + 1.0f, 0xDC000000u, full);
     }
-    dl->AddText(ImVec2(tx, ty), (rarity_abgr | 0xFF000000u), full);
+    apex_ui_add_text(dl, tx, ty, (rarity_abgr | 0xFF000000u), full);
 }
 
 static int ps_bit_to_icon_slot(uint32_t btn_bit) {
