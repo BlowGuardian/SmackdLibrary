@@ -13,7 +13,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
-#include <signal.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -34,20 +33,27 @@ volatile const char* g_appStage  = "boot";
 volatile const char* g_appAction = "init";
 volatile int         g_inCrash   = 0;
 
-struct sigaction g_oldSegv{};
-struct sigaction g_oldBus{};
-struct sigaction g_oldIll{};
-struct sigaction g_oldAbrt{};
-struct sigaction g_oldFpe{};
+typedef void (*AppSigHandlerFn)(int, void*, void*);
+typedef int  (*AppSigActionFn)(int, const void*, void*);
+typedef void (*AppSignalFn)(int, void*);
+typedef int  (*AppRaiseFn)(int);
 
-void WriteHex(char* dst, uint64_t v) {
-    static const char kHex[] = "0123456789ABCDEF";
-    dst[0] = '0'; dst[1] = 'x';
-    for (int i = 0; i < 16; ++i) dst[2 + i] = kHex[(v >> ((15 - i) * 4)) & 0xFu];
-    dst[18] = '\0';
-}
+AppSigActionFn g_appSigaction = nullptr;
+AppSignalFn    g_appSignal    = nullptr;
+AppRaiseFn     g_appRaise     = nullptr;
 
-void AppCrashHandler(int sig, siginfo_t* info, void* uctx) {
+struct AppRawSigAction {
+    union {
+        void (*sa_handler)(int);
+        AppSigHandlerFn sa_sigaction;
+    };
+    int sa_flags;
+    uint64_t sa_mask[2];
+};
+
+void AppCrashHandler(int sig, void* info, void* uctx) {
+    (void)info;
+    (void)uctx;
     if (__atomic_exchange_n(&g_inCrash, 1, __ATOMIC_ACQ_REL) == 0) {
         int fd = ::open(SMKD_APP_CRASH_LOG, O_WRONLY | O_CREAT | O_APPEND, 0666);
         if (fd >= 0) {
@@ -58,51 +64,44 @@ void AppCrashHandler(int sig, siginfo_t* info, void* uctx) {
                 while (*s && p < static_cast<int>(sizeof(buf)) - 2) buf[p++] = *s++;
             };
             app("=== SmackdThemes App CRASH ===\nsig=");
-            if      (sig == SIGSEGV) app("SIGSEGV");
-            else if (sig == SIGBUS)  app("SIGBUS");
-            else if (sig == SIGILL)  app("SIGILL");
-            else if (sig == SIGABRT) app("SIGABRT");
-            else if (sig == SIGFPE)  app("SIGFPE");
-            else                     app("SIG?");
+            if      (sig == 11) app("SIGSEGV");
+            else if (sig == 10) app("SIGBUS");
+            else if (sig == 4)  app("SIGILL");
+            else if (sig == 6)  app("SIGABRT");
+            else if (sig == 8)  app("SIGFPE");
+            else                app("SIG?");
             app(" stage=");
             app(const_cast<const char*>(g_appStage));
             app(" action=");
             app(const_cast<const char*>(g_appAction));
-            if (info) {
-                char h[20];
-                WriteHex(h, reinterpret_cast<uint64_t>(info->si_addr));
-                app(" addr=");
-                app(h);
-            }
             app("\n==============================\n");
             ::write(fd, buf, static_cast<size_t>(p));
             ::close(fd);
         }
     }
-    struct sigaction* old = nullptr;
-    if      (sig == SIGSEGV) old = &g_oldSegv;
-    else if (sig == SIGBUS)  old = &g_oldBus;
-    else if (sig == SIGILL)  old = &g_oldIll;
-    else if (sig == SIGABRT) old = &g_oldAbrt;
-    else if (sig == SIGFPE)  old = &g_oldFpe;
-    if (old && old->sa_sigaction && (old->sa_flags & SA_SIGINFO)) {
-        old->sa_sigaction(sig, info, uctx);
-        return;
-    }
-    signal(sig, SIG_DFL);
-    raise(sig);
+    if (g_appSignal) g_appSignal(sig, nullptr);
+    if (g_appRaise)  g_appRaise(sig);
 }
 
 void InstallAppCrashHandlers() {
-    struct sigaction sa{};
+#ifdef __ORBIS__
+    void* saSym = nullptr;
+    void* sigSym = nullptr;
+    void* raiseSym = nullptr;
+    if (sceKernelDlsym(0x2001, "sigaction", &saSym) == 0 && saSym) g_appSigaction = reinterpret_cast<AppSigActionFn>(saSym);
+    if (sceKernelDlsym(0x2001, "signal", &sigSym) == 0 && sigSym) g_appSignal = reinterpret_cast<AppSignalFn>(sigSym);
+    if (sceKernelDlsym(0x2001, "raise", &raiseSym) == 0 && raiseSym) g_appRaise = reinterpret_cast<AppRaiseFn>(raiseSym);
+    if (!g_appSigaction) return;
+
+    AppRawSigAction sa{};
     sa.sa_sigaction = AppCrashHandler;
-    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, &g_oldSegv);
-    sigaction(SIGBUS,  &sa, &g_oldBus);
-    sigaction(SIGILL,  &sa, &g_oldIll);
-    sigaction(SIGABRT, &sa, &g_oldAbrt);
-    sigaction(SIGFPE,  &sa, &g_oldFpe);
+    sa.sa_flags = 0x0044; // SA_SIGINFO | SA_RESETHAND
+    g_appSigaction(11, &sa, nullptr);
+    g_appSigaction(10, &sa, nullptr);
+    g_appSigaction(4,  &sa, nullptr);
+    g_appSigaction(6,  &sa, nullptr);
+    g_appSigaction(8,  &sa, nullptr);
+#endif
 }
 
 // ─── Studio Palette & Layout Constants ───────────────────────────────────────

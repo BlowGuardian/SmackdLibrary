@@ -18,10 +18,10 @@
 #ifdef __ORBIS__
 #include <orbis/libkernel.h>
 namespace {
-long GoldHenSys500(long cmd, void* arg) {
-    long rax = 500;
-    long rdi = cmd;
-    long rsi = reinterpret_cast<long>(arg);
+int64_t GoldHenSys500(int64_t cmd, void* arg) {
+    int64_t rax = 500;
+    int64_t rdi = cmd;
+    int64_t rsi = reinterpret_cast<int64_t>(arg);
     __asm__ volatile("syscall; jnc 1f; negq %%rax; 1:"
                      : "+a"(rax), "+D"(rdi), "+S"(rsi)
                      :
@@ -37,7 +37,7 @@ int GoldHenProcPrxLoad(const char* procName, const char* prxPath) {
     GhPrxLoad args{};
     std::snprintf(args.process_name, sizeof(args.process_name), "%s", procName);
     std::snprintf(args.prx_path, sizeof(args.prx_path), "%s", prxPath);
-    long rc = GoldHenSys500(6 /* GOLDHEN_SDK_CMD_PROCESS_PRX_LOAD */, &args);
+    int64_t rc = GoldHenSys500(6 /* GOLDHEN_SDK_CMD_PROCESS_PRX_LOAD */, &args);
     if (rc < 0) return static_cast<int>(rc);
     return static_cast<int>(args.res);
 }
