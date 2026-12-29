@@ -504,7 +504,7 @@ static bool is_targetable_actor(uintptr_t ent, bool* out_is_npc) {
         if (out_is_npc) *out_is_npc = false;
         return true;
     }
-    if (strncmp(sig, "npc_", 4) == 0) {
+    if (strncmp(sig, "npc_", 4) == 0 || strstr(sig, "dummie") != nullptr) {
         if (out_is_npc) *out_is_npc = true;
         return true;
     }
@@ -861,7 +861,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         apex_safe_read((const void*)(ent + APX_ENT_TEAM), &team, sizeof(team));
         apex_safe_read((const void*)(ent + APX_ENT_BLEEDOUT_STATE), &bleed, sizeof(bleed));
         if (life != 0 || hp <= 0) continue;
-        if (team == local_team && (!is_npc || local_team != 0)) continue;
+        if (!is_npc && team == local_team) continue;
         if (g_apex.esp_ignore_knocked && bleed > 0) continue;
 
         ApexVec3 org{};

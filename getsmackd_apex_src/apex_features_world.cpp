@@ -142,6 +142,10 @@ static constexpr uint32_t kHighlightU8Mask = 0x807C0u;
 struct GlowBackupSlot {
     uintptr_t ent;
     uint32_t  saved[23];
+    uintptr_t vis_word_addr;
+    uint64_t  vis_bit_mask;
+    bool      vis_bit_prev;
+    bool      vis_bit_saved;
     bool      captured;
 };
 
@@ -275,7 +279,7 @@ static bool is_player_or_npc(uintptr_t ent, bool* out_is_npc) {
         if (out_is_npc) *out_is_npc = false;
         return true;
     }
-    if (strncmp(sig, "npc_", 4) == 0) {
+    if (strncmp(sig, "npc_", 4) == 0 || strstr(sig, "dummie") != nullptr) {
         if (out_is_npc) *out_is_npc = true;
         return true;
     }
@@ -455,8 +459,9 @@ static GlowBackupSlot* find_or_alloc_glow_slot(uintptr_t ent) {
 
 static void restore_glow_slot(GlowBackupSlot& slot) {
     if (!slot.captured || !apex_is_valid_ptr((const void*)slot.ent)) {
-        slot.captured = false;
-        slot.ent      = 0;
+        slot.captured      = false;
+        slot.vis_bit_saved = false;
+        slot.ent           = 0;
         return;
     }
     for (int i = 0; i < 23; ++i) {
@@ -467,8 +472,16 @@ static void restore_glow_slot(GlowBackupSlot& slot) {
             apex_safe_write_rw((void*)(slot.ent + kHighlightFieldOffsets[i]), &slot.saved[i], sizeof(uint32_t));
         }
     }
-    slot.captured = false;
-    slot.ent      = 0;
+    if (slot.vis_bit_saved && !slot.vis_bit_prev && apex_is_valid_ptr((const void*)slot.vis_word_addr)) {
+        uint64_t cur_bits = 0;
+        if (apex_safe_read((const void*)slot.vis_word_addr, &cur_bits, sizeof(cur_bits))) {
+            uint64_t restored = cur_bits & ~slot.vis_bit_mask;
+            apex_safe_write_rw((void*)slot.vis_word_addr, &restored, sizeof(restored));
+        }
+    }
+    slot.captured      = false;
+    slot.vis_bit_saved = false;
+    slot.ent           = 0;
 }
 
 static void restore_glow_for_entity(uintptr_t ent) {
@@ -497,32 +510,94 @@ struct HighlightSlotCache {
     bool    valid;
 };
 static HighlightSlotCache g_hl_slot_cache[256]{};
-static int32_t            g_hl_no_los_tpl_ctx = -2; // -2=unscanned, -1=none, >=0=valid template
+static int32_t            g_hl_no_los_tpl_ctx = -2; // -2=unscanned, >=0=valid native no-LOS template (never cache -1)
+static int32_t            g_hl_los_tpl_ctx    = -2; // >=0=valid native LOS template
+static uintptr_t          g_hl_tpl_settings   = 0;
+static int                g_hl_tpl_logged     = 0;
 
-static int32_t find_no_los_highlight_template(uintptr_t settings_base, uint32_t max_ctx) {
-    if (g_hl_no_los_tpl_ctx != -2) return g_hl_no_los_tpl_ctx;
-    int32_t best = -1;
+static void scan_highlight_templates(uintptr_t eboot_base, uintptr_t settings_base, uint32_t max_ctx) {
+    if (g_hl_tpl_settings != settings_base) {
+        g_hl_tpl_settings   = settings_base;
+        g_hl_no_los_tpl_ctx = -2;
+        g_hl_los_tpl_ctx    = -2;
+        g_hl_tpl_logged     = 0;
+    }
+    if (g_hl_no_los_tpl_ctx >= 0 && g_hl_los_tpl_ctx >= 0) return;
+
+    uintptr_t names_arr = 0;
+    uint32_t  names_cnt = 0;
+    apex_safe_read((const void*)(eboot_base + APX_RVA_HIGHLIGHT_ARRAY), &names_arr, sizeof(names_arr));
+    apex_safe_read((const void*)(eboot_base + APX_RVA_HIGHLIGHT_ARRAY + 0x18u), &names_cnt, sizeof(names_cnt));
+    bool have_names = apex_is_valid_ptr((const void*)names_arr) && names_cnt > 0u && names_cnt <= 4096u;
+
+    int32_t best_nolos = -1, best_nolos_score = -1;
+    int32_t best_los   = -1, best_los_score   = -1;
+
     for (uint32_t i = 1u; i < max_ctx; ++i) {
         uintptr_t e = settings_base + (size_t)i * 0x34u;
         uint8_t f[4]{};
-        float params[4]{};
+        float params[6]{};
         if (!apex_safe_read((const void*)e, f, sizeof(f)) ||
-            !apex_safe_read((const void*)(e + 0x10u), params, sizeof(params))) {
+            !apex_safe_read((const void*)(e + 0x04u), params, sizeof(params))) {
             continue;
         }
-        if (!apex_is_finite_f32(params[0]) || !apex_is_finite_f32(params[1]) || !apex_is_finite_f32(params[2])) {
-            continue;
+        bool p_ok = true;
+        for (int p = 0; p < 6; ++p) {
+            if (!apex_is_finite_f32(params[p]) || fabsf(params[p]) > 2.0f) {
+                p_ok = false;
+                break;
+            }
         }
-        if (f[0] == 137u && f[1] == 138u && (f[3] & 0x40u) != 0u) {
-            best = (int32_t)i;
-            break;
+        if (!p_ok) continue;
+
+        char ctx_name[48]{};
+        if (have_names && i < names_cnt) {
+            uintptr_t np = 0;
+            if (apex_safe_read((const void*)(names_arr + (size_t)i * 8u), &np, sizeof(np)) &&
+                apex_is_valid_ptr((const void*)np)) {
+                apex_safe_read((const void*)np, ctx_name, sizeof(ctx_name) - 1);
+                ctx_name[sizeof(ctx_name) - 1] = '\0';
+            }
         }
-        if (best < 0 && (f[3] & 0x40u) != 0u && f[0] > 0u && f[1] > 0u) {
-            best = (int32_t)i;
+
+        if ((f[3] & 0x40u) != 0u) {
+            int score = 0;
+            if (f[0] == 137u && f[1] == 138u) score += 20;
+            else if (f[0] > 0u && f[1] > 0u)  score += 6;
+            else if (f[0] > 0u || f[1] > 0u)  score += 2;
+            if (f[2] == 64u) score += 4;
+            if (strstr(ctx_name, "no_los_check") != nullptr) score += 30;
+            if (strcmp(ctx_name, "survival_item_legendary_no_los_check") == 0 ||
+                strcmp(ctx_name, "survival_item_heirloom_no_los_check") == 0 ||
+                strcmp(ctx_name, "flash_menu_model") == 0) score += 15;
+            if (score > best_nolos_score) {
+                best_nolos_score = score;
+                best_nolos       = (int32_t)i;
+            }
+        } else if (f[0] > 0u) {
+            int score = (f[1] > 0u) ? 5 : 10;
+            if (score > best_los_score) {
+                best_los_score = score;
+                best_los       = (int32_t)i;
+            }
         }
     }
-    g_hl_no_los_tpl_ctx = best;
-    return best;
+
+    if (best_nolos >= 0) {
+        g_hl_no_los_tpl_ctx = best_nolos;
+        if (!g_hl_tpl_logged) {
+            g_hl_tpl_logged = 1;
+            uint8_t nf[4]{};
+            apex_safe_read((const void*)(settings_base + (size_t)best_nolos * 0x34u), nf, sizeof(nf));
+            char hmsg[128];
+            snprintf(hmsg, sizeof(hmsg), "nolos_ctx=%d max=%u f=(%u,%u,%u,0x%02X) score=%d",
+                     (int)best_nolos, (unsigned)max_ctx, nf[0], nf[1], nf[2], nf[3], best_nolos_score);
+            apex_crashlog_step("HL_NO_LOS_PICK", hmsg);
+        }
+    }
+    if (best_los >= 0) {
+        g_hl_los_tpl_ctx = best_los;
+    }
 }
 
 static uint8_t configure_highlight_slot(
@@ -530,59 +605,66 @@ static uint8_t configure_highlight_slot(
     uint8_t inside_fn, uint8_t outline_fn, uint8_t radius,
     float r, float g, float b, float hdr_mult,
     uint8_t state_bits = 0x40u) {
+    (void)r; (void)g; (void)b; (void)hdr_mult;
     uint32_t max_ctx = 64u;
     apex_safe_read((const void*)(eboot_base + 0x067D5B28ULL), &max_ctx, sizeof(max_ctx));
     if (max_ctx < 8u || max_ctx > 255u) max_ctx = 64u;
-    uint8_t ctx = raw_ctx;
-    if ((uint32_t)ctx >= max_ctx) ctx = (uint8_t)(max_ctx - 1u - ((raw_ctx - max_ctx) % 6u));
-    if (ctx == 0u) ctx = 1u;
-
-    float hr = r * hdr_mult, hg = g * hdr_mult, hb = b * hdr_mult;
-    HighlightSlotCache& sc = g_hl_slot_cache[ctx];
-    if (sc.valid &&
-        sc.funcs[0] == inside_fn && sc.funcs[1] == outline_fn && sc.funcs[2] == radius && sc.funcs[3] == state_bits &&
-        fabsf(sc.rgb[0] - hr) < 0.05f && fabsf(sc.rgb[1] - hg) < 0.05f && fabsf(sc.rgb[2] - hb) < 0.05f &&
-        (g_apex_frame_count & 31u) != 0u) {
-        return ctx;
-    }
 
     uintptr_t settings_base = 0;
     if (apex_safe_read((const void*)(eboot_base + APX_RVA_HIGHLIGHT_SETTINGS), &settings_base, sizeof(settings_base)) &&
         apex_is_valid_ptr((const void*)settings_base)) {
         g_hl_settings_base_cached = settings_base;
+        scan_highlight_templates(eboot_base, settings_base, max_ctx);
+
+        // When afterPostProcess (0x40, through walls) is requested, use verified native no-LOS slot directly
+        // without mutating HighlightSettings[ctx]+0x04..0x33 (matches native Spectrum & NW highlight engine).
+        if ((state_bits & 0x40u) != 0u && g_hl_no_los_tpl_ctx > 0 && (uint32_t)g_hl_no_los_tpl_ctx < max_ctx) {
+            return (uint8_t)g_hl_no_los_tpl_ctx;
+        }
+    }
+
+    uint8_t ctx = raw_ctx;
+    if ((uint32_t)ctx >= max_ctx) ctx = (uint8_t)(max_ctx - 1u - ((raw_ctx - max_ctx) % 6u));
+    if (ctx == 0u) ctx = 1u;
+
+    HighlightSlotCache& sc = g_hl_slot_cache[ctx];
+    if (sc.valid &&
+        sc.funcs[0] == inside_fn && sc.funcs[1] == outline_fn && sc.funcs[2] == radius && sc.funcs[3] == state_bits &&
+        (g_apex_frame_count & 31u) != 0u) {
+        return ctx;
+    }
+
+    if (apex_is_valid_ptr((const void*)settings_base)) {
         uintptr_t entry = settings_base + (size_t)ctx * 0x34u;
         if (!g_hl_slot_backups[ctx].captured) {
             if (apex_safe_read((const void*)entry, g_hl_slot_backups[ctx].data, 0x34u)) {
                 g_hl_slot_backups[ctx].captured = true;
             }
         }
-        if ((state_bits & 0x40u) != 0u && !sc.tail_cloned) {
-            int32_t tpl = find_no_los_highlight_template(settings_base, max_ctx);
-            if (tpl >= 0 && (uint32_t)tpl != (uint32_t)ctx) {
-                uint8_t tail[0x24]{};
-                if (apex_safe_read((const void*)(settings_base + (size_t)tpl * 0x34u + 0x10u), tail, sizeof(tail))) {
-                    apex_safe_write_rw((void*)(entry + 0x10u), tail, sizeof(tail));
+        int32_t tpl = ((state_bits & 0x40u) != 0u) ? g_hl_no_los_tpl_ctx : g_hl_los_tpl_ctx;
+        if (!sc.tail_cloned) {
+            if (tpl > 0 && (uint32_t)tpl < max_ctx && (uint32_t)tpl != (uint32_t)ctx) {
+                uint8_t tail[0x30]{};
+                if (apex_safe_read((const void*)(settings_base + (size_t)tpl * 0x34u + 0x04u), tail, sizeof(tail))) {
+                    apex_safe_write_rw((void*)(entry + 0x04u), tail, sizeof(tail));
                 }
             } else {
-                const float tail_def[3] = { 1.0f, 1.0f, 1.0f };
-                apex_safe_write_rw((void*)(entry + 0x10u), tail_def, sizeof(tail_def));
+                const float params_def[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+                apex_safe_write_rw((void*)(entry + 0x04u), params_def, sizeof(params_def));
             }
             sc.tail_cloned = true;
         }
         uint8_t funcs[4] = { inside_fn, outline_fn, radius, state_bits };
-        float rgb[4]     = { hr, hg, hb, 1.0f };
         apex_safe_write_rw((void*)(entry + 0x00u), funcs, sizeof(funcs));
-        apex_safe_write_rw((void*)(entry + 0x04u), rgb,   sizeof(float) * 3u);
         memcpy(sc.funcs, funcs, 4);
-        sc.rgb[0] = hr; sc.rgb[1] = hg; sc.rgb[2] = hb;
-        sc.valid  = true;
+        sc.valid = true;
     }
     return ctx;
 }
 
 static void apply_highlight_fields(
     uintptr_t eboot_base, uintptr_t ent, uint8_t ctx,
-    float r, float g, float b, float hdr_mult) {
+    float r, float g, float b, float hdr_mult, GlowBackupSlot* bk = nullptr) {
     uint8_t cur_ctx = 0, cur_b8 = 0, cur_b9 = 0, cur_vis = 0, cur_290 = 0;
     float   cur_dist = 0.0f;
     apex_safe_read((const void*)(ent + 0x254u), &cur_dist, sizeof(cur_dist));
@@ -591,6 +673,40 @@ static void apply_highlight_fields(
     apex_safe_read((const void*)(ent + 0x29Cu), &cur_ctx,  1);
     apex_safe_read((const void*)(ent + 0x2B8u), &cur_b8,   1);
     apex_safe_read((const void*)(ent + 0x2B9u), &cur_b9,   1);
+
+    // Ensure entity highlight bit is enabled in global highlight bitmask (0x05B08798, verified NW 0x58f40 & SPEC 0x6ffb0)
+    uintptr_t vis_word_addr = 0;
+    uint64_t  vis_bit_mask  = 0;
+    uint16_t  hidx = 0xFFFFu;
+    if (apex_safe_read((const void*)(ent + 0x06A2u), &hidx, sizeof(hidx)) && hidx < 0x2B40u) {
+        uintptr_t tbl_ent = 0;
+        if (apex_safe_read((const void*)(eboot_base + 0x05C393C0ULL + (size_t)hidx * 8u), &tbl_ent, sizeof(tbl_ent)) &&
+            tbl_ent == ent) {
+            uintptr_t flag_ptr = eboot_base + 0x05B0AD70ULL + (size_t)hidx * 16u;
+            uintptr_t slot_obj = 0;
+            uint8_t   fl = 0;
+            if (apex_safe_read((const void*)flag_ptr, &slot_obj, sizeof(slot_obj)) && slot_obj != 0 &&
+                apex_safe_read((const void*)(flag_ptr + 0x0Eu), &fl, 1) && (fl & 0x40u) == 0u) {
+                uintptr_t waddr = eboot_base + 0x05B08798ULL + (size_t)(hidx >> 6u) * 8u;
+                uint64_t  bmask = 1ULL << (hidx & 63u);
+                uint64_t  cur_w = 0;
+                if (apex_safe_read((const void*)waddr, &cur_w, sizeof(cur_w))) {
+                    vis_word_addr = waddr;
+                    vis_bit_mask  = bmask;
+                    if (bk && !bk->vis_bit_saved) {
+                        bk->vis_word_addr = waddr;
+                        bk->vis_bit_mask  = bmask;
+                        bk->vis_bit_prev  = (cur_w & bmask) != 0ULL;
+                        bk->vis_bit_saved = true;
+                    }
+                    if ((cur_w & bmask) == 0ULL) {
+                        uint64_t set_w = cur_w | bmask;
+                        apex_safe_write_rw((void*)waddr, &set_w, sizeof(set_w));
+                    }
+                }
+            }
+        }
+    }
 
     float hr = r * hdr_mult, hg = g * hdr_mult, hb = b * hdr_mult;
     if (cur_ctx == ctx && cur_b8 == 1u && cur_b9 == 1u && cur_vis == 1u && cur_290 == 1u && cur_dist >= 20000.0f) {
@@ -623,7 +739,7 @@ static void apply_highlight_fields(
     apex_safe_read((const void*)(ent + 0x2A5u), &a5, 1);
     a5 &= 0xF0u;
 
-    // Match niggerware (0x58939): populate ent+0x244 from APX_RVA_HIGHLIGHT_CTX_CHECK+0x10 when valid
+    // Match NW (0x58939) & SPEC (0x6f6f0): populate ent+0x240/0x244 from APX_RVA_HIGHLIGHT_CTX_CHECK+0x10
     float server_fade_t = 2.0f;
     uintptr_t ctx_chk_ptr = 0;
     if (apex_safe_read((const void*)(eboot_base + APX_RVA_HIGHLIGHT_CTX_CHECK), &ctx_chk_ptr, sizeof(ctx_chk_ptr)) &&
@@ -634,7 +750,7 @@ static void apply_highlight_fields(
             server_fade_t = sv;
         }
     }
-    const float blk_fade[8] = { 1.0f, 1.0f, 1e9f, 1e9f, 1e9f, 1e9f, 2.0f, server_fade_t };
+    const float blk_fade[8] = { 1.0f, 1.0f, 1e9f, 1e9f, 1e9f, 1e9f, server_fade_t + 2.0f, server_fade_t };
     apex_safe_write_rw((void*)(ent + 0x228u), blk_fade, sizeof(blk_fade));
 
     struct __attribute__((packed)) HlDistBlk {
@@ -660,6 +776,14 @@ static void apply_highlight_fields(
         uint32_t z2;
     } cblk = { 1u, 1u, { 0u, 0u }, { hr, hg, hb }, 1.0f, 30000.0f, 0u };
     apex_safe_write_rw((void*)(ent + 0x2B8u), &cblk, sizeof(cblk));
+
+    if (vis_word_addr && vis_bit_mask) {
+        uint64_t cur_w = 0;
+        if (apex_safe_read((const void*)vis_word_addr, &cur_w, sizeof(cur_w)) && (cur_w & vis_bit_mask) == 0ULL) {
+            uint64_t set_w = cur_w | vis_bit_mask;
+            apex_safe_write_rw((void*)vis_word_addr, &set_w, sizeof(set_w));
+        }
+    }
 
     if (locked) {
         typedef void (*hl_unlock_t)(uintptr_t);
@@ -689,8 +813,9 @@ static void apply_player_glow_and_chams(uintptr_t eboot_base, uintptr_t ent, boo
             }
             bk->saved[i] = v;
         }
-        bk->ent      = ent;
-        bk->captured = ok;
+        bk->ent           = ent;
+        bk->vis_bit_saved = false;
+        bk->captured      = ok;
     }
 
     const float* col = knocked ? g_apex.col_glow_knock
@@ -700,13 +825,9 @@ static void apply_player_glow_and_chams(uintptr_t eboot_base, uintptr_t ent, boo
     bool thru_walls = want_glow || (want_chams && g_apex.chams_through_walls != 0);
 
     // Chams styles: 0=Solid Rig, 1=Bright Bloom, 2=Pulse Scan, 3=Soft Tint
-    // When Chams Thru Walls is ON, force no-LOS inside/outline shaders (137/138 + 0x40 afterPostProcess)
-    static const uint8_t kChamsInsideVis[4]  = { 101u, 109u, 117u, 12u };
-    static const uint8_t kChamsInsideThru[4] = { 137u, 137u, 109u, 117u };
-    uint8_t inside_fn  = want_chams
-                       ? (thru_walls ? kChamsInsideThru[g_apex.chams_style & 3]
-                                     : kChamsInsideVis[g_apex.chams_style & 3])
-                       : 0u;
+    // Through walls uses verified no-LOS pair (137, 138, 64, 0x40) via native engine no_los context when available
+    static const uint8_t kChamsInsideVis[4] = { 101u, 109u, 117u, 12u };
+    uint8_t inside_fn  = want_chams ? (thru_walls ? 137u : kChamsInsideVis[g_apex.chams_style & 3]) : 0u;
     uint8_t outline_fn = want_glow
                        ? (uint8_t)(g_apex.glow_outline_fn > 6 ? g_apex.glow_outline_fn : 138u)
                        : (thru_walls ? 138u : 0u);
@@ -717,12 +838,12 @@ static void apply_player_glow_and_chams(uintptr_t eboot_base, uintptr_t ent, boo
     uint8_t raw_ctx    = want_chams ? (knocked ? 58u : (thru_walls ? 56u : 57u))
                                     : (knocked ? 61u : (visible ? 59u : 60u));
     float hdr_mult     = want_chams
-                       ? ((g_apex.chams_style == 1) ? 6.5f : ((g_apex.chams_style == 3) ? 2.5f : 4.2f))
+                       ? ((g_apex.chams_style == 1) ? 6.5f : ((g_apex.chams_style == 2) ? 5.2f : ((g_apex.chams_style == 3) ? 2.5f : 4.2f)))
                        : 4.5f;
 
     uint8_t ctx = configure_highlight_slot(eboot_base, raw_ctx, inside_fn, outline_fn, radius,
                                            col[0], col[1], col[2], hdr_mult, state_bits);
-    apply_highlight_fields(eboot_base, ent, ctx, col[0], col[1], col[2], hdr_mult);
+    apply_highlight_fields(eboot_base, ent, ctx, col[0], col[1], col[2], hdr_mult, bk);
 }
 
 static bool validate_utf8_name(const char* s, bool allow_empty) {
@@ -980,14 +1101,27 @@ static void step_player_esp_and_glow(
         ((uint32_t)(apex_clamp_f32(g_apex.col_glow_vis[1], 0.0f, 1.0f) * 255.0f) << 8) |
         (uint32_t)(apex_clamp_f32(g_apex.col_glow_vis[0], 0.0f, 1.0f) * 255.0f) | 0xFF000000u;
 
-    // Staggered extended-slot sweep (129..8192) for Firing Range npc_dummie entities (hitch-free)
+    // Staggered full entity-list sweep (129..16383, matching engine 0x3FFF cap) for Firing Range npc_dummie entities
+    int32_t max_npc_slot = 16383;
+    {
+        int32_t srv_ents = 0;
+        if (apex_safe_read((const void*)(eboot_base + 0x05A046C0ULL), &srv_ents, sizeof(srv_ents)) &&
+            srv_ents > 8192 && srv_ents <= 16384) {
+            max_npc_slot = srv_ents - 1;
+        }
+    }
+    int32_t span = max_npc_slot - 129 + 1;
+    if (span < 1024) span = 1024;
+    if (g_npc_scan_cursor < 129 || g_npc_scan_cursor > max_npc_slot) g_npc_scan_cursor = 129;
+
     if (!g_apex.menu_open || !g_npc_initial_swept) {
-        int32_t chunk_sz = g_npc_initial_swept ? 256 : 512;
+        int32_t chunk_sz = g_npc_initial_swept ? 512 : 1024;
         int32_t sweep_end = g_npc_scan_cursor + chunk_sz;
         ApexEntitySlot chunk[64]{};
+        static int s_npc_found_logged = 0;
         for (int32_t cur = g_npc_scan_cursor; cur < sweep_end; cur += 64) {
-            int32_t sidx_base = 129 + ((cur - 129) % (8192 - 129 + 1));
-            int32_t nread = 8192 - sidx_base + 1;
+            int32_t sidx_base = 129 + ((cur - 129) % span);
+            int32_t nread = max_npc_slot - sidx_base + 1;
             if (nread > 64) nread = 64;
             if (!apex_safe_read((const void*)(list_base + (size_t)sidx_base * sizeof(ApexEntitySlot)), chunk, (size_t)nread * sizeof(ApexEntitySlot))) {
                 continue;
@@ -1003,10 +1137,24 @@ static void step_player_esp_and_glow(
                 }
                 if (!seen && g_npc_slot_count < 128) {
                     g_npc_slots[g_npc_slot_count++] = sidx;
+                    if (!s_npc_found_logged) {
+                        s_npc_found_logged = 1;
+                        char nsig[24]{};
+                        uint8_t nlife = 255u;
+                        int32_t nhp = 0, nteam = 0;
+                        read_entity_signifier(chunk[j].entityPtr, nsig, sizeof(nsig));
+                        apex_safe_read((const void*)(chunk[j].entityPtr + APX_ENT_LIFE_STATE), &nlife, sizeof(nlife));
+                        apex_safe_read((const void*)(chunk[j].entityPtr + APX_ENT_HEALTH), &nhp, sizeof(nhp));
+                        apex_safe_read((const void*)(chunk[j].entityPtr + APX_ENT_TEAM), &nteam, sizeof(nteam));
+                        char nmsg[160];
+                        snprintf(nmsg, sizeof(nmsg), "slot=%d sig=%s hp=%d life=%u team=%d lteam=%d max=%d",
+                                 (int)sidx, nsig, (int)nhp, (unsigned)nlife, (int)nteam, (int)local_team, (int)max_npc_slot);
+                        apex_crashlog_step("NPC_FIRST_FOUND", nmsg);
+                    }
                 }
             }
         }
-        g_npc_scan_cursor = 129 + ((sweep_end - 129) % (8192 - 129 + 1));
+        g_npc_scan_cursor = 129 + ((sweep_end - 129) % span);
         if (g_npc_scan_cursor < 129 + chunk_sz) g_npc_initial_swept = 1;
     }
 
@@ -2416,6 +2564,14 @@ void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask) {
         g_cached_heirloom_id  = -1;
         g_cached_heirloom_idx = -1;
         g_heirloom_warned_miss = false;
+        g_npc_slot_count      = 0;
+        g_npc_scan_cursor     = 129;
+        g_npc_initial_swept   = 0;
+        g_hl_no_los_tpl_ctx   = -2;
+        g_hl_los_tpl_ctx      = -2;
+        g_hl_tpl_settings     = 0;
+        g_hl_tpl_logged       = 0;
+        memset(g_hl_slot_cache, 0, sizeof(g_hl_slot_cache));
         return;
     }
     g_apex_telem.in_game = 1;
