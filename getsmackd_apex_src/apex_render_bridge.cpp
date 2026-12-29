@@ -47,14 +47,14 @@ struct GlyphUvEntry {
 };
 
 struct VguiShapeCmd {
-    uint8_t  kind; // 0 = filled rounded, 1 = outline rounded, 2 = native hardware line
+    uint8_t  kind; // 0 = filled rounded, 1 = outline rounded, 2 = native hw line, 3 = ps icon, 4 = radar tex
     float    x0, y0, x1, y1;
     uint32_t col;
     float    rounding;
     float    thickness;
 };
 
-static constexpr uint32_t VGUI_SHAPE_CAP = 2048u;
+static constexpr uint32_t VGUI_SHAPE_CAP = 3072u;
 
 static GlyphUvEntry      g_glyph_uvs[APEX_FONT_COUNT * 112];
 static int               g_glyph_uv_count    = 0;
@@ -66,6 +66,8 @@ static int               g_tex_ready         = 0;
 static int               g_tex_uploaded_font = -1;
 static int32_t           g_tex_corner_fill[4]{};
 static int32_t           g_tex_corner_ring[4]{};
+static int32_t           g_tex_radar_disc    = 0;
+static int32_t           g_tex_radar_ring    = 0;
 static int32_t           g_tex_glyphs[96]{};
 #ifdef APEX_HAS_PS_ICONS
 static int32_t           g_tex_ps_icons[APX_PS_ICON_COUNT]{};
@@ -370,8 +372,8 @@ typedef void    (*fn_vgui_set_tex_rgba_t)(void* surf, int tex_id, const unsigned
 typedef void    (*fn_vgui_set_tex_t)(void* surf, int tex_id);
 typedef void    (*fn_vgui_tex_rect_t)(void* surf, int x0, int y0, int x1, int y1);
 
-static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 1024u;
-static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 1024u;
+static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 2048u;
+static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 2400u;
 
 struct VguiSurfaceApi {
     void*                  surf;
@@ -475,6 +477,35 @@ static void vgui_build_corner_rgba(uint8_t* out_rgba, int sz, int corner_idx, in
     }
 }
 
+static void vgui_build_radar_rgba(uint8_t* out_rgba, int sz, int is_ring) {
+    float c = (float)sz * 0.5f;
+    float r = c - 1.5f;
+    for (int y = 0; y < sz; ++y) {
+        for (int x = 0; x < sz; ++x) {
+            float dx = ((float)x + 0.5f) - c;
+            float dy = ((float)y + 0.5f) - c;
+            float d  = sqrtf(dx * dx + dy * dy);
+            float cov = 0.0f;
+            if (!is_ring) {
+                cov = (r + 0.7f) - d;
+            } else {
+                float outer = (r + 0.7f) - d;
+                float inner = d - (r - 2.2f);
+                if (outer < 0.0f) outer = 0.0f;
+                if (inner < 0.0f) inner = 0.0f;
+                cov = (outer < inner) ? outer : inner;
+            }
+            if (cov < 0.0f) cov = 0.0f;
+            if (cov > 1.0f) cov = 1.0f;
+            size_t o = ((size_t)y * (size_t)sz + (size_t)x) * 4u;
+            out_rgba[o + 0] = 255;
+            out_rgba[o + 1] = 255;
+            out_rgba[o + 2] = 255;
+            out_rgba[o + 3] = (uint8_t)(cov * 255.0f + 0.5f);
+        }
+    }
+}
+
 static void vgui_ensure_textures(uintptr_t eboot_base, VguiSurfaceApi* api) {
     fn_vgui_create_tex_t   fn_create   = nullptr;
     fn_vgui_set_tex_rgba_t fn_set_rgba = nullptr;
@@ -507,6 +538,20 @@ static void vgui_ensure_textures(uintptr_t eboot_base, VguiSurfaceApi* api) {
             if (g_tex_corner_ring[c] <= 0) { ok = false; break; }
             vgui_build_corner_rgba(cbuf, 16, c, 1);
             fn_set_rgba(api->surf, g_tex_corner_ring[c], cbuf, 16, 16);
+        }
+        if (ok) {
+            uint8_t* rbuf = (uint8_t*)malloc(96u * 96u * 4u);
+            if (rbuf) {
+                g_tex_radar_disc = fn_create(api->surf, 1);
+                g_tex_radar_ring = fn_create(api->surf, 1);
+                if (g_tex_radar_disc > 0 && g_tex_radar_ring > 0) {
+                    vgui_build_radar_rgba(rbuf, 96, 0);
+                    fn_set_rgba(api->surf, g_tex_radar_disc, rbuf, 96, 96);
+                    vgui_build_radar_rgba(rbuf, 96, 1);
+                    fn_set_rgba(api->surf, g_tex_radar_ring, rbuf, 96, 96);
+                }
+                free(rbuf);
+            }
         }
         for (int k = 0; k < 95 && ok; ++k) {
             g_tex_glyphs[k] = fn_create(api->surf, 1);
@@ -641,6 +686,21 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
             }
         }
 #endif
+        return;
+    }
+    if (s.kind == 4u) {
+        int is_ring = (s.thickness > 0.5f) ? 1 : 0;
+        int32_t tid = is_ring ? g_tex_radar_ring : g_tex_radar_disc;
+        if (g_tex_ready && tid > 0 && api->set_tex && api->tex_rect) {
+            int ix0 = (int)floorf(s.x0 + 0.5f), iy0 = (int)floorf(s.y0 + 0.5f);
+            int ix1 = (int)floorf(s.x1 + 0.5f), iy1 = (int)floorf(s.y1 + 0.5f);
+            if (ix1 > ix0 && iy1 > iy0) {
+                vgui_set_color(api, s.col);
+                api->set_tex(api->surf, tid);
+                api->tex_rect(api->surf, ix0, iy0, ix1, iy1);
+                api->rects_drawn++;
+            }
+        }
         return;
     }
     uint8_t a = (uint8_t)((s.col >> 24) & 0xFFu);
@@ -960,8 +1020,12 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
     for (int n = 0; n < dd->CmdListsCount; ++n) {
         const ImDrawList* cl = dd->CmdLists[n];
         bool is_bg = (dd->CmdListsCount >= 2 && n < dd->CmdListsCount - 1);
-        uint32_t list_rect_cap = is_bg ? 180u : VGUI_MAX_RECTS_PER_FRAME;
-        uint32_t list_text_cap = is_bg ? 260u : VGUI_MAX_TEXTS_PER_FRAME;
+        uint32_t list_rect_start = api.rects_drawn;
+        uint32_t list_text_start = api.texts_drawn;
+        uint32_t list_rect_cap   = is_bg ? (list_rect_start + 360u)  : VGUI_MAX_RECTS_PER_FRAME;
+        uint32_t list_text_cap   = is_bg ? (list_text_start + 640u)  : VGUI_MAX_TEXTS_PER_FRAME;
+        if (list_rect_cap > VGUI_MAX_RECTS_PER_FRAME) list_rect_cap = VGUI_MAX_RECTS_PER_FRAME;
+        if (list_text_cap > VGUI_MAX_TEXTS_PER_FRAME) list_text_cap = VGUI_MAX_TEXTS_PER_FRAME;
         for (int cmd_i = 0; cmd_i < cl->CmdBuffer.Size; ++cmd_i) {
             const ImDrawCmd& cmd = cl->CmdBuffer[cmd_i];
             if (cmd.UserCallback) {
@@ -1170,9 +1234,60 @@ void apex_overlay_text_ex(float x, float y, const char* text, uint32_t abgr, int
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     if (!dl) return;
     if (outline) {
-        dl->AddText(ImVec2(x + 1.0f, y + 1.0f), 0xDC000000u, text);
+        dl->AddText(ImVec2(x + 1.0f, y + 1.0f), 0xE8000000u, text);
     }
     dl->AddText(ImVec2(x, y), abgr, text);
+}
+
+void apex_overlay_radar_disc(float cx, float cy, float radius, uint32_t fill_abgr, uint32_t border_abgr) {
+    if (!g_ready || radius <= 4.0f) return;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    if (!dl) return;
+    if (g_backend == APEX_BACKEND_VGUI_SURFACE && g_tex_ready && g_tex_radar_disc > 0 &&
+        g_ui_shape_count + 2u <= VGUI_SHAPE_CAP) {
+        float x0 = cx - radius, y0 = cy - radius, x1 = cx + radius, y1 = cy + radius;
+        uint32_t i0 = g_ui_shape_count++;
+        g_ui_shapes[i0] = VguiShapeCmd{ 4u, x0, y0, x1, y1, fill_abgr, 0.0f, 0.0f };
+        dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(i0 + 1u));
+        if (((border_abgr >> 24) & 0xFFu) >= 8u && g_tex_radar_ring > 0) {
+            uint32_t i1 = g_ui_shape_count++;
+            g_ui_shapes[i1] = VguiShapeCmd{ 4u, x0, y0, x1, y1, border_abgr, 0.0f, 1.0f };
+            dl->AddCallback(vgui_shape_noop_cb, (void*)(uintptr_t)(i1 + 1u));
+        }
+        return;
+    }
+    // Software / fallback path using polygon-free outline when hardware disc unavailable
+    dl->AddRectFilled(ImVec2(cx - radius, cy - radius), ImVec2(cx + radius, cy + radius), fill_abgr);
+    dl->AddRect(ImVec2(cx - radius, cy - radius), ImVec2(cx + radius, cy + radius), border_abgr, 0.0f, 0, 1.5f);
+}
+
+void apex_overlay_loot_tag(float x, float y, const char* rarity_lbl, const char* text, uint32_t rarity_abgr, int outline) {
+    if (!g_ready || !text || !text[0]) return;
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    if (!dl) return;
+    char full[96];
+    if (rarity_lbl && rarity_lbl[0]) {
+        snprintf(full, sizeof(full), "[%s] %s", rarity_lbl, text);
+    } else {
+        snprintf(full, sizeof(full), "%s", text);
+    }
+    ImVec2 ts = ImGui::CalcTextSize(full);
+    if (g_backend == APEX_BACKEND_VGUI_SURFACE && g_active_font == APEX_FONT_SYSTEM) {
+        ts.x = (float)strlen(full) * 8.6f;
+        ts.y = 16.0f;
+    }
+    float pad_x = 5.0f, pad_y = 2.0f;
+    float bx0 = floorf(x - ts.x * 0.5f - pad_x);
+    float by0 = floorf(y - ts.y * 0.5f - pad_y);
+    float bx1 = ceilf(bx0 + ts.x + pad_x * 2.0f + 3.0f);
+    float by1 = ceilf(by0 + ts.y + pad_y * 2.0f);
+    if (outline) {
+        dl->AddRectFilled(ImVec2(bx0 - 1.0f, by0 - 1.0f), ImVec2(bx1 + 1.0f, by1 + 1.0f), 0xE605060Au);
+        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx1, by1), 0xC810121Au);
+        dl->AddRectFilled(ImVec2(bx0, by0), ImVec2(bx0 + 3.0f, by1), rarity_abgr);
+        dl->AddText(ImVec2(bx0 + 6.0f + 1.0f, by0 + pad_y + 1.0f), 0xE0000000u, full);
+    }
+    dl->AddText(ImVec2(bx0 + 6.0f, by0 + pad_y), rarity_abgr, full);
 }
 
 static int ps_bit_to_icon_slot(uint32_t btn_bit) {

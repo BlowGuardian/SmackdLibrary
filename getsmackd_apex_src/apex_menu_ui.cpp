@@ -31,6 +31,7 @@ static const char* const kPriority[]   = { "Crosshair", "Distance", "Lowest HP",
 static const char* const kBones[]      = { "Head", "Neck", "Chest", "Stomach", "Pelvis" };
 static const char* const kPredModes[]  = { "Off", "Linear", "Ballistic" };
 static const char* const kBoxModes[]   = { "None", "2D", "Corners" };
+static const char* const kChamsStyles[]= { "Solid Rig", "Bright Bloom", "Pulse Scan", "Soft Fill" };
 static const char* const kXhairModes[] = { "Off", "Cross", "Circle", "Dot", "Rotate" };
 static const char* const kHeirlooms[]  = {
     "Default", "Wraith", "Bloodhound", "Lifeline", "Pathfinder", "Octane", "Revenant", "Buster", "Hooksword"
@@ -507,14 +508,14 @@ static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float
     float bx1 = bx0 + floorf(bw);
     float by1 = by0 + floorf(bh);
 
-    if (!g_apex.esp_enabled && !g_apex.glow_enabled && g_apex.crosshair_mode == 0) {
+    if (!g_apex.esp_enabled && !g_apex.glow_enabled && !g_apex.chams_enabled && g_apex.crosshair_mode == 0) {
         ImVec2 ds = ui_calc_text_size("ESP OFF");
         dl->AddText(ImVec2(cx - ds.x * 0.5f, cy - ds.y * 0.5f), g_apex_colors.muted, "ESP OFF");
         return;
     }
 
-    // 1. Subtle mannequin dummy silhouette (NO fake grey skeleton bones) + Highlight Glow rim if ON
-    ImU32 body_fill = IM_COL32(34, 38, 48, 255);
+    // 1. Subtle mannequin dummy silhouette (or 3D Rig Chams fill) + Highlight Glow rim if ON
+    ImU32 body_fill = g_apex.chams_enabled ? float_rgb_to_abgr(g_apex.col_chams_vis) : IM_COL32(34, 38, 48, 255);
     ImU32 glow_col  = esp_col;
     float head_x0 = cx - 12.0f * s, head_y0 = by0 + 10.0f * s, head_x1 = cx + 12.0f * s, head_y1 = by0 + 34.0f * s;
     float torso_x0 = cx - 22.0f * s, torso_y0 = by0 + 38.0f * s, torso_x1 = cx + 22.0f * s, torso_y1 = by0 + 108.0f * s;
@@ -714,10 +715,15 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             push({"Teammates",         ROW_BOOL,  false, &g_apex.esp_teammates,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Rainbow ESP",       ROW_BOOL,  false, &g_apex.esp_rainbow,        0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
             push({"Max Dist",          ROW_FLOAT, false, &g_apex.esp_max_dist_m,     25.0f,600.0f,25.0f,0,0,0,nullptr,0,"%.0fm",nullptr,nullptr});
-            push({"Glow",              ROW_BOOL,  true,  &g_apex.glow_enabled,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Player Glow",       ROW_BOOL,  true,  &g_apex.glow_enabled,       0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Player Rig Chams",  ROW_BOOL,  true,  &g_apex.chams_enabled,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Chams Style",       ROW_CYCLE, false, &g_apex.chams_style,        0,0,0, 0,0,0, kChamsStyles, 4, nullptr, nullptr, nullptr});
             push({"Crosshair",         ROW_CYCLE, false, &g_apex.crosshair_mode,     0,0,0, 0,0,0, kXhairModes, 5, nullptr, nullptr, nullptr});
             push({"Xhair Size",        ROW_FLOAT, false, &g_apex.crosshair_size,     3.0f,20.0f,1.0f, 0,0,0, nullptr,0,"%.0f", nullptr, nullptr});
             push({"2D Radar",          ROW_BOOL,  false, &g_apex.radar_enabled,      0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Radar Circular",    ROW_BOOL,  false, &g_apex.radar_circular,     0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Radar Show NPCs",   ROW_BOOL,  false, &g_apex.radar_show_npcs,    0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
+            push({"Radar Show Loot",   ROW_BOOL,  false, &g_apex.radar_show_loot,    0,0,0, 0,0,0, nullptr, 0, nullptr, nullptr, nullptr});
         } else {
             *out_title = "ESP Preview";
         }
@@ -750,7 +756,10 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
         if (col == 0) {
             *out_title = "Loot ESP & World";
             push({"Loot ESP",          ROW_BOOL,  false, &g_apex.loot_esp_enabled,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
-            push({"Loot Glow (No LOS)",ROW_BOOL,  true,  &g_apex.loot_glow_no_los,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
+            push({"Item Glow (No LOS)",ROW_BOOL,  true,  &g_apex.loot_glow_no_los,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
+            push({"Loot Rarity Tag",   ROW_BOOL,  false, &g_apex.loot_show_rarity,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
+            push({"Loot Distance",     ROW_BOOL,  false, &g_apex.loot_show_dist,      0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
+            push({"Loot Outline",      ROW_BOOL,  false, &g_apex.loot_outline,        0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Loot Max Dist",     ROW_FLOAT, false, &g_apex.loot_max_dist_m,     20.0f,300.0f,15.0f,0,0,0,nullptr,0,"%.0fm",nullptr,nullptr});
             push({"Rampart Wall Track",ROW_BOOL,  false, &g_apex.rampart_wall_track,  0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
         } else {
@@ -761,6 +770,8 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
     } else if (tab == APEX_TAB_FPS) {
         if (col == 0) {
             *out_title = "Performance & Frame";
+            push({"FPS Unlocker",      ROW_BOOL,  false, &g_apex.fps_unlock_enabled,  0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
+            push({"FPS Boost",         ROW_BOOL,  false, &g_apex.fps_boost_enabled,   0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Show Engine FPS",   ROW_BOOL,  false, &g_apex.scene_cl_showfps,    0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Watermark Pill",    ROW_BOOL,  false, &g_apex.show_watermark,      0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
             push({"Live FPS Counter",  ROW_BOOL,  false, &g_apex.show_fps,            0,0,0, 0,0,0, nullptr,0,nullptr,nullptr,nullptr});
@@ -801,6 +812,8 @@ static int build_tab_rows(int tab, int col, MenuRow* out, int cap, const char** 
             push({"ESP / Glow Vis",    ROW_COLOR, false, g_apex.col_glow_vis,        0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
             push({"Glow Hidden Col",   ROW_COLOR, false, g_apex.col_glow_hid,        0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
             push({"Glow Knocked Col",  ROW_COLOR, false, g_apex.col_glow_knock,      0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
+            push({"Chams Vis Col",     ROW_COLOR, false, g_apex.col_chams_vis,       0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
+            push({"Chams Hid Col",     ROW_COLOR, false, g_apex.col_chams_hid,       0,0,0, 0,0,0, nullptr,0,nullptr, nullptr, nullptr});
             push({"UI Font",           ROW_CYCLE, false, &g_apex.font_id,            0,0,0, 0,0,0, kFontNames, APEX_FONT_COUNT, nullptr, nullptr, nullptr});
             push({"Send Test Notify",  ROW_ACTION,false, nullptr,                    0,0,0, 0,0,0, nullptr,0,nullptr, on_act_test_notify, "TEST"});
         }
@@ -816,8 +829,10 @@ static void apply_row_step(const MenuRow& r, int dir) {
     if (r.kind == ROW_BOOL) {
         int32_t* p = (int32_t*)r.ptr;
         *p = (*p != 0) ? 0 : 1;
-        if (p == &g_apex.glow_enabled && *p == 0) apex_restore_all_game_state();
         if (p == &g_apex.auto_load_config) apex_config_save_autoload();
+        if (p == &g_apex.fps_unlock_enabled || p == &g_apex.fps_boost_enabled) {
+            apex_apply_scene_and_cosmetics_now();
+        }
     } else if (r.kind == ROW_FLOAT) {
         float* p = (float*)r.ptr;
         *p += (float)dir * r.fstep;
@@ -1117,9 +1132,6 @@ static void draw_color_picker_popup(
 extern "C" void apex_menu_render_frame(uint64_t now_us) {
     if (!apex_bridge_is_ready()) return;
 
-    draw_startup_bind_banner(now_us);
-    draw_overlay_toasts(now_us);
-
     uint32_t held   = apex_pad_get_held_mask();
     uint32_t rising = held & ~g_prev_ui_held;
     g_prev_ui_held  = held;
@@ -1132,8 +1144,10 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
         g_picker_open   = false;
         g_slider_edit   = false;
         g_dpad_rep_btn  = 0;
+        draw_startup_bind_banner(now_us);
         draw_watermark_pill(now_us, 0.0f, 0.0f, false, false, nullptr);
         draw_engine_fps_hud(0.0f, 0.0f, false, false, nullptr);
+        draw_overlay_toasts(now_us);
         return;
     }
 
@@ -1518,6 +1532,9 @@ extern "C" void apex_menu_render_frame(uint64_t now_us) {
     draw_watermark_pill(now_us, mx, my, mouse_down, mouse_just_clicked, &click_consumed);
     draw_engine_fps_hud(mx, my, mouse_down, mouse_just_clicked, &click_consumed);
 
-    // 8. Render Crosshair Mouse Cursor on screen while menu is open
+    // 8. Toast popups after menu so stacked toasts never starve menu tabs/rows
+    draw_overlay_toasts(now_us);
+
+    // 9. Render Crosshair Mouse Cursor on screen while menu is open
     draw_crosshair_cursor(dl, mx, my, mouse_down, s);
 }

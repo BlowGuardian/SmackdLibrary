@@ -605,6 +605,7 @@ static int32_t hook_sceVideoOutRegisterBuffers(
     int32_t bufferNum,
     const void* attribute) {
     int32_t rc = Detour_Stub(&g_det_reg_bufs, sce_vo_reg_bufs_t, handle, startIndex, addresses, bufferNum, attribute);
+    apex_set_video_out_handle(handle);
     if (rc == 0 && addresses && bufferNum > 0) {
         int32_t tiling = 0;
         uint32_t w = 1920u, h = 1080u, pitch = 1920u;
@@ -645,6 +646,7 @@ static int32_t hook_sceVideoOutSubmitFlip(
     int32_t bufferIndex,
     int32_t flipMode,
     int64_t flipArg) {
+    apex_set_video_out_handle(handle);
     if (bufferIndex >= 0 && bufferIndex < 16 && g_surfaces[bufferIndex].valid) {
         render_tick_on_surface(
             g_surfaces[bufferIndex].addr,

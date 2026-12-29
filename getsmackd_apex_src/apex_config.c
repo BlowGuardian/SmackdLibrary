@@ -198,6 +198,8 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->col_glow_vis[0]   = 0.10f; out->col_glow_vis[1]   = 1.00f; out->col_glow_vis[2]   = 0.35f; out->col_glow_vis[3]   = 1.0f;
     out->col_glow_hid[0]   = 1.00f; out->col_glow_hid[1]   = 0.18f; out->col_glow_hid[2]   = 0.25f; out->col_glow_hid[3]   = 1.0f;
     out->col_glow_knock[0] = 1.00f; out->col_glow_knock[1] = 0.72f; out->col_glow_knock[2] = 0.12f; out->col_glow_knock[3] = 1.0f;
+    out->col_chams_vis[0]  = 0.05f; out->col_chams_vis[1]  = 0.92f; out->col_chams_vis[2]  = 1.00f; out->col_chams_vis[3]  = 1.0f;
+    out->col_chams_hid[0]  = 1.00f; out->col_chams_hid[1]  = 0.24f; out->col_chams_hid[2]  = 0.65f; out->col_chams_hid[3]  = 1.0f;
 
     // 01 Combat Defaults (safe balanced starter profile)
     out->aim_enabled               = 0;
@@ -244,27 +246,34 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->esp_max_dist_m            = 300.0f;
 
     out->glow_enabled              = 0;
-    out->glow_context_id           = 1;
-    out->glow_inside_fn            = 101;
-    out->glow_outline_fn           = 12;
-    out->glow_outline_radius       = 42;
+    out->glow_context_id           = 60;
+    out->glow_inside_fn            = 0;
+    out->glow_outline_fn           = 6;
+    out->glow_outline_radius       = 64;
+    out->chams_enabled             = 0;
+    out->chams_style               = 0;
 
     // 04 Loot & World Defaults
     out->loot_esp_enabled          = 0;
     out->loot_glow_no_los          = 0;
-    out->loot_tier_mask            = (1u << 2) | (1u << 3) | (1u << 4); // Epic+Gold+Heirloom
+    out->loot_tier_mask            = 0x1Fu; // All rarities by default (Common..Heirloom)
     out->loot_cat_mask             = 0x3FFu;
     out->loot_max_dist_m           = 120.0f;
+    out->loot_show_rarity          = 1;
+    out->loot_show_dist            = 1;
+    out->loot_outline              = 1;
     out->rampart_wall_track        = 1;
 
     // 05 Radar & HUD Defaults
     out->radar_enabled             = 0;
     out->radar_circular            = 1;
-    out->radar_pos_x               = 140.0f;
-    out->radar_pos_y               = 180.0f;
-    out->radar_radius_px           = 95.0f;
+    out->radar_pos_x               = 130.0f;
+    out->radar_pos_y               = 175.0f;
+    out->radar_radius_px           = 90.0f;
     out->radar_range_units         = 6000.0f;
     out->radar_rui_overlay         = 0;
+    out->radar_show_loot           = 1;
+    out->radar_show_npcs           = 1;
 
     out->hud_spectators            = 1;
     out->hud_world_coords          = 0;
@@ -303,6 +312,8 @@ void apex_config_write_defaults(ApexTemplateState* out) {
     out->scene_lod_scale           = 1.0f;
     out->scene_r_lod               = 0;
     out->scene_cl_showfps          = 0;
+    out->fps_unlock_enabled        = 0;
+    out->fps_boost_enabled         = 0;
 
     out->name_spoof_enabled        = 0;
     snprintf(out->name_spoof_text, sizeof(out->name_spoof_text), "#GetSmackd");

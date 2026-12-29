@@ -21,6 +21,7 @@ void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask);
 int  apex_get_combat_effective_mode(void);
 void apex_apply_scene_and_cosmetics_now(void);
 void apex_restore_all_game_state(void);
+void apex_set_video_out_handle(int32_t handle);
 
 bool apex_is_exec_ptr(uintptr_t addr, uintptr_t eboot_base);
 bool apex_get_entity_origin(uintptr_t eboot_base, uintptr_t ent, ApexVec3* out_org);

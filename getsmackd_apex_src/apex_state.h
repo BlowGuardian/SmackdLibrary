@@ -20,7 +20,7 @@ extern "C" {
 #define APEX_BRAND_RIGHT        "Smackd"
 #define APEX_FULL_TITLE         "#GetSmackd Apex"
 #define APEX_GAME_NAME          "Apex Legends"
-#define APEX_VERSION_STR        "v2.18"
+#define APEX_VERSION_STR        "v2.19"
 #define APEX_PORTAL_HOST        "ps4.smackd.xyz"
 #define APEX_DATA_DIR           "/data/GoldHEN/GetSmackdApex"
 #define APEX_FALLBACK_DATA_DIR  "/data/GetSmackdApex"
@@ -32,11 +32,11 @@ extern "C" {
 #define APEX_ICON_STAGE_PATH    APEX_DATA_DIR "/apex_logo.png"
 
 #define APEX_CFG_MAGIC          0x41505831u // 'APX1'
-#define APEX_CFG_VERSION        3u
+#define APEX_CFG_VERSION        4u
 #define APEX_AUTOLOAD_MAGIC     0x4150414Cu // 'APAL'
 
 #define APEX_NUM_PROFILES       3
-#define APEX_CONFIG_EXT_WORDS   16
+#define APEX_CONFIG_EXT_WORDS   32
 
 typedef enum ApexTabId {
     APEX_TAB_COMBAT   = 0,
@@ -250,8 +250,21 @@ typedef struct ApexTemplateState {
     int32_t  esp_npcs;           // Draw NPC / Firing Range Dummies
     int32_t  aim_npcs;           // Lock Aimbot onto NPC / Firing Range Dummies
 
+    // 3D Rig Chams, Detailed Loot ESP, Radar Filters & FPS Controls (v2.19)
+    int32_t  chams_enabled;
+    int32_t  chams_style;        // 0=Solid Rig, 1=Bright Bloom, 2=Pulse Scan, 3=Soft Tint
+    float    col_chams_vis[4];
+    float    col_chams_hid[4];
+    int32_t  loot_show_rarity;
+    int32_t  loot_show_dist;
+    int32_t  loot_outline;
+    int32_t  radar_show_loot;
+    int32_t  radar_show_npcs;
+    int32_t  fps_unlock_enabled;
+    int32_t  fps_boost_enabled;
+
     // Reserved for future upgrades without breaking profile binary magic
-    int32_t reserved[APEX_CONFIG_EXT_WORDS - 12];
+    int32_t reserved[8];
 } ApexTemplateState;
 
 typedef struct ApexPackedColors {
