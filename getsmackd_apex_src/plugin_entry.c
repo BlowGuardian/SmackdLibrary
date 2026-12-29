@@ -818,6 +818,25 @@ static int is_supported_apex_title(const char* tid) {
     return 0;
 }
 
+#ifdef APEX_PS5
+static void* resolve_vo_stub(void* stub) {
+    uint8_t code[8];
+    memset(code, 0, sizeof(code));
+    if (!stub || !apex_safe_read(stub, code, sizeof(code))) return NULL;
+    uintptr_t a = (uintptr_t)stub;
+    if (code[0] == 0xFF && code[1] == 0x25) {
+        int32_t disp = 0;
+        memcpy(&disp, code + 2, sizeof(disp));
+        uintptr_t slot = (uintptr_t)((int64_t)(a + 6) + (int64_t)disp);
+        uintptr_t dst = 0;
+        if (apex_safe_read((const void*)slot, &dst, sizeof(dst)) && apex_is_valid_ptr((const void*)dst)) {
+            return (void*)dst;
+        }
+    }
+    return NULL;
+}
+#endif
+
 static int install_video_hooks(void) {
     if (g_video_hooks_installed) return 0;
     apex_crashlog_step("W8A_VIDEO_MOD_LOAD", "");
@@ -849,9 +868,70 @@ static int install_video_hooks(void) {
     apex_crashlog_step("VIDEO_DLSYM_FAIL", "");
     return -1;
 #else
+    typedef int32_t (*fn_vo_vq_t)(const void*, int32_t, ApexVirtualQueryInfo*, size_t);
+    fn_vo_vq_t p_vq = NULL;
+    int32_t km = sceKernelLoadStartModule("libkernel.sprx", 0, NULL, 0, NULL, NULL);
+    if (km < 0) km = 0x2001;
+    sceKernelDlsym(km, "sceKernelVirtualQuery", (void**)&p_vq);
+
     g_vo_reg_fn = fn_reg;
     g_vo_flip_fn = fn_flip;
-    auto void* (*Dummy)(void*) = NULL;
+    g_vo_reg_target  = resolve_vo_stub(fn_reg);
+    g_vo_flip_target = resolve_vo_stub(fn_flip);
+
+    OrbisKernelModule mods[64];
+    size_t mcount = 0;
+    if (p_vq && sceKernelGetModuleList(mods, 64, &mcount) == 0) {
+        for (size_t i = 0; i < mcount; ++i) {
+            OrbisKernelModuleInfo mi;
+            memset(&mi, 0, sizeof(mi));
+            mi.size = sizeof(mi);
+            if (sceKernelGetModuleInfo(mods[i], &mi) != 0) continue;
+            int is_eboot = (i == 0);
+            for (uint32_t s = 0; s < mi.segmentCount && s < 4; ++s) {
+                if ((uintptr_t)mi.segmentInfo[s].address == g_pending_base) is_eboot = 1;
+            }
+            if (!is_eboot) continue;
+            for (uint32_t s = 0; s < mi.segmentCount && s < 4; ++s) {
+                uintptr_t cur = (uintptr_t)mi.segmentInfo[s].address & ~0x7ULL;
+                uintptr_t end = (uintptr_t)mi.segmentInfo[s].address + mi.segmentInfo[s].size;
+                while (cur < end) {
+                    ApexVirtualQueryInfo vq;
+                    memset(&vq, 0, sizeof(vq));
+                    if (p_vq((const void*)cur, 0, &vq, sizeof(vq)) != 0 || vq.end <= cur) {
+                        cur = (cur + 0x4000ULL) & ~0x3FFFULL;
+                        continue;
+                    }
+                    uintptr_t rend = (vq.end < end) ? vq.end : end;
+                    if ((vq.protection & 1) != 0 && (vq.protection & 4) == 0) {
+                        for (uintptr_t p = cur; p + 8 <= rend; p += 8) {
+                            uintptr_t v = *(const uintptr_t*)p;
+                            if (!g_vo_reg_slot && fn_reg && (v == (uintptr_t)fn_reg || v == (uintptr_t)g_vo_reg_target)) {
+                                uintptr_t pg = p & ~0x3FFFULL;
+                                if (sceKernelMprotect((const void*)pg, 0x4000, APX_PROT_RW) == 0 &&
+                                    __sync_val_compare_and_swap((uintptr_t*)p, v, (uintptr_t)hook_sceVideoOutRegisterBuffers) == v) {
+                                    g_vo_reg_slot = (uintptr_t*)p;
+                                    g_vo_reg_orig = v;
+                                }
+                            } else if (!g_vo_flip_slot && fn_flip && (v == (uintptr_t)fn_flip || v == (uintptr_t)g_vo_flip_target)) {
+                                uintptr_t pg = p & ~0x3FFFULL;
+                                if (sceKernelMprotect((const void*)pg, 0x4000, APX_PROT_RW) == 0 &&
+                                    __sync_val_compare_and_swap((uintptr_t*)p, v, (uintptr_t)hook_sceVideoOutSubmitFlip) == v) {
+                                    g_vo_flip_slot = (uintptr_t*)p;
+                                    g_vo_flip_orig = v;
+                                }
+                            }
+                        }
+                    }
+                    cur = (rend + 7ULL) & ~7ULL;
+                }
+            }
+            break;
+        }
+    }
+    g_video_hooks_installed = 1;
+    apex_crashlog_step("VIDEO_HOOKS_OK", g_vo_flip_slot ? "PS5 GOT hooked" : "VGUI primary only");
+    return 0;
 #endif
 }
 
