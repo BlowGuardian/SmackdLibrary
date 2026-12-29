@@ -7,12 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <signal.h>
-#include <unistd.h>
 
 #include <GoldHEN/Common.h>
 #include <GoldHEN/Detour.h>
-#include <orbis/Pad.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
 
@@ -52,12 +49,40 @@ constexpr uint32_t kMaxGcHandles = 64u;
 volatile const char* g_stage  = "init";
 volatile const char* g_action = "none";
 volatile int         g_in_crash = 0;
+int                  g_pid = 0;
 
-struct sigaction g_old_sigsegv{};
-struct sigaction g_old_sigbus{};
-struct sigaction g_old_sigill{};
-struct sigaction g_old_sigabrt{};
-struct sigaction g_old_sigfpe{};
+struct CrashSigInfo {
+    int   si_signo;
+    int   si_errno;
+    int   si_code;
+    void* si_addr;
+};
+
+typedef void (*SigInfoHandlerFn)(int, void*, void*);
+typedef int  (*SigActionFn)(int, const void*, void*);
+typedef void (*SignalResetFn)(int, void*);
+typedef int  (*RaiseFn)(int);
+
+SigActionFn   g_fn_sigaction = nullptr;
+SignalResetFn g_fn_signal    = nullptr;
+RaiseFn       g_fn_raise     = nullptr;
+
+struct RawSigAction {
+    union {
+        void (*sa_handler)(int);
+        SigInfoHandlerFn sa_sigaction;
+    };
+    int sa_flags;
+    uint64_t sa_mask[2];
+};
+
+constexpr int kSigSegv = 11;
+constexpr int kSigBus  = 10;
+constexpr int kSigIll  = 4;
+constexpr int kSigAbrt = 6;
+constexpr int kSigFpe  = 8;
+constexpr int kSaSigInfo   = 0x0040;
+constexpr int kSaResetHand = 0x0004;
 
 #define SET_TRACE(st, act) do { g_stage = (st); g_action = (act); } while (0)
 
@@ -71,7 +96,7 @@ void WriteHexU64(char* dst, uint64_t v) {
     dst[18] = '\0';
 }
 
-void WriteCrashDump(int sig, siginfo_t* info, void* uctx) {
+void WriteCrashDump(int sig, void* infoPtr) {
     if (__atomic_exchange_n(&g_in_crash, 1, __ATOMIC_ACQ_REL) != 0) {
         return;
     }
@@ -83,7 +108,7 @@ void WriteCrashDump(int sig, siginfo_t* info, void* uctx) {
         int p = 0;
         auto appStr = [&](const char* s) {
             if (!s) s = "(null)";
-            while (*s && p < (int)sizeof(buf) - 2) buf[p++] = *s++;
+            while (*s && p < static_cast<int>(sizeof(buf)) - 2) buf[p++] = *s++;
         };
         auto appHex = [&](uint64_t val) {
             char h[20];
@@ -93,26 +118,24 @@ void WriteCrashDump(int sig, siginfo_t* info, void* uctx) {
         appStr("=== SmackdThemeShell CRASH ===\n");
         appStr("signal=");
         switch (sig) {
-            case SIGSEGV: appStr("SIGSEGV"); break;
-            case SIGBUS:  appStr("SIGBUS");  break;
-            case SIGILL:  appStr("SIGILL");  break;
-            case SIGABRT: appStr("SIGABRT"); break;
-            case SIGFPE:  appStr("SIGFPE");  break;
-            default:      appStr("SIG?");    break;
+            case kSigSegv: appStr("SIGSEGV"); break;
+            case kSigBus:  appStr("SIGBUS");  break;
+            case kSigIll:  appStr("SIGILL");  break;
+            case kSigAbrt: appStr("SIGABRT"); break;
+            case kSigFpe:  appStr("SIGFPE");  break;
+            default:       appStr("SIG?");    break;
         }
         appStr(" stage=");
         appStr(const_cast<const char*>(g_stage));
         appStr(" action=");
         appStr(const_cast<const char*>(g_action));
         appStr("\n");
-        if (info) {
-            appStr("fault_addr=");
-            appHex(reinterpret_cast<uint64_t>(info->si_addr));
-            appStr(" code=");
+        if (infoPtr) {
+            const CrashSigInfo* info = reinterpret_cast<const CrashSigInfo*>(infoPtr);
+            appStr("code=");
             appHex(static_cast<uint64_t>(info->si_code));
             appStr("\n");
         }
-        (void)uctx;
         appStr("================================\n");
         sceKernelWrite(fd, buf, static_cast<size_t>(p));
         sceKernelFsync(fd);
@@ -120,32 +143,30 @@ void WriteCrashDump(int sig, siginfo_t* info, void* uctx) {
     }
 }
 
-void CrashSignalHandler(int sig, siginfo_t* info, void* uctx) {
-    WriteCrashDump(sig, info, uctx);
-    struct sigaction* old = nullptr;
-    if (sig == SIGSEGV) old = &g_old_sigsegv;
-    else if (sig == SIGBUS) old = &g_old_sigbus;
-    else if (sig == SIGILL) old = &g_old_sigill;
-    else if (sig == SIGABRT) old = &g_old_sigabrt;
-    else if (sig == SIGFPE) old = &g_old_sigfpe;
-    if (old && old->sa_sigaction && (old->sa_flags & SA_SIGINFO)) {
-        old->sa_sigaction(sig, info, uctx);
-        return;
-    }
-    signal(sig, SIG_DFL);
-    raise(sig);
+void CrashSignalHandler(int sig, void* info, void* uctx) {
+    (void)uctx;
+    WriteCrashDump(sig, info);
+    if (g_fn_signal) g_fn_signal(sig, nullptr);
+    if (g_fn_raise) g_fn_raise(sig);
 }
 
 void InstallCrashHandlers() {
-    struct sigaction sa{};
+    void* saSym = nullptr;
+    void* sigSym = nullptr;
+    void* raiseSym = nullptr;
+    if (sceKernelDlsym(0x2001, "sigaction", &saSym) == 0 && saSym) g_fn_sigaction = reinterpret_cast<SigActionFn>(saSym);
+    if (sceKernelDlsym(0x2001, "signal", &sigSym) == 0 && sigSym) g_fn_signal = reinterpret_cast<SignalResetFn>(sigSym);
+    if (sceKernelDlsym(0x2001, "raise", &raiseSym) == 0 && raiseSym) g_fn_raise = reinterpret_cast<RaiseFn>(raiseSym);
+    if (!g_fn_sigaction) return;
+
+    RawSigAction sa{};
     sa.sa_sigaction = CrashSignalHandler;
-    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, &g_old_sigsegv);
-    sigaction(SIGBUS,  &sa, &g_old_sigbus);
-    sigaction(SIGILL,  &sa, &g_old_sigill);
-    sigaction(SIGABRT, &sa, &g_old_sigabrt);
-    sigaction(SIGFPE,  &sa, &g_old_sigfpe);
+    sa.sa_flags = kSaSigInfo | kSaResetHand;
+    g_fn_sigaction(kSigSegv, &sa, nullptr);
+    g_fn_sigaction(kSigBus,  &sa, nullptr);
+    g_fn_sigaction(kSigIll,  &sa, nullptr);
+    g_fn_sigaction(kSigAbrt, &sa, nullptr);
+    g_fn_sigaction(kSigFpe,  &sa, nullptr);
 }
 
 // ─── File Logging ────────────────────────────────────────────────────────────
@@ -447,8 +468,17 @@ bool LoadThemeConfig(ShellTheme& out) {
     buf[n] = '\0';
 
     ShellTheme next = out;
-    char* saveptr = nullptr;
-    for (char* line = strtok_r(buf, "\r\n", &saveptr); line; line = strtok_r(nullptr, "\r\n", &saveptr)) {
+    char* cur = buf;
+    while (cur && *cur) {
+        while (*cur == '\r' || *cur == '\n') ++cur;
+        if (!*cur) break;
+        char* nl = cur;
+        while (*nl && *nl != '\r' && *nl != '\n') ++nl;
+        char saved = *nl;
+        *nl = '\0';
+        char* line = cur;
+        cur = saved ? (nl + 1) : nl;
+
         if (line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
         char* eq = strchr(line, '=');
         if (!eq) continue;
@@ -1352,7 +1382,7 @@ void WriteAliveStatus(bool monoOk, bool widgetsOk) {
     uint64_t hb = sceKernelGetProcessTime() / 1000000ull;
     int n = snprintf(buf, sizeof(buf),
                      "pid=%d\nmono=%d\nwidgets=%d\ndetour=%d\nscene=%s\nrev=%u\npreset=%s\nheartbeat=%llu\n",
-                     getpid(), monoOk ? 1 : 0, widgetsOk ? 1 : 0, g_detour_ok ? 1 : 0,
+                     g_pid, monoOk ? 1 : 0, widgetsOk ? 1 : 0, g_detour_ok ? 1 : 0,
                      g_scene_name, g_theme.revision, g_theme.preset_name,
                      static_cast<unsigned long long>(hb));
     if (n > 0) sceKernelWrite(fd, buf, static_cast<size_t>(n));
@@ -1367,7 +1397,11 @@ void* WorkerMain(void* arg) {
     (void)arg;
     InstallCrashHandlers();
     OpenBootLog();
-    LogLine("BOOT", "SmackdThemeShell started in pid=%d", getpid());
+    struct proc_info pi{};
+    if (sys_sdk_proc_info(&pi) == 0) {
+        g_pid = pi.pid;
+    }
+    LogLine("BOOT", "SmackdThemeShell started in pid=%d", g_pid);
 
     sceKernelUsleep(800000); // settle delay
     LoadThemeConfig(g_theme);

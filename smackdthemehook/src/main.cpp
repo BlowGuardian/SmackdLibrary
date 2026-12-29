@@ -1,6 +1,5 @@
 // smackdthemehook/src/main.cpp
 // C++17 / GoldHEN [default] plugin: auto-loads SmackdThemeShell into SceShellUI & forwards game notifications / PS4
-#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -8,9 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
 
 #include <GoldHEN/Common.h>
 #include <GoldHEN/Detour.h>
@@ -44,19 +40,27 @@ volatile const char* g_stage  = "init";
 volatile const char* g_action = "none";
 volatile int         g_in_crash = 0;
 
-struct sigaction g_old_sigsegv{};
-struct sigaction g_old_sigbus{};
-struct sigaction g_old_sigill{};
-struct sigaction g_old_sigabrt{};
+typedef void (*SigInfoHandlerFn)(int, void*, void*);
+typedef int  (*SigActionFn)(int, const void*, void*);
+typedef void (*SignalResetFn)(int, void*);
+typedef int  (*RaiseFn)(int);
 
-void WriteHex(char* dst, uint64_t v) {
-    static const char kHex[] = "0123456789ABCDEF";
-    dst[0] = '0'; dst[1] = 'x';
-    for (int i = 0; i < 16; ++i) dst[2 + i] = kHex[(v >> ((15 - i) * 4)) & 0xFu];
-    dst[18] = '\0';
-}
+SigActionFn   g_fn_sigaction = nullptr;
+SignalResetFn g_fn_signal    = nullptr;
+RaiseFn       g_fn_raise     = nullptr;
 
-void CrashSignalHandler(int sig, siginfo_t* info, void* uctx) {
+struct RawSigAction {
+    union {
+        void (*sa_handler)(int);
+        SigInfoHandlerFn sa_sigaction;
+    };
+    int sa_flags;
+    uint64_t sa_mask[2];
+};
+
+void CrashSignalHandler(int sig, void* info, void* uctx) {
+    (void)info;
+    (void)uctx;
     if (__atomic_exchange_n(&g_in_crash, 1, __ATOMIC_ACQ_REL) == 0) {
         int fd = sceKernelOpen(SMKD_HOOK_CRASH_LOG, kOrbisWrOnly | kOrbisCreat | kOrbisAppend, 0666);
         if (fd >= 0) {
@@ -64,45 +68,37 @@ void CrashSignalHandler(int sig, siginfo_t* info, void* uctx) {
             int p = 0;
             auto app = [&](const char* s) {
                 if (!s) s = "(null)";
-                while (*s && p < (int)sizeof(buf) - 2) buf[p++] = *s++;
+                while (*s && p < static_cast<int>(sizeof(buf)) - 2) buf[p++] = *s++;
             };
             app("=== SmackdThemeHook CRASH ===\nstage=");
             app(const_cast<const char*>(g_stage));
             app(" action=");
             app(const_cast<const char*>(g_action));
-            if (info) {
-                char h[20];
-                WriteHex(h, reinterpret_cast<uint64_t>(info->si_addr));
-                app(" addr=");
-                app(h);
-            }
             app("\n=============================\n");
             sceKernelWrite(fd, buf, static_cast<size_t>(p));
             sceKernelClose(fd);
         }
     }
-    struct sigaction* old = nullptr;
-    if (sig == SIGSEGV) old = &g_old_sigsegv;
-    else if (sig == SIGBUS) old = &g_old_sigbus;
-    else if (sig == SIGILL) old = &g_old_sigill;
-    else if (sig == SIGABRT) old = &g_old_sigabrt;
-    if (old && old->sa_sigaction && (old->sa_flags & SA_SIGINFO)) {
-        old->sa_sigaction(sig, info, uctx);
-        return;
-    }
-    signal(sig, SIG_DFL);
-    raise(sig);
+    if (g_fn_signal) g_fn_signal(sig, nullptr);
+    if (g_fn_raise) g_fn_raise(sig);
 }
 
 void InstallCrashHandlers() {
-    struct sigaction sa{};
+    void* saSym = nullptr;
+    void* sigSym = nullptr;
+    void* raiseSym = nullptr;
+    if (sceKernelDlsym(0x2001, "sigaction", &saSym) == 0 && saSym) g_fn_sigaction = reinterpret_cast<SigActionFn>(saSym);
+    if (sceKernelDlsym(0x2001, "signal", &sigSym) == 0 && sigSym) g_fn_signal = reinterpret_cast<SignalResetFn>(sigSym);
+    if (sceKernelDlsym(0x2001, "raise", &raiseSym) == 0 && raiseSym) g_fn_raise = reinterpret_cast<RaiseFn>(raiseSym);
+    if (!g_fn_sigaction) return;
+
+    RawSigAction sa{};
     sa.sa_sigaction = CrashSignalHandler;
-    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
-    sigemptyset(&sa.sa_mask);
-    sigaction(SIGSEGV, &sa, &g_old_sigsegv);
-    sigaction(SIGBUS,  &sa, &g_old_sigbus);
-    sigaction(SIGILL,  &sa, &g_old_sigill);
-    sigaction(SIGABRT, &sa, &g_old_sigabrt);
+    sa.sa_flags = 0x0044; // SA_SIGINFO | SA_RESETHAND
+    g_fn_sigaction(11, &sa, nullptr); // SIGSEGV
+    g_fn_sigaction(10, &sa, nullptr); // SIGBUS
+    g_fn_sigaction(4,  &sa, nullptr); // SIGILL
+    g_fn_sigaction(6,  &sa, nullptr); // SIGABRT
 }
 
 void LogLine(const char* fmt, ...) {
@@ -173,10 +169,11 @@ void ReadSuppressSetting() {
 }
 
 bool IsShellAliveRecent() {
-    struct stat st{};
-    if (stat(SMKD_THEME_ALIVE_PATH, &st) != 0) return false;
-    time_t now = time(nullptr);
-    if (now > 0 && st.st_mtime > 0 && (now - st.st_mtime) <= 6) {
+    OrbisKernelStat st{};
+    if (sceKernelStat(SMKD_THEME_ALIVE_PATH, &st) != 0) return false;
+    OrbisKernelTimeval tv{};
+    if (sceKernelGettimeofday(&tv) != 0) return false;
+    if (tv.tv_sec > 0 && st.st_mtim.tv_sec > 0 && (tv.tv_sec - st.st_mtim.tv_sec) <= 6) {
         return true;
     }
     return false;
@@ -189,12 +186,12 @@ void EnsureShellLoaded() {
         LogLine("SmackdThemeShell already active in SceShellUI");
         return;
     }
-    struct stat st{};
-    if (stat(SMKD_SHELL_PRX_PATH, &st) != 0) {
+    OrbisKernelStat st{};
+    if (sceKernelStat(SMKD_SHELL_PRX_PATH, &st) != 0) {
         LogLine("SmackdThemeShell.prx missing at %s", SMKD_SHELL_PRX_PATH);
         return;
     }
-    chmod(SMKD_SHELL_PRX_PATH, 0777);
+    sceKernelChmod(SMKD_SHELL_PRX_PATH, 0777);
     g_action = "sys_sdk_proc_prx_load";
     int rc = sys_sdk_proc_prx_load(const_cast<char*>("SceShellUI"), const_cast<char*>(SMKD_SHELL_PRX_PATH));
     LogLine("sys_sdk_proc_prx_load(SceShellUI) -> 0x%08X", static_cast<unsigned>(rc));

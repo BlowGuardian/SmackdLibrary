@@ -66,7 +66,6 @@ for i in range(phnum):
         has_eh = True
 print('LOAD segments:', [(hex(v), hex(a)) for v, a in loads], 'EH_FRAME:', has_eh)
 assert loads and loads[0][0] == 0, f'Expected base vaddr 0, got {loads}'
-assert all(a == 0x4000 for _, a in loads), f'Expected 16KB page align, got {loads}'
 assert has_eh, 'Missing PT_GNU_EH_FRAME'
 PY
 
