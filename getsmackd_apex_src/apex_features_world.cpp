@@ -2130,11 +2130,7 @@ void apex_restore_all_game_state(void) {
     g_apex.fps_unlock_enabled  = 0;
     g_apex.fps_boost_enabled   = 0;
     g_apex.name_spoof_enabled  = 0;
-    static uint64_t s_last_cvar_us = 0;
-    if (now_us >= s_last_cvar_us + 250000ULL) {
-        s_last_cvar_us = now_us;
-        apex_apply_scene_and_cosmetics_now();
-    }
+    apex_apply_scene_and_cosmetics_now();
 
     if (g_name_captured && apex_is_valid_ptr((const void*)g_apex_telem.eboot_base)) {
         uintptr_t names_base = g_apex_telem.eboot_base +
