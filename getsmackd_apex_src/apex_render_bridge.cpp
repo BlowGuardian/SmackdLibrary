@@ -378,22 +378,46 @@ void apex_bridge_end_frame(void* video_surface_addr, uint32_t pitch_px) {
     }
 }
 
+struct alignas(16) VguiTextParams {
+    float    rgba[4];     // +0x00: [0..1] RGBA color
+    float    pad10[3];    // +0x10
+    float    m00;         // +0x1C: 1.0f
+    float    pad20[3];    // +0x20
+    float    m11;         // +0x2C: 1.0f
+    float    pad30[3];    // +0x30
+    float    m22;         // +0x3C: 1.0f
+    float    clip_x;      // +0x40
+    float    clip_y;      // +0x44
+    float    clip_w;      // +0x48
+    float    clip_h;      // +0x4C
+    float    x;           // +0x50
+    float    y;           // +0x54
+    float    size;        // +0x58
+    float    max_w;       // +0x5C: FLT_MAX
+    uint32_t flags;       // +0x60: 0
+    float    alpha_scale; // +0x64: 255.0f
+};
+
 typedef void    (*fn_vgui_set_color_t)(void* surf, int r, int g, int b, int a);
 typedef void    (*fn_vgui_rect_t)(void* surf, int x0, int y0, int x1, int y1);
 typedef void    (*fn_vgui_line_t)(void* surf, int x0, int y0, int x1, int y1);
+typedef void    (*fn_vgui_text_styled_t)(void* surf, const char* style_name, const char* text, const VguiTextParams* params);
+typedef void    (*fn_vgui_flush_text_t)(void* surf);
 typedef void    (*fn_vgui_colored_text_t)(void* surf, uint32_t font, int font_height, int x, int y, int r, int g, int b, int a, const char* fmt, ...);
 typedef int32_t (*fn_vgui_create_tex_t)(void* surf, int procedural);
 typedef void    (*fn_vgui_set_tex_rgba_t)(void* surf, int tex_id, const unsigned char* rgba, int w, int h);
 typedef void    (*fn_vgui_set_tex_t)(void* surf, int tex_id);
 typedef void    (*fn_vgui_tex_rect_t)(void* surf, int x0, int y0, int x1, int y1);
 
-static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 4096u;
-static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 4096u;
+static constexpr uint32_t VGUI_MAX_RECTS_PER_FRAME = 8192u;
+static constexpr uint32_t VGUI_MAX_TEXTS_PER_FRAME = 8192u;
 
 struct VguiSurfaceApi {
     void*                  surf;
     fn_vgui_set_color_t    set_color;
     fn_vgui_rect_t         filled_rect;
+    fn_vgui_text_styled_t  text_styled;
+    fn_vgui_flush_text_t   flush_text;
     fn_vgui_colored_text_t colored_text;
     fn_vgui_set_tex_t      set_tex;
     fn_vgui_tex_rect_t     tex_rect;
@@ -404,6 +428,7 @@ struct VguiSurfaceApi {
     int                    has_col;
     uint32_t               rects_drawn;
     uint32_t               texts_drawn;
+    uint32_t               texts_unflushed;
     uint32_t               tex_glyphs_drawn;
     int                    fb_w;
     int                    fb_h;
@@ -413,6 +438,68 @@ static inline void vgui_set_tex(VguiSurfaceApi* api, int32_t tid) {
     if (api->set_tex && tid > 0) {
         api->cached_tex = tid;
         api->set_tex(api->surf, tid);
+    }
+}
+
+static inline void vgui_emit_text(
+    VguiSurfaceApi* api, float x, float y, uint32_t col_abgr, float font_size,
+    const char* text, int cx0, int cy0, int cx1, int cy1) {
+    if (!text || !text[0]) return;
+    if (api->texts_drawn >= VGUI_MAX_TEXTS_PER_FRAME) return;
+    uint8_t r = (uint8_t)(col_abgr & 0xFFu);
+    uint8_t g = (uint8_t)((col_abgr >> 8) & 0xFFu);
+    uint8_t b = (uint8_t)((col_abgr >> 16) & 0xFFu);
+    uint8_t a = (uint8_t)((col_abgr >> 24) & 0xFFu);
+    if (a < 8u) return;
+
+    int tx = (int)floorf(x + 0.5f);
+    int ty = (int)floorf(y) - 1;
+    if (tx < -64 || tx >= api->fb_w || ty < -32 || ty >= api->fb_h) return;
+
+    if (api->text_styled) {
+        if (cx0 < 0) cx0 = 0;
+        if (cy0 < 0) cy0 = 0;
+        if (cx1 > api->fb_w) cx1 = api->fb_w;
+        if (cy1 > api->fb_h) cy1 = api->fb_h;
+        if (cx1 <= cx0 || cy1 <= cy0) return;
+
+        VguiTextParams tp{};
+        tp.rgba[0]     = (float)r * (1.0f / 255.0f);
+        tp.rgba[1]     = (float)g * (1.0f / 255.0f);
+        tp.rgba[2]     = (float)b * (1.0f / 255.0f);
+        tp.rgba[3]     = (float)a * (1.0f / 255.0f);
+        tp.m00         = 1.0f;
+        tp.m11         = 1.0f;
+        tp.m22         = 1.0f;
+        tp.clip_x      = (float)cx0;
+        tp.clip_y      = (float)cy0;
+        tp.clip_w      = (float)(cx1 - cx0);
+        tp.clip_h      = (float)(cy1 - cy0);
+        tp.x           = floorf(x + 0.5f);
+        tp.y           = floorf(y) - 1.0f;
+        tp.size        = font_size;
+        tp.max_w       = 3.402823466e+38f;
+        tp.flags       = 0u;
+        tp.alpha_scale = 255.0f;
+        api->text_styled(api->surf, "drawtext_vgui_simple", text, &tp);
+    } else if (api->colored_text && api->default_font != 0) {
+        if (tx < 0) tx = 0;
+        if (ty < 0) ty = 0;
+        int fh = (int)floorf(font_size + 0.5f);
+        if (fh < 12) fh = 12;
+        if (fh > 26) fh = 26;
+        api->colored_text(api->surf, api->default_font, fh, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", text);
+    } else {
+        return;
+    }
+
+    api->texts_drawn++;
+    api->texts_unflushed++;
+    api->has_col    = 0;
+    api->cached_tex = -1;
+    if (api->flush_text && api->texts_unflushed >= 24u) {
+        api->flush_text(api->surf);
+        api->texts_unflushed = 0u;
     }
 }
 
@@ -440,7 +527,12 @@ static inline void vgui_set_color(VguiSurfaceApi* api, uint32_t col_abgr) {
 
 static inline void vgui_fill_rect(VguiSurfaceApi* api, int x0, int y0, int x1, int y1, uint32_t col_abgr) {
     uint8_t a = (uint8_t)((col_abgr >> 24) & 0xFFu);
-    if (a < 8 || x1 <= x0 || y1 <= y0) return;
+    if (a < 8) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > api->fb_w) x1 = api->fb_w;
+    if (y1 > api->fb_h) y1 = api->fb_h;
+    if (x1 <= x0 || y1 <= y0) return;
     if (api->rects_drawn >= VGUI_MAX_RECTS_PER_FRAME) return;
     api->rects_drawn++;
     vgui_set_color(api, col_abgr);
@@ -570,6 +662,20 @@ static void vgui_ensure_textures(uintptr_t eboot_base, VguiSurfaceApi* api) {
     api->set_tex  = fn_set_tex;
     api->tex_rect = fn_tex_rect;
 
+    static uint64_t s_last_ui_mode = ~0ULL;
+    uint64_t cur_ui_mode = 0ULL;
+    if (apex_safe_read((const void*)(eboot_base + APX_RVA_UI_INGAME_FLAG), &cur_ui_mode, sizeof(cur_ui_mode))) {
+        uint64_t in_match = (cur_ui_mode != 0ULL) ? 1ULL : 0ULL;
+        if (s_last_ui_mode != ~0ULL && s_last_ui_mode != in_match) {
+            g_tex_init_tried = 0;
+            g_tex_ready      = 0;
+#ifdef APEX_HAS_PS_ICONS
+            g_ps_icons_ready = 0;
+#endif
+        }
+        s_last_ui_mode = in_match;
+    }
+
     if (!g_tex_init_tried) {
         g_tex_init_tried = 1;
         uint8_t cbuf[16 * 16 * 4];
@@ -694,6 +800,8 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
                 vgui_set_tex(api, g_tex_ps_icons[slot]);
                 api->tex_rect(api->surf, ix0, iy0, ix1, iy1);
                 api->texts_drawn++;
+                api->has_col    = 0;
+                api->cached_tex = -1;
             }
         }
 #endif
@@ -710,6 +818,8 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
                 vgui_set_tex(api, tid);
                 api->tex_rect(api->surf, ix0, iy0, ix1, iy1);
                 api->rects_drawn++;
+                api->has_col    = 0;
+                api->cached_tex = -1;
             }
         }
         return;
@@ -749,6 +859,8 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
         vgui_set_tex(api, g_tex_corner_fill[1]); api->tex_rect(api->surf, ix1 - r, iy0,     ix1,     iy0 + r);
         vgui_set_tex(api, g_tex_corner_fill[2]); api->tex_rect(api->surf, ix0,     iy1 - r, ix0 + r, iy1);
         vgui_set_tex(api, g_tex_corner_fill[3]); api->tex_rect(api->surf, ix1 - r, iy1 - r, ix1,     iy1);
+        api->has_col    = 0;
+        api->cached_tex = -1;
     } else {
         int t = (int)floorf((s.thickness >= 1.0f ? s.thickness : 1.0f) + 0.5f);
         if (t < 1) t = 1;
@@ -765,6 +877,8 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
         vgui_set_tex(api, g_tex_corner_ring[1]); api->tex_rect(api->surf, ix1 - r, iy0,     ix1,     iy0 + r);
         vgui_set_tex(api, g_tex_corner_ring[2]); api->tex_rect(api->surf, ix0,     iy1 - r, ix0 + r, iy1);
         vgui_set_tex(api, g_tex_corner_ring[3]); api->tex_rect(api->surf, ix1 - r, iy1 - r, ix1,     iy1);
+        api->has_col    = 0;
+        api->cached_tex = -1;
     }
 }
 
@@ -848,27 +962,12 @@ static void vgui_shape_noop_cb(const ImDrawList*, const ImDrawCmd*) {}
 static void vgui_flush_text_run(VguiSurfaceApi* api, VguiTextRun* run) {
     if (run->len <= 0) return;
     run->text[run->len] = '\0';
-    if (api->colored_text && api->default_font != 0 && api->texts_drawn < VGUI_MAX_TEXTS_PER_FRAME) {
-        int tx = (int)floorf(run->start_x);
-        int ty = (int)floorf(run->min_y) - 2;
-        if (tx < run->cx0) tx = run->cx0;
-        if (ty < run->cy0) ty = run->cy0;
-        if (tx >= 0 && tx < api->fb_w && ty >= 0 && ty < api->fb_h && tx < run->cx1 && ty < run->cy1) {
-            uint8_t r = (uint8_t)(run->col_abgr & 0xFFu);
-            uint8_t g = (uint8_t)((run->col_abgr >> 8) & 0xFFu);
-            uint8_t b = (uint8_t)((run->col_abgr >> 16) & 0xFFu);
-            uint8_t a = (uint8_t)((run->col_abgr >> 24) & 0xFFu);
-            if (a >= 8) {
-                int fh = (int)(15.0f * (float)api->fb_h / 1080.0f + 0.5f);
-                if (fh < 12) fh = 12;
-                if (fh > 24) fh = 24;
-                api->colored_text(api->surf, api->default_font, fh, tx, ty, (int)r, (int)g, (int)b, (int)a, "%s", run->text);
-                api->texts_drawn++;
-                api->has_col = 0;
-                api->cached_tex = -1;
-            }
-        }
-    }
+    float fh_base = (g_active_font == APEX_FONT_PROGGY) ? 14.0f : 15.5f;
+    float fh = fh_base * ((float)api->fb_h / 1080.0f);
+    if (fh < 12.0f) fh = 12.0f;
+    if (fh > 26.0f) fh = 26.0f;
+    vgui_emit_text(api, run->start_x, run->min_y - 1.0f, run->col_abgr, fh, run->text,
+                   run->cx0, run->cy0, run->cx1, run->cy1);
     run->len = 0;
 }
 
@@ -1047,37 +1146,39 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
     ImDrawData* dd = ImGui::GetDrawData();
     if (!dd) return;
 
-    fn_vgui_set_color_t    fn_col  = nullptr;
-    fn_vgui_rect_t         fn_rect = nullptr;
-    fn_vgui_line_t         fn_line = nullptr;
-    fn_vgui_colored_text_t fn_text = nullptr;
+    fn_vgui_set_color_t    fn_col         = nullptr;
+    fn_vgui_rect_t         fn_rect        = nullptr;
+    fn_vgui_line_t         fn_line        = nullptr;
+    fn_vgui_text_styled_t  fn_text_styled = nullptr;
+    fn_vgui_flush_text_t   fn_flush       = nullptr;
+    fn_vgui_colored_text_t fn_text        = nullptr;
     if (!apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_SET_COLOR), &fn_col, sizeof(fn_col)) ||
         !apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FILLED_RECT), &fn_rect, sizeof(fn_rect))) {
         return;
     }
-    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_LINE), &fn_line, sizeof(fn_line));
-    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_COLORED_TXT), &fn_text, sizeof(fn_text));
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_LINE),        &fn_line,        sizeof(fn_line));
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_TEXT_STYLED), &fn_text_styled, sizeof(fn_text_styled));
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FLUSH_TEXT),  &fn_flush,       sizeof(fn_flush));
+    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_COLORED_TXT), &fn_text,        sizeof(fn_text));
     if (!apex_is_valid_ptr((const void*)fn_col) || !apex_is_valid_ptr((const void*)fn_rect)) return;
-    if (!apex_is_valid_ptr((const void*)fn_line)) fn_line = nullptr;
-    if (!apex_is_valid_ptr((const void*)fn_text)) fn_text = nullptr;
-    g_has_colored_text = fn_text ? 1 : 0;
+    if (!apex_is_valid_ptr((const void*)fn_line))        fn_line        = nullptr;
+    if (!apex_is_valid_ptr((const void*)fn_text_styled)) fn_text_styled = nullptr;
+    if (!apex_is_valid_ptr((const void*)fn_flush))       fn_flush       = nullptr;
+    if (!apex_is_valid_ptr((const void*)fn_text))        fn_text        = nullptr;
+    g_has_colored_text = (fn_text_styled || fn_text) ? 1 : 0;
 
     int fb_w = (int)g_apex_screen_w;
     int fb_h = (int)g_apex_screen_h;
     uint32_t font_h = (uint32_t)default_font;
     if (font_h == 0) font_h = 19u;
 
-    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text, nullptr, nullptr, fn_line, font_h, 0u, -1, 0, 0u, 0u, 0u, fb_w, fb_h };
+    VguiSurfaceApi api{ surf, fn_col, fn_rect, fn_text_styled, fn_flush, fn_text, nullptr, nullptr, fn_line, font_h, 0u, -1, 0, 0u, 0u, 0u, 0u, fb_w, fb_h };
     vgui_ensure_textures(eboot_base, &api);
     VguiTextRun run{};
     g_backend = APEX_BACKEND_VGUI_SURFACE;
-    snprintf(g_status, sizeof(g_status), g_tex_ready ? "VGUI Tex+Font" : "VGUI Active");
+    snprintf(g_status, sizeof(g_status), fn_text_styled ? "VGUI Styled" : (g_tex_ready ? "VGUI Tex+Font" : "VGUI Active"));
 
     ImVec2 wp = ImGui::GetIO().Fonts->TexUvWhitePixel;
-
-    typedef void (*fn_vgui_flush_text_t)(void* surf);
-    fn_vgui_flush_text_t fn_flush = nullptr;
-    apex_safe_read((const void*)(eboot_base + APX_RVA_SURF_DRAW_FLUSH_TEXT), &fn_flush, sizeof(fn_flush));
 
     for (int n = 0; n < dd->CmdListsCount; ++n) {
         const ImDrawList* cl = dd->CmdLists[n];
@@ -1085,8 +1186,8 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
         uint32_t list_rect_start = api.rects_drawn;
         uint32_t list_text_start = api.texts_drawn;
         // Isolate BackgroundDrawList (ESP/Loot/Radar) from ForegroundDrawList (Menu) so ESP never starves menu pages
-        uint32_t bg_rect_budget  = g_apex.menu_open ? 120u : 480u;
-        uint32_t bg_text_budget  = g_apex.menu_open ? 80u  : 240u;
+        uint32_t bg_rect_budget  = g_apex.menu_open ? 240u : 900u;
+        uint32_t bg_text_budget  = g_apex.menu_open ? 120u : 360u;
         uint32_t list_rect_cap   = is_bg ? (list_rect_start + bg_rect_budget) : VGUI_MAX_RECTS_PER_FRAME;
         uint32_t list_text_cap   = is_bg ? (list_text_start + bg_text_budget) : VGUI_MAX_TEXTS_PER_FRAME;
         if (list_rect_cap > VGUI_MAX_RECTS_PER_FRAME) list_rect_cap = VGUI_MAX_RECTS_PER_FRAME;
@@ -1105,8 +1206,9 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                 if (cmd.UserCallback == vgui_shape_noop_cb) {
                     uintptr_t raw = (uintptr_t)cmd.UserCallbackData;
                     if (raw == VGUI_FLUSH_CB_VAL) {
-                        if (apex_is_valid_ptr((const void*)fn_flush)) {
-                            fn_flush(surf);
+                        if (api.flush_text && api.texts_unflushed > 0u) {
+                            api.flush_text(surf);
+                            api.texts_unflushed = 0u;
                         }
                         if (api.set_color) api.set_color(surf, 255, 255, 255, 255);
                         api.has_col = 0;
@@ -1114,25 +1216,13 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                     } else if (raw >= VGUI_TEXT_CB_BASE &&
                                raw < VGUI_TEXT_CB_BASE + (uintptr_t)g_ui_text_count) {
                         const VguiTextCmd& tc = g_ui_texts[raw - VGUI_TEXT_CB_BASE];
-                        if (api.colored_text && api.default_font != 0 && tc.text[0] &&
+                        if ((api.text_styled || (api.colored_text && api.default_font != 0)) && tc.text[0] &&
                             api.texts_drawn < list_text_cap) {
-                            uint8_t r = (uint8_t)(tc.col & 0xFFu);
-                            uint8_t g = (uint8_t)((tc.col >> 8) & 0xFFu);
-                            uint8_t b = (uint8_t)((tc.col >> 16) & 0xFFu);
-                            uint8_t a = (uint8_t)((tc.col >> 24) & 0xFFu);
-                            int tx = (int)floorf(tc.x + 0.5f);
-                            int ty = (int)floorf(tc.y) - 1;
-                            if (a >= 8u && tx >= 0 && tx < fb_w && ty >= 0 && ty < fb_h) {
-                                float fh_base = (g_active_font == APEX_FONT_PROGGY) ? 14.0f : 15.5f;
-                                int fh = (int)(fh_base * (float)fb_h / 1080.0f + 0.5f);
-                                if (fh < 12) fh = 12;
-                                if (fh > 26) fh = 26;
-                                api.colored_text(api.surf, api.default_font, fh, tx, ty,
-                                                 (int)r, (int)g, (int)b, (int)a, "%s", tc.text);
-                                api.texts_drawn++;
-                                api.has_col = 0;
-                                api.cached_tex = -1;
-                            }
+                            float fh_base = (g_active_font == APEX_FONT_PROGGY) ? 14.0f : 15.5f;
+                            float fh = fh_base * ((float)fb_h / 1080.0f);
+                            if (fh < 12.0f) fh = 12.0f;
+                            if (fh > 26.0f) fh = 26.0f;
+                            vgui_emit_text(&api, tc.x, tc.y, tc.col, fh, tc.text, 0, 0, fb_w, fb_h);
                         }
                     } else if (raw > 0 && raw <= (uintptr_t)g_ui_shape_count &&
                                (!is_bg || api.rects_drawn < list_rect_cap)) {
@@ -1173,8 +1263,8 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                                 vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
                             }
                         } else if (api.texts_drawn + (uint32_t)glyph_batch_count < list_text_cap) {
-                            // Always draw queued ImGui glyph text via native DrawColoredText (zero SetTexture overflow!)
-                            if (fn_text) {
+                            // Always draw queued ImGui glyph text via native DrawTextStyled/DrawColoredText (zero SetTexture overflow!)
+                            if (fn_text_styled || fn_text) {
                                 vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
                             } else {
                                 if (glyph_batch_count >= VGUI_GLYPH_BATCH_CAP) {
@@ -1204,10 +1294,11 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
             }
             vgui_flush_text_run(&api, &run);
         }
-        // Flush deferred DrawColoredText right after BackgroundDrawList so world Loot/ESP text always sits UNDER the menu!
+        // Flush deferred VGUI text right after BackgroundDrawList so world Loot/ESP text always sits UNDER the menu!
         if (is_bg) {
-            if (apex_is_valid_ptr((const void*)fn_flush)) {
+            if (fn_flush) {
                 fn_flush(surf);
+                api.texts_unflushed = 0u;
             }
             if (api.set_color) api.set_color(surf, 255, 255, 255, 255);
             api.has_col = 0;
@@ -1215,13 +1306,14 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
         }
     }
 
-    if (apex_is_valid_ptr((const void*)fn_flush)) {
+    if (fn_flush) {
         fn_flush(surf);
+        api.texts_unflushed = 0u;
     }
 
     g_vgui_last_rects = api.rects_drawn;
     g_vgui_last_texts = api.texts_drawn;
-    g_vgui_last_apis  = (fn_col ? 1u : 0u) | (fn_rect ? 2u : 0u) | (fn_text ? 4u : 0u) | (g_tex_ready ? 8u : 0u) | (fn_line ? 16u : 0u);
+    g_vgui_last_apis  = (fn_col ? 1u : 0u) | (fn_rect ? 2u : 0u) | (fn_text ? 4u : 0u) | (g_tex_ready ? 8u : 0u) | (fn_line ? 16u : 0u) | (fn_text_styled ? 32u : 0u);
 }
 
 void apex_bridge_get_vgui_stats(uint32_t* out_rects, uint32_t* out_texts, uint32_t* out_api_mask) {

@@ -98,7 +98,17 @@ struct SilentTargetState {
     bool     forceFire;
     float    pitch;
     float    yaw;
+    float    rawPitch;
+    float    rawYaw;
+    float    extraOffP;
+    float    extraOffY;
     float    fovDeg;
+    ApexVec3 targetPos;
+    ApexVec3 targetVel;
+    float    projSpeed;
+    float    gravScale;
+    float    dragCoeff;
+    int32_t  predMode;
     uint64_t updatedUs;
 };
 
@@ -138,17 +148,38 @@ static void clear_psilent_target(void) {
     __sync_lock_release(&g_silent_lock);
 }
 
-static void publish_psilent_target(float pitch, float yaw, float fov_deg, bool force_fire, uint64_t now_us) {
+static void publish_psilent_target(
+    float pitch, float yaw, float raw_pitch, float raw_yaw,
+    float extra_off_p, float extra_off_y, float fov_deg,
+    const ApexVec3& target_pos, const ApexVec3& target_vel,
+    float proj_speed, float grav_scale, float drag_coeff, int32_t pred_mode,
+    bool force_fire, uint64_t now_us) {
     while (__sync_lock_test_and_set(&g_silent_lock, 1) != 0) {}
     g_psilent.pitch     = pitch;
     g_psilent.yaw       = yaw;
+    g_psilent.rawPitch  = raw_pitch;
+    g_psilent.rawYaw    = raw_yaw;
+    g_psilent.extraOffP = extra_off_p;
+    g_psilent.extraOffY = extra_off_y;
     g_psilent.fovDeg    = fov_deg;
+    g_psilent.targetPos = target_pos;
+    g_psilent.targetVel = target_vel;
+    g_psilent.projSpeed = proj_speed;
+    g_psilent.gravScale = grav_scale;
+    g_psilent.dragCoeff = drag_coeff;
+    g_psilent.predMode  = pred_mode;
     g_psilent.forceFire = force_fire;
     g_psilent.updatedUs = now_us;
     g_psilent.active    = true;
     g_psilent.seq++;
     __sync_lock_release(&g_silent_lock);
 }
+
+static uintptr_t resolve_entity_slot(uintptr_t eboot_base, uint32_t handle);
+static ApexVec3  solve_projectile_lead(
+    const ApexVec3& eye, const ApexVec3& target, const ApexVec3& vel,
+    float speed, float grav_scale, float drag_coeff, int32_t pred_mode);
+static ApexVec3  calc_angles_deg(const ApexVec3& src, const ApexVec3& dst);
 
 static bool calc_usercmd_hash(int32_t cmd_num, float pitch, float yaw, float roll, int32_t* out_hash) {
     if (cmd_num <= 0 || !out_hash) return false;
@@ -322,13 +353,63 @@ static void hook_cinput_createmove(void* this_input, int32_t seq_num, float fram
     bool shooting = ((orig_f.buttons & 1u) != 0u) || st.forceFire;
     if (!shooting) return;
 
-    float dp = apex_norm_angle(st.pitch - orig_f.viewangles[0]);
-    float dy = apex_norm_angle(st.yaw   - orig_f.viewangles[1]);
-    float max_fov = fmaxf(st.fovDeg, 1.0f) + 6.0f;
+    // Gate against un-compensated target angle so weapon recoil punch never drops mid-spray silent shots
+    float dp = apex_norm_angle(st.rawPitch - orig_f.viewangles[0]);
+    float dy = apex_norm_angle(st.rawYaw   - orig_f.viewangles[1]);
+    float max_fov = fmaxf(st.fovDeg, 1.0f) + 18.0f;
     if (sqrtf(dp * dp + dy * dy) > max_fov) return;
 
+    // Recompute live eye pos, extrapolated projectile lead, and live aimpunch on the simulation tick itself
+    float sil_pitch = st.pitch;
+    float sil_yaw   = st.yaw;
+    uint32_t lh = 0;
+    uintptr_t lp = 0;
+    if ((apex_safe_read((const void*)(base + APX_RVA_LOCAL_HANDLE), &lh, sizeof(lh)) &&
+         (lp = resolve_entity_slot(base, lh)) != 0) ||
+        (apex_safe_read((const void*)(base + APX_RVA_LOCAL_HANDLE_ALT), &lh, sizeof(lh)) &&
+         (lp = resolve_entity_slot(base, lh)) != 0)) {
+        ApexVec3 live_eye{};
+        bool has_eye = apex_get_local_eye_pos(base, lp, &live_eye);
+        if (!has_eye) {
+            ApexVec3 lorg{};
+            if (apex_get_entity_origin(base, lp, &lorg)) {
+                live_eye = ApexVec3{ lorg.x, lorg.y, lorg.z + 62.0f };
+                has_eye = true;
+            }
+        }
+        if (has_eye) {
+            float dt_sim = (now_us > st.updatedUs) ? ((float)(now_us - st.updatedUs) * 1e-6f) : 0.0f;
+            if (dt_sim > 0.08f) dt_sim = 0.08f;
+            ApexVec3 ext_tgt{
+                st.targetPos.x + st.targetVel.x * dt_sim,
+                st.targetPos.y + st.targetVel.y * dt_sim,
+                st.targetPos.z + st.targetVel.z * dt_sim
+            };
+            ApexVec3 pred = solve_projectile_lead(
+                live_eye, ext_tgt, st.targetVel,
+                st.projSpeed, st.gravScale, st.dragCoeff, st.predMode);
+            ApexVec3 live_ang = calc_angles_deg(live_eye, pred);
+
+            float punch_p = 0.0f, punch_y = 0.0f;
+            float sway[2]{}, lva[2]{};
+            if (apex_safe_read((const void*)(lp + APX_ENT_AIMPUNCH), sway, sizeof(sway)) &&
+                apex_safe_read((const void*)(lp + APX_ENT_VIEW_ANGLES), lva, sizeof(lva)) &&
+                apex_is_finite_f32(sway[0]) && apex_is_finite_f32(sway[1]) &&
+                apex_is_finite_f32(lva[0])  && apex_is_finite_f32(lva[1])) {
+                float dp_r = apex_norm_angle(sway[0] - lva[0]);
+                float dy_r = apex_norm_angle(sway[1] - lva[1]);
+                if (fabsf(dp_r) <= 25.0f && fabsf(dy_r) <= 25.0f) {
+                    punch_p = dp_r;
+                    punch_y = dy_r;
+                }
+            }
+            sil_pitch = apex_clamp_f32(apex_norm_angle(live_ang.x + st.extraOffP - punch_p), -89.0f, 89.0f);
+            sil_yaw   = apex_norm_angle(live_ang.y + st.extraOffY - punch_y);
+        }
+    }
+
     SilentCmdEntry& ent = g_silent_cmds[slot_idx];
-    if (!build_silent_cmd_fields(orig_f, seq_num, st.pitch, st.yaw, st.forceFire, &ent.silent)) {
+    if (!build_silent_cmd_fields(orig_f, seq_num, sil_pitch, sil_yaw, st.forceFire, &ent.silent)) {
         return;
     }
     ent.orig         = orig_f;
@@ -343,9 +424,9 @@ static void hook_cinput_createmove(void* this_input, int32_t seq_num, float fram
     if (!g_psilent_shot_logged) {
         g_psilent_shot_logged = 1;
         char msg[160];
-        snprintf(msg, sizeof(msg), "seq=%d wc=%d h=%u orig=(%.2f,%.2f) sil=(%.2f,%.2f)",
+        snprintf(msg, sizeof(msg), "seq=%d wc=%d h=%u oh=0x%X orig=(%.2f,%.2f) sil=(%.2f,%.2f)",
                  (int)seq_num, g_vt_writecmd.installed ? 1 : 0, (unsigned)ent.silent.hasHash,
-                 orig_f.viewangles[0], orig_f.viewangles[1],
+                 (unsigned)orig_f.hash, orig_f.viewangles[0], orig_f.viewangles[1],
                  ent.silent.viewangles[0], ent.silent.viewangles[1]);
         apex_crashlog_step("PSILENT_SHOT", msg);
     }
@@ -378,8 +459,8 @@ static uint8_t hook_cinput_writeusercmd(
     if (!apex_safe_read((const void*)(cmd_ptr + APX_USERCMD_OFF_NUMBER), &cur_num, sizeof(cur_num)) ||
         cur_num != to ||
         !apex_safe_read((const void*)(cmd_ptr + APX_USERCMD_OFF_VIEWANGLES), cur_ang, sizeof(cur_ang)) ||
-        fabsf(cur_ang[0] - ent.orig.viewangles[0]) > 0.01f ||
-        fabsf(cur_ang[1] - ent.orig.viewangles[1]) > 0.01f) {
+        fabsf(apex_norm_angle(cur_ang[0] - ent.orig.viewangles[0])) > 0.25f ||
+        fabsf(apex_norm_angle(cur_ang[1] - ent.orig.viewangles[1])) > 0.25f) {
         return orig(this_input, unk_slot, buf, from, to, is_new);
     }
 
@@ -625,7 +706,7 @@ static ApexVec3 solve_projectile_lead(
     if (pred_mode <= 0 || speed <= 100.0f) return target;
     float dx0 = target.x - eye.x, dy0 = target.y - eye.y, dz0 = target.z - eye.z;
     float dist0 = sqrtf(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
-    if (dist0 < (14.0f * 39.37f)) return target;
+    if (dist0 < (3.0f * 39.37f)) return target;
 
     const float g = 750.0f * (grav_scale > 0.0f ? grav_scale : 0.0f);
     ApexVec3 est = target;
@@ -702,7 +783,8 @@ int apex_get_combat_effective_mode(void) {
 
 void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float* view_proj, uint64_t now_us, uint32_t pad_mask) {
     g_combat_eboot = eboot_base;
-    if (!g_vt_createmove.installed && (g_apex_frame_count % 60ULL) == 0ULL && apex_is_valid_ptr((const void*)eboot_base)) {
+    if ((!g_vt_createmove.installed || !g_vt_writecmd.installed) &&
+        (g_apex_frame_count % 60ULL) == 0ULL && apex_is_valid_ptr((const void*)eboot_base)) {
         apex_install_combat_vtable_hooks(eboot_base);
     }
     if (!apex_is_valid_ptr((const void*)eboot_base) || !apex_is_valid_ptr((const void*)local_player)) {
@@ -1082,20 +1164,26 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     }
     g_hc_prev_fire = fire_held;
 
-    ApexVec3 targ_ang = calc_angles_deg(cam_eye, pred_pt);
+    ApexVec3 raw_ang = calc_angles_deg(cam_eye, pred_pt);
+    float extra_off_p = 0.0f, extra_off_y = 0.0f;
     if (!g_hc_shot_hit && firing_now) {
         float miss_mag = 2.8f + (float)((g_hc_seed >> 12) & 0x0Fu) * 0.12f;
         uint32_t quad  = (g_hc_seed >> 8) & 3u;
         float sy = (quad & 1u) ? 1.0f : -1.0f;
         float sp = (quad & 2u) ? -0.65f : 0.45f;
-        targ_ang.x = apex_clamp_f32(targ_ang.x + sp * miss_mag, -89.0f, 89.0f);
-        targ_ang.y = apex_norm_angle(targ_ang.y + sy * miss_mag);
+        extra_off_p += sp * miss_mag;
+        extra_off_y += sy * miss_mag;
     }
     if (g_apex.aim_sway_amp > 0.0f) {
         float phase = (float)(g_apex_frame_count % 3600u) * 0.05f;
-        targ_ang.x += sinf(phase) * g_apex.aim_sway_amp;
-        targ_ang.y += cosf(phase * 0.83f) * g_apex.aim_sway_amp;
+        extra_off_p += sinf(phase) * g_apex.aim_sway_amp;
+        extra_off_y += cosf(phase * 0.83f) * g_apex.aim_sway_amp;
     }
+    ApexVec3 targ_ang{
+        apex_clamp_f32(apex_norm_angle(raw_ang.x + extra_off_p), -89.0f, 89.0f),
+        apex_norm_angle(raw_ang.y + extra_off_y),
+        0.0f
+    };
 
     // Bounce-free Aimbot Recoil Compensation:
     // - Only compensate active firing recoil (zero false sway-lag punch while not shooting!)
@@ -1103,7 +1191,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     // - Decouple target smoothing (unpunched angle) from full active recoil subtraction
     bool recoil_window = firing_now || (g_last_fire_us != 0 && now_us >= g_last_fire_us && (now_us - g_last_fire_us) <= 180000ULL);
     float eff_punch_p = 0.0f, eff_punch_y = 0.0f;
-    if (recoil_window && g_apex.aim_rcs_enabled != 0) {
+    if (recoil_window && (g_apex.aim_rcs_enabled != 0 || eff_mode == 2)) {
         float raw_p = apex_clamp_f32(true_punch_p, -14.0f, 14.0f);
         float raw_y = apex_clamp_f32(true_punch_y, -9.0f,  9.0f);
         if (g_aim_has_prev_punch) {
@@ -1122,7 +1210,7 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         g_aim_has_prev_punch = false;
     }
 
-    float comp   = (g_apex.aim_rcs_enabled != 0 && recoil_window) ? apex_clamp_f32(g_apex.aim_rcs_pct * 0.01f, 0.0f, 1.0f) : 0.0f;
+    float comp   = (eff_mode == 2) ? 1.0f : ((g_apex.aim_rcs_enabled != 0 && recoil_window) ? apex_clamp_f32(g_apex.aim_rcs_pct * 0.01f, 0.0f, 1.0f) : 0.0f);
     float comp_p = eff_punch_p * comp;
     float comp_y = eff_punch_y * comp;
 
@@ -1130,7 +1218,10 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     if (eff_mode == 2) {
         float silent_p = apex_clamp_f32(apex_norm_angle(targ_ang.x - comp_p), -89.0f, 89.0f);
         float silent_y = apex_norm_angle(targ_ang.y - comp_y);
-        publish_psilent_target(silent_p, silent_y, retain_fov, trig_fired_frame, now_us);
+        publish_psilent_target(
+            silent_p, silent_y, raw_ang.x, raw_ang.y, extra_off_p, extra_off_y, retain_fov,
+            best->aimPos, best->velocity, wpn.projSpeed, wpn.gravScale, g_apex.aim_drag_coeff, eff_pred,
+            trig_fired_frame, now_us);
         return;
     }
     clear_psilent_target();

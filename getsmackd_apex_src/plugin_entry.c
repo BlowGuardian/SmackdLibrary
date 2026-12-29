@@ -260,12 +260,20 @@ static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t
     apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_POP_MAKE_CURRENT), &fn_pop, sizeof(fn_pop));
 
     if (apex_is_valid_ptr(surf) && apex_is_valid_ptr((const void*)fn_push) && apex_is_valid_ptr((const void*)fn_pop)) {
-        int32_t saved_x = 0, saved_y = 0, saved_94 = 0, saved_104 = 0;
+        int32_t saved_x = 0, saved_y = 0, saved_94 = 0, saved_f0 = 0, saved_104 = 0;
+        int32_t saved_col[4] = { 0, 0, 0, 0 };
         int32_t saved_clip_rect[4] = { 0, 0, 0, 0 };
         float   saved_a = 1.0f;
         float   saved_zpos = 0.0f;
         uint8_t saved_clip = 0;
         uint8_t* sp = (uint8_t*)surf;
+
+        int32_t depth_guard = 0;
+        apex_safe_read(sp + 0xE8u, &depth_guard, sizeof(depth_guard));
+        if (depth_guard > 0x7F) {
+            __sync_lock_release(&g_vgui_in_paint);
+            return 0;
+        }
 
         fn_flush_txt_t fn_flush = NULL;
         if (apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_DRAW_FLUSH_TEXT), &fn_flush, sizeof(fn_flush)) &&
@@ -276,7 +284,9 @@ static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t
         apex_safe_read(sp + 0x10u, &saved_x, sizeof(saved_x));
         apex_safe_read(sp + 0x14u, &saved_y, sizeof(saved_y));
         apex_safe_read(sp + 0x18u, &saved_a, sizeof(saved_a));
+        apex_safe_read(sp + 0x30u, saved_col, sizeof(saved_col));
         apex_safe_read(sp + 0x94u, &saved_94, sizeof(saved_94));
+        apex_safe_read(sp + 0xF0u, &saved_f0, sizeof(saved_f0));
         apex_safe_read(sp + 0x104u, &saved_104, sizeof(saved_104));
         apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_ZPOS), &saved_zpos, sizeof(saved_zpos));
         apex_safe_read((const void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &saved_clip, sizeof(saved_clip));
@@ -311,18 +321,22 @@ static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t
 
         if (depth_after == depth_before + 1) {
             int32_t zero = 0;
-            uint8_t zero_u8 = 0;
+            uint8_t one_u8 = 1u;
             float   one  = 1.0f;
             float   zpos_zero = 0.0f;
             int32_t full_clip[4] = { 0, 0, sw, sh };
             apex_safe_write_rw(sp + 0x10u, &zero, sizeof(zero));
             apex_safe_write_rw(sp + 0x14u, &zero, sizeof(zero));
             apex_safe_write_rw(sp + 0x18u, &one,  sizeof(one));
+            apex_safe_write_rw(sp + 0x94u, &zero, sizeof(zero));
             apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_ZPOS), &zpos_zero, sizeof(zpos_zero));
-            apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &zero_u8, sizeof(zero_u8));
             apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_RECT), full_clip, sizeof(full_clip));
+            apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_ENABLE), &one_u8, sizeof(one_u8));
 
             render_tick_on_vgui(surf, (uint32_t)sw, (uint32_t)sh, def_font);
+            if (apex_is_valid_ptr((const void*)fn_flush)) {
+                fn_flush(surf);
+            }
             g_vgui_last_draw_us = sceKernelGetProcessTime();
             drew = 1;
         }
@@ -348,7 +362,9 @@ static int draw_overlay_with_surf(uintptr_t panel, uintptr_t caller_rva, int32_t
         apex_safe_write_rw(sp + 0x10u, &saved_x, sizeof(saved_x));
         apex_safe_write_rw(sp + 0x14u, &saved_y, sizeof(saved_y));
         apex_safe_write_rw(sp + 0x18u, &saved_a, sizeof(saved_a));
+        apex_safe_write_rw(sp + 0x30u, saved_col, sizeof(saved_col));
         apex_safe_write_rw(sp + 0x94u, &saved_94, sizeof(saved_94));
+        apex_safe_write_rw(sp + 0xF0u, &saved_f0, sizeof(saved_f0));
         apex_safe_write_rw(sp + 0x104u, &saved_104, sizeof(saved_104));
         apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_ZPOS), &saved_zpos, sizeof(saved_zpos));
         apex_safe_write_rw((void*)(g_pending_base + APX_RVA_SURF_CLIP_RECT), saved_clip_rect, sizeof(saved_clip_rect));
@@ -443,19 +459,35 @@ static void hook_paint_traverse(void* this_ptr, uintptr_t vguiPanel, uint64_t fo
 
     if (in_paint != 1 || !apex_is_valid_ptr(surf_panel)) return;
 
-    // Primary exact Paint2 + PaintTraverse sync (In-Game RET_A w/ force==0, Lobby RET_A w/ force==1 & depth<=1, or RET_B w/ force==1)
+    // Primary exact Paint2 + PaintTraverse sync:
+    // - Lobby (force==1): draw on RET_A (depth<=1) or RET_B (root overlay)
+    // - In-Game (force==0): prefer RET_B (post-HUD/Killfeed) when active, else fallback cleanly to RET_A
     if (g_p2_depth == 1 && g_p2_matched && !g_p2_drew) {
         int hit = 0;
-        if (is_ret_a && vguiPanel == g_p2_panel) {
-            if (g_p2_force == 0u || stack_cnt <= 1) hit = 1;
-        } else if (is_ret_b && g_p2_force != 0u) {
-            if (stack_cnt >= 1 && (stack_cnt != 2 || stack_top == vguiPanel)) hit = 1;
+        if (g_p2_force == 0u) {
+            if (is_ret_b && stack_cnt >= 1 && (stack_cnt != 2 || stack_top == vguiPanel)) {
+                hit = 1;
+                g_vgui_retb_last_us = now_us;
+            } else if (is_ret_a && vguiPanel == g_p2_panel &&
+                       (g_vgui_retb_last_us == 0ULL || (now_us - g_vgui_retb_last_us) >= 150000ULL)) {
+                hit = 1;
+            }
+        } else {
+            if (is_ret_a && vguiPanel == g_p2_panel && stack_cnt <= 1) {
+                hit = 1;
+            } else if (is_ret_b && stack_cnt >= 1 && (stack_cnt != 2 || stack_top == vguiPanel)) {
+                hit = 1;
+                g_vgui_retb_last_us = now_us;
+            }
         }
         if (hit) {
             g_p2_drew = 1;
             g_vgui_match_last_us = now_us;
-            g_vgui_retb_last_us  = now_us;
             draw_overlay_with_surf((uintptr_t)surf_panel, rva, stack_cnt);
+            return;
+        }
+        // Wait for RET_B within same in-game Paint2 frame before rejecting mismatched panels
+        if (g_p2_force == 0u && is_ret_a && g_vgui_retb_last_us != 0ULL && (now_us - g_vgui_retb_last_us) < 150000ULL) {
             return;
         }
         // While primary matched context is active (<120ms), skip mismatched child panels
