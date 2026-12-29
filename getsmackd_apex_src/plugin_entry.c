@@ -161,6 +161,7 @@ static void render_tick_on_vgui(void* surf, uint32_t width, uint32_t height, uin
     g_apex_frame_count++;
     g_apex_telem.hook_frames = g_apex_frame_count;
 
+    apex_safe_cache_begin_frame();
     apex_pad_poll_and_dispatch(now);
     apex_http_start_or_poll(now);
 
@@ -579,6 +580,7 @@ static void render_tick_on_surface(void* surface_addr, uint32_t width, uint32_t 
     g_apex_frame_count++;
     g_apex_telem.hook_frames = g_apex_frame_count;
 
+    apex_safe_cache_begin_frame();
     apex_pad_poll_and_dispatch(now);
     apex_http_start_or_poll(now);
 

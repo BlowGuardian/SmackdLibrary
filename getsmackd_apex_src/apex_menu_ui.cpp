@@ -31,7 +31,7 @@ static const char* const kPriority[]   = { "Crosshair", "Distance", "Lowest HP",
 static const char* const kBones[]      = { "Head", "Neck", "Chest", "Stomach", "Pelvis" };
 static const char* const kPredModes[]  = { "Off", "Linear", "Ballistic" };
 static const char* const kBoxModes[]   = { "None", "2D", "Corners" };
-static const char* const kChamsStyles[]= { "Solid Rig", "Bright Bloom", "Pulse Scan", "Soft Fill" };
+static const char* const kChamsStyles[]= { "Through Wall", "Thermal", "Pulse Scan", "Soft Fill" };
 static const char* const kXhairModes[] = { "Off", "Cross", "Circle", "Dot", "Rotate" };
 static const char* const kHeirlooms[]  = {
     "Default", "Wraith", "Bloodhound", "Lifeline", "Pathfinder", "Octane", "Revenant", "Buster", "Hooksword"
@@ -830,11 +830,16 @@ static void apply_row_step(const MenuRow& r, int dir) {
         if (p == &g_apex.fps_unlock_enabled || p == &g_apex.fps_boost_enabled) {
             apex_apply_scene_and_cosmetics_now();
         }
+        if (p == &g_apex.loot_esp_enabled || p == &g_apex.loot_show_rarity ||
+            p == &g_apex.loot_show_dist || p == &g_apex.loot_outline || p == &g_apex.loot_glow_no_los) {
+            apex_features_invalidate_loot_cache();
+        }
     } else if (r.kind == ROW_FLOAT) {
         float* p = (float*)r.ptr;
         *p += (float)dir * r.fstep;
         if (*p < r.fmin) *p = r.fmin;
         if (*p > r.fmax) *p = r.fmax;
+        if (p == &g_apex.loot_max_dist_m) apex_features_invalidate_loot_cache();
     } else if (r.kind == ROW_INT) {
         int32_t* p = (int32_t*)r.ptr;
         *p += dir * r.istep;
@@ -925,6 +930,7 @@ static void draw_custom_row(
                 if (u < 0.0f) u = 0.0f;
                 if (u > 1.0f) u = 1.0f;
                 *p = r.fmin + u * (r.fmax - r.fmin);
+                if (p == &g_apex.loot_max_dist_m) apex_features_invalidate_loot_cache();
             }
             t = (r.fmax > r.fmin) ? ((*p - r.fmin) / (r.fmax - r.fmin)) : 0.0f;
             snprintf(num_buf, sizeof(num_buf), r.fmt ? r.fmt : "%.1f", *p);

@@ -15,6 +15,8 @@ extern "C" {
 void apex_features_init(uintptr_t eboot_base);
 void apex_features_shutdown(void);
 void apex_features_probe_offsets(void);
+void apex_safe_cache_begin_frame(void);
+void apex_features_invalidate_loot_cache(void);
 void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask);
 
 // Combat & World shared verified engine helpers

@@ -470,14 +470,35 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
     };
 
     int eff_mode = apex_get_combat_effective_mode();
-    if ((eff_mode == 0 && !g_apex.trig_enabled) || wpn.isSpecialAbility) {
+    bool aim_key_active = false;
+    if (eff_mode != 0) {
+        if (g_apex.aim_bind_mode == 2) {
+            aim_key_active = true;
+        } else if (g_apex.aim_bind_mode == 1) {
+            aim_key_active = (ads_held || fire_held);
+        } else {
+            uint32_t amask = g_apex.aim_bind_mask & APX_PAD_ALLOWED_MASK;
+            if (amask == 0u) amask = APX_PAD_L2;
+            aim_key_active = ((pad_mask & amask) == amask);
+        }
+    }
+    bool want_trig = (g_apex.trig_enabled != 0) && (!g_apex.trig_require_ads || ads_held);
+    if (((eff_mode == 0 || !aim_key_active) && !want_trig) || wpn.isSpecialAbility) {
         g_trig_state.locked  = false;
         g_locked_ent         = 0;
         g_aim_has_prev_punch = false;
         g_aim_applied_comp   = ApexQAngle{};
+        g_hc_prev_fire       = fire_held;
         run_standalone_rcs();
         return;
     }
+
+    float max_dist_m = (g_apex.aim_max_dist_m >= 10.0f) ? g_apex.aim_max_dist_m : 250.0f;
+    float scan_max_m = max_dist_m;
+    if (want_trig && g_apex.trig_max_dist_m > scan_max_m) scan_max_m = g_apex.trig_max_dist_m;
+    if (eff_mode == 0) scan_max_m = (g_apex.trig_max_dist_m >= 10.0f) ? g_apex.trig_max_dist_m : 250.0f;
+    float scan_max_units = scan_max_m * 39.37f;
+    float scan_max_d2    = scan_max_units * scan_max_units;
 
     ApexVec3 cam_eye{};
     if (!apex_get_local_eye_pos(eboot_base, local_player, &cam_eye)) {
@@ -539,11 +560,21 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         ApexVec3 org{};
         if (!apex_get_entity_origin(eboot_base, ent, &org)) continue;
         float dx = org.x - local_origin.x, dy = org.y - local_origin.y, dz = org.z - local_origin.z;
-        float dist_u = sqrtf(dx * dx + dy * dy + dz * dz);
+        float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > scan_max_d2) continue;
+        float dist_u = sqrtf(d2);
         float dist_m = dist_u / 39.37f;
 
-        ApexVec3 vel = update_velocity_slot(find_vel_slot(ent), ent, org, now_ns);
         ApexVec3 aim_pt{ org.x, org.y, org.z + (bleed > 0 ? 22.0f : 56.0f) };
+        ApexVec3 rough_err = calc_angles_deg(cam_eye, aim_pt);
+        float rdp = apex_norm_angle(rough_err.x - cur_ang.pitch);
+        float rdy = apex_norm_angle(rough_err.y - cur_ang.yaw);
+        float max_fov_gate = fmaxf(aim_fov, 35.0f) + 20.0f;
+        if (!g_apex.aim_sticky_lock || ent != g_locked_ent) {
+            if (fabsf(rdp) > max_fov_gate || fabsf(rdy) > max_fov_gate) continue;
+        }
+
+        ApexVec3 vel = update_velocity_slot(find_vel_slot(ent), ent, org, now_ns);
         int32_t aim_bidx = -1;
         apex_get_aim_bone_world(eboot_base, ent, &org, g_apex.aim_bone_id, (bleed > 0), &aim_pt, &aim_bidx);
 
@@ -612,16 +643,6 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         }
     }
 
-    bool aim_key_active = false;
-    if (g_apex.aim_bind_mode == 2) {
-        aim_key_active = true;
-    } else if (g_apex.aim_bind_mode == 1) {
-        aim_key_active = (ads_held || fire_held);
-    } else {
-        uint32_t amask = g_apex.aim_bind_mask & APX_PAD_ALLOWED_MASK;
-        if (amask == 0u) amask = APX_PAD_L2;
-        aim_key_active = ((pad_mask & amask) == amask);
-    }
     if (eff_mode == 0 || !aim_key_active) {
         g_locked_ent         = 0;
         g_aim_has_prev_punch = false;
@@ -631,7 +652,6 @@ void apex_combat_step(uintptr_t eboot_base, uintptr_t local_player, const float*
         return;
     }
 
-    float max_dist_m = (g_apex.aim_max_dist_m >= 10.0f) ? g_apex.aim_max_dist_m : 250.0f;
     float retain_fov = g_apex.aim_sticky_lock ? fminf(120.0f, fmaxf(aim_fov * 2.0f, aim_fov + 25.0f)) : aim_fov;
 
     auto score_cand = [&](const MagTargetCandidate& c) -> float {

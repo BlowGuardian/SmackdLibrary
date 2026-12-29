@@ -435,6 +435,23 @@ static inline void vgui_fill_rect(VguiSurfaceApi* api, int x0, int y0, int x1, i
 }
 
 static int vgui_find_glyph_entry(float u0, float v0, float u1, float v1) {
+    struct GlyphCacheSlot {
+        int      font_slot;
+        uint32_t ku0, kv0, ku1, kv1;
+        int16_t  idx;
+    };
+    static GlyphCacheSlot s_cache[256]{};
+    uint32_t bu0 = (uint32_t)(u0 * 4096.0f + 0.5f);
+    uint32_t bv0 = (uint32_t)(v0 * 4096.0f + 0.5f);
+    uint32_t bu1 = (uint32_t)(u1 * 4096.0f + 0.5f);
+    uint32_t bv1 = (uint32_t)(v1 * 4096.0f + 0.5f);
+    uint32_t h = ((uint32_t)(g_active_font + 1) * 2654435761u) ^ (bu0 * 73856093u) ^ (bv0 * 19349663u) ^ (bu1 * 83492791u);
+    GlyphCacheSlot& cs = s_cache[h & 255u];
+    if (cs.idx > 0 && cs.font_slot == g_active_font &&
+        cs.ku0 == bu0 && cs.kv0 == bv0 && cs.ku1 == bu1 && cs.kv1 == bv1) {
+        return (int)(cs.idx - 1);
+    }
+
     float best_err = 0.006f;
     int   best_idx = -1;
     for (int pass = 0; pass < 2; ++pass) {
@@ -446,10 +463,15 @@ static int vgui_find_glyph_entry(float u0, float v0, float u1, float v1) {
             if (err < best_err) {
                 best_err = err;
                 best_idx = i;
-                if (err < 0.0005f) return best_idx;
+                if (err < 0.0005f) break;
             }
         }
         if (best_idx >= 0 && best_err < 0.0015f) break;
+    }
+    if (best_idx >= 0) {
+        cs.font_slot = g_active_font;
+        cs.ku0 = bu0; cs.kv0 = bv0; cs.ku1 = bu1; cs.kv1 = bv1;
+        cs.idx = (int16_t)(best_idx + 1);
     }
     return best_idx;
 }

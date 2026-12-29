@@ -82,6 +82,13 @@ struct RadarLootBlip {
 static RadarLootBlip g_radar_loot_blips[64]{};
 static int32_t       g_radar_loot_count = 0;
 
+struct RadarPlayerBlip {
+    ApexVec3 org;
+    uint32_t col;
+};
+static RadarPlayerBlip g_radar_player_blips[48]{};
+static int32_t         g_radar_player_count = 0;
+
 // Per-flip visual cache so redundant VGUI passes never repeat syscalls, entity scans, Glow/Loot, or Combat
 struct CachedEspEntry {
     float    bx, by, box_w, box_h;
@@ -483,6 +490,13 @@ static void restore_all_highlight_settings(void) {
     }
 }
 
+struct HighlightSlotCache {
+    uint8_t funcs[4];
+    float   rgb[3];
+    bool    valid;
+};
+static HighlightSlotCache g_hl_slot_cache[256]{};
+
 static uint8_t configure_highlight_slot(
     uintptr_t eboot_base, uint8_t raw_ctx,
     uint8_t inside_fn, uint8_t outline_fn, uint8_t radius,
@@ -491,8 +505,17 @@ static uint8_t configure_highlight_slot(
     apex_safe_read((const void*)(eboot_base + 0x067D5B28ULL), &max_ctx, sizeof(max_ctx));
     if (max_ctx < 8u || max_ctx > 255u) max_ctx = 64u;
     uint8_t ctx = raw_ctx;
-    if ((uint32_t)ctx >= max_ctx) ctx = (uint8_t)(1u + (raw_ctx % (max_ctx - 1u)));
+    if ((uint32_t)ctx >= max_ctx) ctx = (uint8_t)(max_ctx - 1u - ((raw_ctx - max_ctx) % 6u));
     if (ctx == 0u) ctx = 1u;
+
+    float hr = r * hdr_mult, hg = g * hdr_mult, hb = b * hdr_mult;
+    HighlightSlotCache& sc = g_hl_slot_cache[ctx];
+    if (sc.valid &&
+        sc.funcs[0] == inside_fn && sc.funcs[1] == outline_fn && sc.funcs[2] == radius && sc.funcs[3] == 0x40u &&
+        fabsf(sc.rgb[0] - hr) < 0.05f && fabsf(sc.rgb[1] - hg) < 0.05f && fabsf(sc.rgb[2] - hb) < 0.05f &&
+        (g_apex_frame_count & 31u) != 0u) {
+        return ctx;
+    }
 
     uintptr_t settings_base = 0;
     if (apex_safe_read((const void*)(eboot_base + APX_RVA_HIGHLIGHT_SETTINGS), &settings_base, sizeof(settings_base)) &&
@@ -505,9 +528,12 @@ static uint8_t configure_highlight_slot(
             }
         }
         uint8_t funcs[4] = { inside_fn, outline_fn, radius, 0x40u };
-        float rgb[4]     = { r * hdr_mult, g * hdr_mult, b * hdr_mult, 1.0f };
+        float rgb[4]     = { hr, hg, hb, 1.0f };
         apex_safe_write_rw((void*)(entry + 0x00u), funcs, sizeof(funcs));
         apex_safe_write_rw((void*)(entry + 0x04u), rgb,   sizeof(float) * 3u);
+        memcpy(sc.funcs, funcs, 4);
+        sc.rgb[0] = hr; sc.rgb[1] = hg; sc.rgb[2] = hb;
+        sc.valid  = true;
     }
     return ctx;
 }
@@ -522,7 +548,6 @@ static void apply_highlight_fields(
 
     float hr = r * hdr_mult, hg = g * hdr_mult, hb = b * hdr_mult;
     if (cur_ctx == ctx && cur_b8 == 1u && cur_b9 == 1u) {
-        // Keep per-entity HDR RGB updated cheaply without re-locking every tick
         float rgb_cur[3]{};
         if (apex_safe_read((const void*)(ent + 0x2BCu), rgb_cur, sizeof(rgb_cur)) &&
             fabsf(rgb_cur[0] - hr) < 0.05f && fabsf(rgb_cur[1] - hg) < 0.05f && fabsf(rgb_cur[2] - hb) < 0.05f) {
@@ -548,39 +573,36 @@ static void apply_highlight_fields(
     uint32_t neg1 = 0xFFFFFFFFu;
     apex_safe_write_rw((void*)(ent + 0x260u), &neg1, sizeof(neg1));
 
-    const float f_one   = 1.0f;
-    const float f_inf   = 1e9f;
-    const float f_two   = 2.0f;
-    const float f_dist  = 3937.0f;
-    const float f_far   = 3000.0f;
-    const uint32_t zero = 0u;
-    const uint8_t  one8 = 1u;
     uint8_t a5 = 0u;
     apex_safe_read((const void*)(ent + 0x2A5u), &a5, 1);
     a5 &= 0xF0u;
 
-    apex_safe_write_rw((void*)(ent + 0x228u), &f_one,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x22Cu), &f_one,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x230u), &f_inf,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x234u), &f_inf,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x238u), &f_inf,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x23Cu), &f_inf,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x240u), &f_two,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x244u), &f_two,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x250u), &zero,   sizeof(uint32_t));
-    apex_safe_write_rw((void*)(ent + 0x254u), &f_dist, sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x258u), &zero,   sizeof(uint32_t));
-    apex_safe_write_rw((void*)(ent + 0x25Cu), &one8,   1);
-    apex_safe_write_rw((void*)(ent + 0x290u), &one8,   1);
-    apex_safe_write_rw((void*)(ent + 0x29Cu), &ctx,    1);
-    apex_safe_write_rw((void*)(ent + 0x2A5u), &a5,     1);
-    apex_safe_write_rw((void*)(ent + 0x2B8u), &one8,   1);
-    apex_safe_write_rw((void*)(ent + 0x2B9u), &one8,   1);
-    float col3[3] = { hr, hg, hb };
-    apex_safe_write_rw((void*)(ent + 0x2BCu), col3,    sizeof(col3));
-    apex_safe_write_rw((void*)(ent + 0x2C8u), &f_one,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x2CCu), &f_far,  sizeof(float));
-    apex_safe_write_rw((void*)(ent + 0x2D0u), &zero,   sizeof(uint32_t));
+    const float blk_fade[8] = { 1.0f, 1.0f, 1e9f, 1e9f, 1e9f, 1e9f, 2.0f, 2.0f };
+    apex_safe_write_rw((void*)(ent + 0x228u), blk_fade, sizeof(blk_fade));
+
+    struct __attribute__((packed)) HlDistBlk {
+        uint32_t z0;
+        float    dist;
+        uint32_t z1;
+        uint8_t  vis_one;
+    } dblk = { 0u, 30000.0f, 0u, 1u };
+    apex_safe_write_rw((void*)(ent + 0x250u), &dblk, sizeof(dblk));
+
+    const uint8_t one8 = 1u;
+    apex_safe_write_rw((void*)(ent + 0x290u), &one8, 1);
+    apex_safe_write_rw((void*)(ent + 0x29Cu), &ctx,  1);
+    apex_safe_write_rw((void*)(ent + 0x2A5u), &a5,   1);
+
+    struct __attribute__((packed)) HlColBlk {
+        uint8_t  b8;
+        uint8_t  b9;
+        uint8_t  pad[2];
+        float    rgb[3];
+        float    c8;
+        float    far_dist;
+        uint32_t z2;
+    } cblk = { 1u, 1u, { 0u, 0u }, { hr, hg, hb }, 1.0f, 30000.0f, 0u };
+    apex_safe_write_rw((void*)(ent + 0x2B8u), &cblk, sizeof(cblk));
 
     if (locked) {
         typedef void (*hl_unlock_t)(uintptr_t);
@@ -618,12 +640,15 @@ static void apply_player_glow_and_chams(uintptr_t eboot_base, uintptr_t ent, boo
                      : (want_chams ? (visible ? g_apex.col_chams_vis : g_apex.col_chams_hid)
                                    : (visible ? g_apex.col_glow_vis  : g_apex.col_glow_hid));
 
-    static const uint8_t kChamsInsideFn[4] = { 101u, 109u, 117u, 12u };
+    // Apex verified _no_los_check shader IDs: 137 (0x89) full solid through walls, 138 (0x8A) no-LOS outline
+    static const uint8_t kChamsInsideFn[4] = { 137u, 101u, 109u, 117u };
     uint8_t inside_fn  = want_chams ? kChamsInsideFn[g_apex.chams_style & 3] : 0u;
-    uint8_t outline_fn = want_glow  ? (uint8_t)(g_apex.glow_outline_fn > 0 ? g_apex.glow_outline_fn : 6) : 0u;
-    uint8_t radius     = want_glow  ? (uint8_t)(g_apex.glow_outline_radius > 0 ? g_apex.glow_outline_radius : 64) : 28u;
-    uint8_t raw_ctx    = want_chams ? (knocked ? 62u : (visible ? 63u : 64u))
-                                    : (knocked ? 62u : (visible ? 60u : 61u));
+    uint8_t outline_fn = want_glow  ? (uint8_t)(g_apex.glow_outline_fn > 6 ? g_apex.glow_outline_fn : 138u)
+                                    : (want_chams ? 138u : 0u);
+    uint8_t radius     = want_glow  ? (uint8_t)(g_apex.glow_outline_radius > 0 ? g_apex.glow_outline_radius : 64u)
+                                    : 32u;
+    uint8_t raw_ctx    = want_chams ? (knocked ? 58u : (visible ? 56u : 57u))
+                                    : (knocked ? 61u : (visible ? 59u : 60u));
     float hdr_mult     = want_chams ? 3.5f : 4.5f;
 
     uint8_t ctx = configure_highlight_slot(eboot_base, raw_ctx, inside_fn, outline_fn, radius,
@@ -783,41 +808,16 @@ static void render_radar_widget(uintptr_t eboot_base, uintptr_t local_player, in
         }
     }
 
-    // Draw Players + Cached NPCs on radar
-    uintptr_t list_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
-    int32_t total_pass = 128 + (g_apex.radar_show_npcs ? g_npc_slot_count : 0);
-    int32_t blips_drawn = 0;
-    for (int32_t pass_i = 0; pass_i < total_pass && blips_drawn < 32; ++pass_i) {
-        int32_t idx = (pass_i < 128) ? (pass_i + 1) : g_npc_slots[pass_i - 128];
-        ApexEntitySlot slot{};
-        if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot))) continue;
-        uintptr_t ent = slot.entityPtr;
-        if (!apex_is_valid_ptr((const void*)ent) || ent == local_player) continue;
-        bool is_npc = false;
-        if (!is_player_or_npc(ent, &is_npc)) continue;
-        if (is_npc && !g_apex.radar_show_npcs) continue;
-
-        uint8_t life = 1;
-        int32_t hp = 0, team = 0, bleed = 0;
-        apex_safe_read((const void*)(ent + APX_ENT_LIFE_STATE), &life, sizeof(life));
-        apex_safe_read((const void*)(ent + APX_ENT_HEALTH), &hp, sizeof(hp));
-        apex_safe_read((const void*)(ent + APX_ENT_TEAM), &team, sizeof(team));
-        apex_safe_read((const void*)(ent + APX_ENT_BLEEDOUT_STATE), &bleed, sizeof(bleed));
-        if (life != 0 || hp <= 0) continue;
-        bool is_ally = (!is_npc && team == local_team);
-        if (is_ally && !g_apex.esp_teammates) continue;
-
-        ApexVec3 org{};
-        if (!read_entity_origin(eboot_base, ent, org)) continue;
+    // Consume pre-collected Players + Cached NPCs from step_player_esp_and_glow (0 duplicate entity reads!)
+    for (int32_t i = 0; i < g_radar_player_count; ++i) {
         float px, py;
-        project_dot(org, px, py);
-        uint32_t col = is_ally ? 0xFF40D8FFu : (bleed > 0 ? 0xFF60A0FFu : (is_npc ? 0xFFFF9838u : 0xFF3E44FFu));
+        project_dot(g_radar_player_blips[i].org, px, py);
+        uint32_t col = g_radar_player_blips[i].col;
         apex_overlay_rect(px - 3.5f, py - 3.5f, 7.0f, 7.0f, 0xEE000000u, 1.0f, 1);
         apex_overlay_rect(px - 2.5f, py - 2.5f, 5.0f, 5.0f, col, 1.0f, 1);
         if (g_cached_radar_count < 64) {
             g_cached_radar_dots[g_cached_radar_count++] = CachedRadarDot{ px, py, col };
         }
-        blips_drawn++;
     }
 
     // Center Local Player marker (on top of blips)
@@ -826,47 +826,50 @@ static void render_radar_widget(uintptr_t eboot_base, uintptr_t local_player, in
 }
 
 static void step_spectator_and_hud(uintptr_t eboot_base, uintptr_t local_player, const ApexVec3& local_org) {
-    uint32_t local_idx = 0;
-    apex_safe_read((const void*)(local_player + APX_ENT_INDEX), &local_idx, sizeof(local_idx));
-    uintptr_t list_base  = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
-    uintptr_t names_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_PLAYER_NAMES_MAG : APX_RVA_PLAYER_NAMES);
+    static uint32_t s_spec_div = 0;
+    if ((s_spec_div++ % 10u) == 0u) {
+        uint32_t local_idx = 0;
+        apex_safe_read((const void*)(local_player + APX_ENT_INDEX), &local_idx, sizeof(local_idx));
+        uintptr_t list_base  = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
+        uintptr_t names_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_PLAYER_NAMES_MAG : APX_RVA_PLAYER_NAMES);
 
-    int32_t spec_count = 0;
-    for (int32_t idx = 1; idx <= 128; ++idx) {
-        ApexEntitySlot slot{};
-        if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot))) continue;
-        uintptr_t ent = slot.entityPtr;
-        if (!apex_is_valid_ptr((const void*)ent) || ent == local_player) continue;
+        int32_t spec_count = 0;
+        for (int32_t idx = 1; idx <= 128; ++idx) {
+            ApexEntitySlot slot{};
+            if (!apex_safe_read((const void*)(list_base + (size_t)idx * sizeof(ApexEntitySlot)), &slot, sizeof(slot))) continue;
+            uintptr_t ent = slot.entityPtr;
+            if (!apex_is_valid_ptr((const void*)ent) || ent == local_player) continue;
 
-        uint8_t life = 0;
-        int32_t obs_mode = 0;
-        uint32_t obs_target = 0;
-        apex_safe_read((const void*)(ent + APX_ENT_LIFE_STATE), &life, sizeof(life));
-        if (life == 0) continue;
-        apex_safe_read((const void*)(ent + APX_ENT_OBSERVER_MODE), &obs_mode, sizeof(obs_mode));
-        if (obs_mode <= 0) continue;
-        apex_safe_read((const void*)(ent + APX_ENT_OBSERVER_TARGET), &obs_target, sizeof(obs_target));
-        if ((obs_target & 0x3FFFu) != (local_idx & 0x3FFFu)) continue;
+            uint8_t life = 0;
+            int32_t obs_mode = 0;
+            uint32_t obs_target = 0;
+            apex_safe_read((const void*)(ent + APX_ENT_LIFE_STATE), &life, sizeof(life));
+            if (life == 0) continue;
+            apex_safe_read((const void*)(ent + APX_ENT_OBSERVER_MODE), &obs_mode, sizeof(obs_mode));
+            if (obs_mode <= 0) continue;
+            apex_safe_read((const void*)(ent + APX_ENT_OBSERVER_TARGET), &obs_target, sizeof(obs_target));
+            if ((obs_target & 0x3FFFu) != (local_idx & 0x3FFFu)) continue;
 
-        if (spec_count < 8) {
-            apex_safe_read((const void*)(names_base + (size_t)idx * 0x20u),
-                           g_apex_telem.spectator_names[spec_count], 31);
-            g_apex_telem.spectator_names[spec_count][31] = '\0';
-            if (!g_apex_telem.spectator_names[spec_count][0]) {
-                snprintf(g_apex_telem.spectator_names[spec_count], 32, "Spectator %d", idx);
+            if (spec_count < 8) {
+                apex_safe_read((const void*)(names_base + (size_t)idx * 0x20u),
+                               g_apex_telem.spectator_names[spec_count], 31);
+                g_apex_telem.spectator_names[spec_count][31] = '\0';
+                if (!g_apex_telem.spectator_names[spec_count][0]) {
+                    snprintf(g_apex_telem.spectator_names[spec_count], 32, "Spectator %d", idx);
+                }
             }
+            spec_count++;
         }
-        spec_count++;
-    }
 
-    g_apex_telem.spectator_count = spec_count;
-    g_apex_telem.spectated       = (spec_count > 0) ? 1 : 0;
+        g_apex_telem.spectator_count = spec_count;
+        g_apex_telem.spectated       = (spec_count > 0) ? 1 : 0;
 
-    if (g_apex_telem.spectated && !g_prev_spectated) {
-        apex_toast_push(0xFF3848FFu, g_apex.aim_auto_legit_spec
-            ? "SPECTATED (%d) - Auto Legit Aim" : "SPECTATED BY %d PLAYER(S)", spec_count);
+        if (g_apex_telem.spectated && !g_prev_spectated) {
+            apex_toast_push(0xFF3848FFu, g_apex.aim_auto_legit_spec
+                ? "SPECTATED (%d) - Auto Legit Aim" : "SPECTATED BY %d PLAYER(S)", spec_count);
+        }
+        g_prev_spectated = (g_apex_telem.spectated != 0);
     }
-    g_prev_spectated = (g_apex_telem.spectated != 0);
 
     if (g_apex.hud_world_coords) {
         char coords[96];
@@ -949,7 +952,8 @@ static void step_player_esp_and_glow(
         {4, 11}, {11, 12}, {12, 13},
         {4, 14}, {14, 15}, {15, 16}
     };
-    g_cached_esp_count = 0;
+    g_cached_esp_count   = 0;
+    g_radar_player_count = 0;
     for (int32_t pass_i = 0; pass_i < total_pass; ++pass_i) {
         int32_t idx = (pass_i < 128) ? (pass_i + 1) : g_npc_slots[pass_i - 128];
         ApexEntitySlot slot{};
@@ -987,8 +991,25 @@ static void step_player_esp_and_glow(
         apex_safe_read((const void*)(ent + APX_ENT_TEAM), &team, sizeof(team));
         apex_safe_read((const void*)(ent + APX_ENT_BLEEDOUT_STATE), &bleed, sizeof(bleed));
 
-        if (life != 0 || hp <= 0 || (is_npc && !g_apex.esp_npcs) ||
-            (!g_apex.esp_teammates && team == local_team && (!is_npc || local_team != 0))) {
+        if (life != 0 || hp <= 0) {
+            restore_glow_for_entity(ent);
+            continue;
+        }
+        bool is_ally = (!is_npc && team == local_team);
+        if (is_ally && !g_apex.esp_teammates) {
+            restore_glow_for_entity(ent);
+            continue;
+        }
+
+        ApexVec3 org{};
+        bool have_org = read_entity_origin(eboot_base, ent, org);
+        if (have_org && g_apex.radar_enabled && g_radar_player_count < 48 &&
+            (!is_npc || g_apex.radar_show_npcs)) {
+            uint32_t rcol = is_ally ? 0xFF40D8FFu : (bleed > 0 ? 0xFF60A0FFu : (is_npc ? 0xFFFF9838u : 0xFF3E44FFu));
+            g_radar_player_blips[g_radar_player_count++] = RadarPlayerBlip{ org, rcol };
+        }
+
+        if (is_npc && !g_apex.esp_npcs) {
             restore_glow_for_entity(ent);
             continue;
         }
@@ -996,12 +1017,10 @@ static void step_player_esp_and_glow(
         tracked++;
         apply_player_glow_and_chams(eboot_base, ent, true, bleed > 0);
 
-        if (!g_apex.esp_enabled || !view_proj) continue;
+        if (!g_apex.esp_enabled || !view_proj || !have_org) continue;
         if (g_apex.esp_ignore_knocked && bleed > 0) continue;
         if (esp_drawn >= esp_cap) continue;
 
-        ApexVec3 org{};
-        if (!read_entity_origin(eboot_base, ent, org)) continue;
         float dx = org.x - local_org.x, dy = org.y - local_org.y, dz = org.z - local_org.z;
         float dist_m = sqrtf(dx * dx + dy * dy + dz * dz) / 39.37f;
         if (dist_m > g_apex.esp_max_dist_m) continue;
@@ -1063,20 +1082,6 @@ static void step_player_esp_and_glow(
 
         int skel_ok_dbg = 0;
         if (!menu_lite && g_apex.esp_skeleton && dist_m <= fminf(g_apex.esp_max_dist_m, 220.0f)) {
-            static const char* const kSkelNames[17] = {
-                "def_c_head", "def_c_neckA", "def_c_spineC", "def_c_spineB", "def_c_hip",
-                "def_l_shoulder", "def_l_elbow", "def_l_wrist",
-                "def_r_shoulder", "def_r_elbow", "def_r_wrist",
-                "def_l_thigh", "def_l_knee", "def_l_ankle",
-                "def_r_thigh", "def_r_knee", "def_r_ankle"
-            };
-            static const char* const kSkelAlts[17] = {
-                "jx_c_head", "def_c_neckB", "jx_c_chest", "def_c_spineA", "def_c_pelvis",
-                "def_l_clav", "jx_l_elbow", "def_l_hand",
-                "def_r_clav", "jx_r_elbow", "def_r_hand",
-                "jx_l_hip", "jx_l_knee", "def_l_ball",
-                "jx_r_hip", "jx_r_knee", "def_r_ball"
-            };
             static const uint8_t kSkelPairs[16][2] = {
                 {0, 1}, {1, 2}, {2, 3}, {3, 4},
                 {1, 5}, {5, 6}, {6, 7},
@@ -1088,15 +1093,88 @@ static void step_player_esp_and_glow(
             ApexVec2 js[17]{};
             bool j_ok[17]{};
             int valid_bones = 0;
-            for (int bi = 0; bi < 17; ++bi) {
-                int32_t ridx = apex_lookup_bone_cached(eboot_base, ent, kSkelNames[bi]);
-                if (ridx < 0 && kSkelAlts[bi]) {
-                    ridx = apex_lookup_bone_cached(eboot_base, ent, kSkelAlts[bi]);
+
+            uintptr_t p_hdr = 0, hdr_inner = 0, bone_base = 0;
+            uint16_t num_bones = 0;
+            struct SkelModelIdxCache {
+                uintptr_t hdr_inner;
+                int16_t   idx[17];
+            };
+            static SkelModelIdxCache s_skel_cache[16]{};
+            static uint32_t          s_skel_wr = 0;
+
+            if (apex_safe_read((const void*)(ent + APX_ENT_STUDIO_HDR), &p_hdr, sizeof(p_hdr)) &&
+                apex_is_valid_ptr((const void*)p_hdr) &&
+                apex_safe_read((const void*)(p_hdr + 0x08u), &hdr_inner, sizeof(hdr_inner)) &&
+                apex_is_valid_ptr((const void*)hdr_inner) &&
+                apex_safe_read((const void*)(ent + APX_ENT_BONE_ARRAY), &bone_base, sizeof(bone_base)) &&
+                apex_is_valid_ptr((const void*)bone_base)) {
+                apex_safe_read((const void*)(hdr_inner + 0x74u), &num_bones, sizeof(num_bones));
+                int16_t* b_indices = nullptr;
+                for (int ci = 0; ci < 16; ++ci) {
+                    if (s_skel_cache[ci].hdr_inner == hdr_inner) {
+                        b_indices = s_skel_cache[ci].idx;
+                        break;
+                    }
                 }
-                if (ridx >= 0 && apex_get_entity_bone_world(eboot_base, ent, &org, ridx, &jw[bi]) &&
-                    world_to_screen(view_proj, jw[bi], js[bi])) {
-                    j_ok[bi] = true;
-                    valid_bones++;
+                if (!b_indices) {
+                    static const char* const kSkelNames[17] = {
+                        "def_c_head", "def_c_neckA", "def_c_spineC", "def_c_spineB", "def_c_hip",
+                        "def_l_shoulder", "def_l_elbow", "def_l_wrist",
+                        "def_r_shoulder", "def_r_elbow", "def_r_wrist",
+                        "def_l_thigh", "def_l_knee", "def_l_ankle",
+                        "def_r_thigh", "def_r_knee", "def_r_ankle"
+                    };
+                    static const char* const kSkelAlts[17] = {
+                        "jx_c_head", "def_c_neckB", "jx_c_chest", "def_c_spineA", "def_c_pelvis",
+                        "def_l_clav", "jx_l_elbow", "def_l_hand",
+                        "def_r_clav", "jx_r_elbow", "def_r_hand",
+                        "jx_l_hip", "jx_l_knee", "def_l_ball",
+                        "jx_r_hip", "jx_r_knee", "def_r_ball"
+                    };
+                    SkelModelIdxCache& slot = s_skel_cache[s_skel_wr++ & 15u];
+                    slot.hdr_inner = hdr_inner;
+                    for (int bi = 0; bi < 17; ++bi) {
+                        int32_t ridx = apex_lookup_bone_cached(eboot_base, ent, kSkelNames[bi]);
+                        if (ridx < 0 && kSkelAlts[bi]) ridx = apex_lookup_bone_cached(eboot_base, ent, kSkelAlts[bi]);
+                        slot.idx[bi] = (int16_t)ridx;
+                    }
+                    b_indices = slot.idx;
+                }
+
+                ApexVec3 origin_root = org;
+                uintptr_t vt = 0;
+                if (apex_safe_read((const void*)ent, &vt, sizeof(vt)) &&
+                    apex_is_valid_ptr((const void*)vt) && (vt & 7u) == 0u && vt >= eboot_base) {
+                    uintptr_t fn_addr = 0;
+                    if (apex_safe_read((const void*)(vt + 0x1F0u), &fn_addr, sizeof(fn_addr)) &&
+                        apex_is_exec_ptr(fn_addr, eboot_base)) {
+                        typedef const ApexVec3* (*get_broot_t)(uintptr_t);
+                        const ApexVec3* p = reinterpret_cast<get_broot_t>(fn_addr)(ent);
+                        ApexVec3 tmp{};
+                        if (p && apex_safe_read(p, &tmp, sizeof(tmp)) &&
+                            apex_is_finite_f32(tmp.x) && apex_is_finite_f32(tmp.y) && apex_is_finite_f32(tmp.z)) {
+                            origin_root = tmp;
+                        }
+                    }
+                }
+
+                for (int bi = 0; bi < 17; ++bi) {
+                    int32_t ridx = b_indices[bi];
+                    if (ridx < 0 || ridx >= 512 || (num_bones > 0 && ridx >= (int32_t)num_bones)) continue;
+                    ApexMatrix3x4 mat{};
+                    if (!apex_safe_read((const void*)(bone_base + (size_t)ridx * 0x30u), &mat, sizeof(mat))) continue;
+                    if (!apex_is_finite_f32(mat.m[0][3]) || !apex_is_finite_f32(mat.m[1][3]) || !apex_is_finite_f32(mat.m[2][3]) ||
+                        fabsf(mat.m[0][3]) > 512.0f || fabsf(mat.m[1][3]) > 512.0f || fabsf(mat.m[2][3]) > 512.0f) {
+                        continue;
+                    }
+                    jw[bi].x = origin_root.x + mat.m[0][3];
+                    jw[bi].y = origin_root.y + mat.m[1][3];
+                    jw[bi].z = origin_root.z + mat.m[2][3];
+                    if (world_to_screen(view_proj, jw[bi], js[bi])) {
+                        j_ok[bi] = true;
+                        valid_bones++;
+                    }
                 }
             }
             skel_ok_dbg = valid_bones;
@@ -1333,7 +1411,12 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
 
     uintptr_t list_base = eboot_base + (g_apex_telem.mag_bias_active ? APX_RVA_ENTITY_LIST_MAG : APX_RVA_ENTITY_LIST);
 
-    // Light staggered discovery sweep (0 sync freeze; skips already-cached slots before signifier read)
+    float max_dist_m = apex_clamp_f32(g_apex.loot_max_dist_m, 15.0f, 300.0f);
+    float max_units  = max_dist_m * 39.37f;
+    float max_d2     = max_units * max_units;
+    float keep_d2    = max_d2 * 2.25f;
+
+    // Light staggered discovery sweep (0 sync freeze; skips already-cached & distant slots cleanly)
     g_loot_sweep_div++;
     bool do_sweep = (g_loot_slot_count < 16) || ((g_loot_sweep_div & 1u) == 0u);
     if (g_apex.menu_open && g_loot_slot_count > 0) do_sweep = ((g_loot_sweep_div & 3u) == 0u);
@@ -1357,6 +1440,10 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
                 bool is_loot = (strcmp(sig, "prop_survival") == 0);
                 bool is_dbox = (!is_loot && strcmp(sig, "prop_death_box") == 0);
                 if (!is_loot && !is_dbox) continue;
+                ApexVec3 sorg{};
+                if (!read_entity_origin(eboot_base, chunk[j].entityPtr, sorg)) continue;
+                float sdx = sorg.x - local_org.x, sdy = sorg.y - local_org.y, sdz = sorg.z - local_org.z;
+                if ((sdx * sdx + sdy * sdy + sdz * sdz) > keep_d2) continue;
                 g_loot_slot_marked[sidx] = 1;
                 g_loot_slots[g_loot_slot_count]      = sidx;
                 g_loot_slot_ptrs[g_loot_slot_count]  = chunk[j].entityPtr;
@@ -1367,7 +1454,7 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
         g_loot_scan_cursor = 129 + ((sweep_end - 129) % (12288 - 129 + 1));
     }
 
-    // Pre-configure rarity HighlightSettings slots (20..24) when Item Glow is ON
+    // Pre-configure rarity HighlightSettings slots (20..24) when Item Glow is ON (No-LOS 137/138)
     uint8_t loot_ctx[5]{};
     if (g_apex.loot_glow_no_los) {
         static const float kRarityRgb[5][3] = {
@@ -1378,14 +1465,11 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
             { 1.00f, 0.24f, 0.24f }
         };
         for (int r = 0; r < 5; ++r) {
-            loot_ctx[r] = configure_highlight_slot(eboot_base, (uint8_t)(20 + r), 101u, 6u, 48u,
+            loot_ctx[r] = configure_highlight_slot(eboot_base, (uint8_t)(20 + r), 137u, 138u, 48u,
                                                    kRarityRgb[r][0], kRarityRgb[r][1], kRarityRgb[r][2], 3.2f);
         }
     }
 
-    float max_dist_m = apex_clamp_f32(g_apex.loot_max_dist_m, 15.0f, 300.0f);
-    float max_units  = max_dist_m * 39.37f;
-    float max_d2     = max_units * max_units;
     int32_t max_labels = g_apex.menu_open ? 6 : 14;
 
     struct LootTagCand {
@@ -1399,7 +1483,6 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
     LootTagCand cands[16]{};
     int32_t cand_count = 0;
     int32_t tracked = 0;
-    bool periodic_recheck = ((g_loot_sweep_div & 15u) == 0u);
 
     auto remove_loot_idx = [&](int32_t k) {
         g_loot_slot_marked[g_loot_slots[k]] = 0;
@@ -1421,8 +1504,8 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
         }
         uintptr_t ent = slot.entityPtr;
 
-        // Validate signifier only when entity pointer changes or on periodic check (saves ~250 safe_reads/tick!)
-        if (ent != g_loot_slot_ptrs[k] || periodic_recheck) {
+        // Validate signifier & entity validity cleanly (per-frame VM cache keeps this near-zero cost!)
+        {
             char sig[24]{};
             if (!read_entity_signifier(ent, sig, sizeof(sig))) {
                 remove_loot_idx(k--);
@@ -1440,11 +1523,15 @@ static void step_loot_esp(uintptr_t eboot_base, const ApexVec3& local_org, const
         bool is_dbox = (g_loot_slot_dbox[k] != 0);
         bool is_loot = !is_dbox;
 
-        // Fast squared-distance cull BEFORE reading script_int / DataTable / W2S
+        // Fast squared-distance cull & far eviction BEFORE reading script_int / DataTable / W2S
         ApexVec3 org{};
         if (!read_entity_origin(eboot_base, ent, org)) continue;
         float dx = org.x - local_org.x, dy = org.y - local_org.y, dz = org.z - local_org.z;
         float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > keep_d2) {
+            remove_loot_idx(k--);
+            continue;
+        }
         if (d2 > max_d2) continue;
         float dist_m = sqrtf(d2) / 39.37f;
 
@@ -1608,6 +1695,30 @@ int apex_resolve_runtime_apis(void) {
     return p_sceKernelVirtualQuery ? 0 : -1;
 }
 
+struct FrameVmRegion {
+    uintptr_t start;
+    uintptr_t end;
+    int32_t   prot;
+};
+static FrameVmRegion g_vm_rd_cache[32]{};
+static uint32_t      g_vm_rd_wr = 0;
+static FrameVmRegion g_vm_wr_cache[16]{};
+static uint32_t      g_vm_wr_wr = 0;
+static FrameVmRegion g_vm_ex_cache[16]{};
+static uint32_t      g_vm_ex_wr = 0;
+
+void apex_safe_cache_begin_frame(void) {
+    memset(g_vm_rd_cache, 0, sizeof(g_vm_rd_cache));
+    memset(g_vm_wr_cache, 0, sizeof(g_vm_wr_cache));
+}
+
+void apex_features_invalidate_loot_cache(void) {
+    g_cached_loot_count = 0;
+    g_radar_loot_count  = 0;
+    g_last_sim_flip     = ~0ULL;
+    g_last_sim_us       = 0;
+}
+
 bool apex_is_valid_ptr(const void* p) {
     uintptr_t a = (uintptr_t)p;
     return a >= 0x10000ull && a < 0x800000000000ull;
@@ -1616,11 +1727,19 @@ bool apex_is_valid_ptr(const void* p) {
 bool apex_safe_read(const void* src, void* dst, size_t size) {
     uintptr_t a = (uintptr_t)src;
     if (!apex_is_valid_ptr(src) || !dst || size == 0 || a > (0x800000000000ull - size)) return false;
+    uintptr_t a_end = a + size;
+    for (int i = 0; i < 32; ++i) {
+        if (g_vm_rd_cache[i].start && a >= g_vm_rd_cache[i].start && a_end <= g_vm_rd_cache[i].end) {
+            memcpy(dst, src, size);
+            return true;
+        }
+    }
     if (!p_sceKernelVirtualQuery) return false;
     ApexVirtualQueryInfo info{};
     if (p_sceKernelVirtualQuery(src, 0, &info, sizeof(info)) != 0) return false;
     if ((info.protection & 1) == 0) return false;
-    if (a < info.start || a + size > info.end) return false;
+    if (a < info.start || a_end > info.end) return false;
+    g_vm_rd_cache[g_vm_rd_wr++ & 31u] = FrameVmRegion{ info.start, info.end, info.protection };
     memcpy(dst, src, size);
     return true;
 }
@@ -1628,11 +1747,19 @@ bool apex_safe_read(const void* src, void* dst, size_t size) {
 bool apex_safe_write_rw(void* dst, const void* src, size_t size) {
     uintptr_t a = (uintptr_t)dst;
     if (!apex_is_valid_ptr(dst) || !src || size == 0 || a > (0x800000000000ull - size)) return false;
+    uintptr_t a_end = a + size;
+    for (int i = 0; i < 16; ++i) {
+        if (g_vm_wr_cache[i].start && a >= g_vm_wr_cache[i].start && a_end <= g_vm_wr_cache[i].end) {
+            memcpy(dst, src, size);
+            return true;
+        }
+    }
     if (!p_sceKernelVirtualQuery) return false;
     ApexVirtualQueryInfo info{};
     if (p_sceKernelVirtualQuery(dst, 0, &info, sizeof(info)) != 0) return false;
     if ((info.protection & 3) != 3) return false;
-    if (a < info.start || a + size > info.end) return false;
+    if (a < info.start || a_end > info.end) return false;
+    g_vm_wr_cache[g_vm_wr_wr++ & 15u] = FrameVmRegion{ info.start, info.end, info.protection };
     memcpy(dst, src, size);
     return true;
 }
@@ -2003,7 +2130,11 @@ void apex_restore_all_game_state(void) {
     g_apex.fps_unlock_enabled  = 0;
     g_apex.fps_boost_enabled   = 0;
     g_apex.name_spoof_enabled  = 0;
-    apex_apply_scene_and_cosmetics_now();
+    static uint64_t s_last_cvar_us = 0;
+    if (now_us >= s_last_cvar_us + 250000ULL) {
+        s_last_cvar_us = now_us;
+        apex_apply_scene_and_cosmetics_now();
+    }
 
     if (g_name_captured && apex_is_valid_ptr((const void*)g_apex_telem.eboot_base)) {
         uintptr_t names_base = g_apex_telem.eboot_base +
@@ -2300,7 +2431,11 @@ void apex_features_tick(uint64_t now_us, uint32_t held_pad_mask) {
         }
     }
 
-    apex_apply_scene_and_cosmetics_now();
+    static uint64_t s_last_cvar_us = 0;
+    if (now_us >= s_last_cvar_us + 250000ULL) {
+        s_last_cvar_us = now_us;
+        apex_apply_scene_and_cosmetics_now();
+    }
 }
 
 int apex_http_start_or_poll(uint64_t now_us) {
@@ -2392,10 +2527,19 @@ void apex_http_stop(void) {
 
 bool apex_is_exec_ptr(uintptr_t addr, uintptr_t eboot_base) {
     if (!apex_is_valid_ptr((const void*)addr) || addr < eboot_base) return false;
+    for (int i = 0; i < 16; ++i) {
+        if (g_vm_ex_cache[i].start && addr >= g_vm_ex_cache[i].start && addr < g_vm_ex_cache[i].end) {
+            return (g_vm_ex_cache[i].prot & 4) != 0;
+        }
+    }
     if (!p_sceKernelVirtualQuery) return false;
     ApexVirtualQueryInfo info{};
     if (p_sceKernelVirtualQuery((const void*)addr, 0, &info, sizeof(info)) != 0) return false;
-    return (info.protection & 4) != 0;
+    if ((info.protection & 4) != 0) {
+        g_vm_ex_cache[g_vm_ex_wr++ & 15u] = FrameVmRegion{ info.start, info.end, info.protection };
+        return true;
+    }
+    return false;
 }
 
 bool apex_get_entity_origin(uintptr_t eboot_base, uintptr_t ent, ApexVec3* out_org) {
