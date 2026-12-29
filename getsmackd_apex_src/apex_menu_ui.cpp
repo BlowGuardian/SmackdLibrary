@@ -447,6 +447,7 @@ static void draw_overlay_toasts(uint64_t now_us) {
 
 static void draw_crosshair_cursor(ImDrawList* dl, float mx, float my, bool down, float s) {
     if (!dl) return;
+    dl->AddDrawCmd();
     float cx  = floorf(mx + 0.5f);
     float cy  = floorf(my + 0.5f);
     float arm = floorf(((down ? 7.0f : 9.0f) * s) + 0.5f);
@@ -482,10 +483,11 @@ static void draw_esp_preview(ImDrawList* dl, float x0, float y0, float x1, float
     static float s_phase = 0.0f;
     s_phase += 0.04f;
     if (s_phase > 62.83185f) s_phase -= 62.83185f;
-    float r = 7.0f * s;
+    float s_pad = 0.0f;
+    (void)s_pad;
 
-    draw_ui_rect_filled(dl, x0, y0, x1, y1, IM_COL32(17, 19, 25, 255), r);
-    draw_rect_outline(dl, x0, y0, x1, y1, IM_COL32(46, 52, 68, 255), 1.0f, r, false);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(17, 19, 25, 255));
+    draw_rect_outline(dl, x0, y0, x1, y1, IM_COL32(46, 52, 68, 255), 1.0f, 0.0f, true);
 
     ImU32 esp_col = g_apex.esp_rainbow
         ? IM_COL32((int)((sinf(s_phase) * 0.5f + 0.5f) * 255.0f),

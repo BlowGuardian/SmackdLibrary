@@ -395,7 +395,7 @@ struct VguiSurfaceApi {
 };
 
 static inline void vgui_set_tex(VguiSurfaceApi* api, int32_t tid) {
-    if (api->cached_tex != tid && api->set_tex) {
+    if (api->set_tex && tid > 0) {
         api->cached_tex = tid;
         api->set_tex(api->surf, tid);
     }
@@ -413,15 +413,14 @@ struct VguiTextRun {
 };
 
 static inline void vgui_set_color(VguiSurfaceApi* api, uint32_t col_abgr) {
-    if (!api->has_col || api->cached_col != col_abgr) {
-        api->cached_col = col_abgr;
-        api->has_col = 1;
-        api->set_color(api->surf,
-            (int)(col_abgr & 0xFFu),
-            (int)((col_abgr >> 8) & 0xFFu),
-            (int)((col_abgr >> 16) & 0xFFu),
-            (int)((col_abgr >> 24) & 0xFFu));
-    }
+    if (!api->set_color) return;
+    api->cached_col = col_abgr;
+    api->has_col = 1;
+    api->set_color(api->surf,
+        (int)(col_abgr & 0xFFu),
+        (int)((col_abgr >> 8) & 0xFFu),
+        (int)((col_abgr >> 16) & 0xFFu),
+        (int)((col_abgr >> 24) & 0xFFu));
 }
 
 static inline void vgui_fill_rect(VguiSurfaceApi* api, int x0, int y0, int x1, int y1, uint32_t col_abgr) {
@@ -790,12 +789,21 @@ static void vgui_draw_rounded_shape(VguiSurfaceApi* api, const VguiShapeCmd& s) 
     }
 }
 
-static bool vgui_draw_textured_glyph_tex(
+struct VguiPendingGlyph {
+    int16_t  x0, y0, x1, y1;
+    uint32_t col_abgr;
+    uint8_t  tidx;
+};
+
+static constexpr int VGUI_GLYPH_BATCH_CAP = 1024;
+
+static bool vgui_enqueue_textured_glyph(
     VguiSurfaceApi* api,
     int cx0, int cy0, int cx1, int cy1,
     float qx0, float qy0, float qx1, float qy1,
     float qu0, float qv0, float qu1, float qv1,
-    uint32_t col_abgr) {
+    uint32_t col_abgr,
+    VguiPendingGlyph* batch, int* batch_count) {
     uint8_t base_a = (uint8_t)((col_abgr >> 24) & 0xFFu);
     if (base_a < 8u) return true;
     if (!g_tex_ready || !api->set_tex || !api->tex_rect) return false;
@@ -811,8 +819,16 @@ static bool vgui_draw_textured_glyph_tex(
     int qh  = (int)floorf((qy1 - qy0) + 0.5f); if (qh < 1) qh = (int)ge.gh;
     int ix1 = ix0 + qw, iy1 = iy0 + qh;
     if (ix1 <= cx0 || ix0 >= cx1 || iy1 <= cy0 || iy0 >= cy1) return true;
-    if (api->texts_drawn >= VGUI_MAX_TEXTS_PER_FRAME) return true;
-    if (api->tex_glyphs_drawn >= 780u && api->colored_text) return false;
+    if (api->texts_drawn + (uint32_t)*batch_count >= VGUI_MAX_TEXTS_PER_FRAME) return true;
+    if (api->tex_glyphs_drawn + (uint32_t)*batch_count >= 2048u && api->colored_text) return false;
+
+    if (batch && batch_count && *batch_count < VGUI_GLYPH_BATCH_CAP) {
+        batch[(*batch_count)++] = VguiPendingGlyph{
+            (int16_t)ix0, (int16_t)iy0, (int16_t)ix1, (int16_t)iy1,
+            col_abgr, (uint8_t)tidx
+        };
+        return true;
+    }
 
     vgui_set_color(api, col_abgr);
     vgui_set_tex(api, g_tex_glyphs[tidx]);
@@ -820,6 +836,32 @@ static bool vgui_draw_textured_glyph_tex(
     api->texts_drawn++;
     api->tex_glyphs_drawn++;
     return true;
+}
+
+static void vgui_flush_glyph_buckets(VguiSurfaceApi* api, const VguiPendingGlyph* glyphs, int count) {
+    if (count <= 0 || !api->set_tex || !api->tex_rect) return;
+    int16_t head[96];
+    int16_t next[VGUI_GLYPH_BATCH_CAP];
+    for (int i = 0; i < 96; ++i) head[i] = -1;
+    for (int i = count - 1; i >= 0; --i) {
+        uint8_t t = glyphs[i].tidx;
+        next[i] = head[t];
+        head[t] = (int16_t)i;
+    }
+    for (int t = 1; t < 95; ++t) {
+        int idx = head[t];
+        if (idx < 0 || g_tex_glyphs[t] <= 0) continue;
+        vgui_set_tex(api, g_tex_glyphs[t]);
+        while (idx >= 0) {
+            const VguiPendingGlyph& g = glyphs[idx];
+            vgui_set_color(api, g.col_abgr);
+            api->tex_rect(api->surf, (int)g.x0, (int)g.y0, (int)g.x1, (int)g.y1);
+            api->texts_drawn++;
+            api->tex_glyphs_drawn++;
+            idx = next[idx];
+        }
+    }
+    api->cached_tex = -1;
 }
 
 static void vgui_shape_noop_cb(const ImDrawList*, const ImDrawCmd*) {}
@@ -1069,9 +1111,16 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
         uint32_t list_text_cap   = is_bg ? (list_text_start + bg_text_budget) : VGUI_MAX_TEXTS_PER_FRAME;
         if (list_rect_cap > VGUI_MAX_RECTS_PER_FRAME) list_rect_cap = VGUI_MAX_RECTS_PER_FRAME;
         if (list_text_cap > VGUI_MAX_TEXTS_PER_FRAME) list_text_cap = VGUI_MAX_TEXTS_PER_FRAME;
+        VguiPendingGlyph glyph_batch[VGUI_GLYPH_BATCH_CAP];
+        int              glyph_batch_count = 0;
+
         for (int cmd_i = 0; cmd_i < cl->CmdBuffer.Size; ++cmd_i) {
             const ImDrawCmd& cmd = cl->CmdBuffer[cmd_i];
             if (cmd.UserCallback) {
+                if (glyph_batch_count > 0) {
+                    vgui_flush_glyph_buckets(&api, glyph_batch, glyph_batch_count);
+                    glyph_batch_count = 0;
+                }
                 vgui_flush_text_run(&api, &run);
                 if (cmd.UserCallback == vgui_shape_noop_cb) {
                     uintptr_t raw = (uintptr_t)cmd.UserCallbackData;
@@ -1113,14 +1162,19 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                                 int ry1 = (int)ceilf (qy1 - 0.25f); if (ry1 > cy1) ry1 = cy1;
                                 vgui_fill_rect(&api, rx0, ry0, rx1, ry1, v0.col);
                             }
-                        } else if (api.texts_drawn < list_text_cap) {
+                        } else if (api.texts_drawn + (uint32_t)glyph_batch_count < list_text_cap) {
                             // World/ESP/Loot (is_bg) always batch via native colored_text (0 SetTexture switches!)
                             if ((is_bg || g_active_font == APEX_FONT_SYSTEM) && fn_text) {
                                 vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
-                            } else if (vgui_draw_textured_glyph_tex(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col)) {
-                                // Drawn with cached glyph texture
-                            } else if (fn_text) {
-                                vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
+                            } else {
+                                if (glyph_batch_count >= VGUI_GLYPH_BATCH_CAP) {
+                                    vgui_flush_glyph_buckets(&api, glyph_batch, glyph_batch_count);
+                                    glyph_batch_count = 0;
+                                }
+                                if (!vgui_enqueue_textured_glyph(&api, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1,
+                                                                 v0.col, glyph_batch, &glyph_batch_count) && fn_text) {
+                                    vgui_push_glyph_quad(&api, &run, cx0, cy0, cx1, cy1, qx0, qy0, qx1, qy1, qu0, qv0, qu1, qv1, v0.col);
+                                }
                             }
                         }
                         idx += 6;
@@ -1136,6 +1190,10 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
                 }
                 idx += 3;
             }
+            if (glyph_batch_count > 0) {
+                vgui_flush_glyph_buckets(&api, glyph_batch, glyph_batch_count);
+                glyph_batch_count = 0;
+            }
             vgui_flush_text_run(&api, &run);
         }
         // Flush deferred DrawColoredText right after BackgroundDrawList so world Loot/ESP text always sits UNDER the menu!
@@ -1143,6 +1201,7 @@ void apex_bridge_end_frame_vgui(uintptr_t eboot_base, void* surf, uint16_t defau
             if (apex_is_valid_ptr((const void*)fn_flush)) {
                 fn_flush(surf);
             }
+            if (api.set_color) api.set_color(surf, 255, 255, 255, 255);
             api.has_col = 0;
             api.cached_tex = -1;
         }
