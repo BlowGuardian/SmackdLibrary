@@ -225,8 +225,19 @@ bool           g_notif_hooked = false;
 bool           g_pad_hooked   = false;
 bool           g_combo_held   = false;
 
+bool IsSystemJsonNotification(const char* msg) {
+    if (!msg || !msg[0]) return true;
+    const char* p = msg;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (*p == '\0') return true;
+    if (*p == '{' || *p == '[') return true;
+    if (strstr(p, "\"extraData\"") != nullptr) return true;
+    if (strstr(p, "\"RequestShare\"") != nullptr) return true;
+    return false;
+}
+
 int32_t Hook_SendNotificationRequest(int32_t device, OrbisNotificationRequest* req, size_t size, int32_t blocking) {
-    if (req && req->message[0] && EnsureQueue()) {
+    if (req && req->message[0] && !IsSystemJsonNotification(req->message) && EnsureQueue()) {
         uint32_t idx = __atomic_load_n(&g_queue_map->write_idx, __ATOMIC_ACQUIRE);
         SmkdNotifySlot& s = g_queue_map->slots[idx % SMKD_QUEUE_CAP];
         s.title[0] = '\0';

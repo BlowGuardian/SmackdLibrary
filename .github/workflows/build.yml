@@ -347,8 +347,8 @@ jobs:
         with:
           name: SmackdThemes-pkg
           path: |
-            dist/SmackdThemes_v01.05.pkg
-            dist/SmackdThemes_v01.05.pkg.sha256
+            dist/SmackdThemes_v01.06.pkg
+            dist/SmackdThemes_v01.06.pkg.sha256
             smackdthemeshell/build/SmackdThemeShell.prx
             smackdthemehook/build/SmackdThemeHook.prx
             thememanager/updater/updater.elf

@@ -1,5 +1,5 @@
 // thememanager/main.cpp
-// C++17 / #GetSmackd Xbox 360 & NiNJA Stealth Studio (SMKD00005 v01.05) / PS4
+// C++17 / #GetSmackd Xbox 360 & NiNJA Stealth Studio (SMKD00005 v01.06) / PS4
 #include "theme_config.hpp"
 #include "update.hpp"
 #include "canvas.hpp"

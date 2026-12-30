@@ -1352,30 +1352,34 @@ bool ReadTrophyDbStats(const std::string& dbPath, Ps4AccountStats& out) {
 
     uint32_t titleRoot = 0;
     std::string createSql;
-    for (const auto& r : masterRows) {
-        if (r.size() >= 5 && r[0].strVal == "table" && r[1].strVal == "tbl_trophy_title") {
-            titleRoot = static_cast<uint32_t>(r[3].intVal);
-            createSql = r[4].strVal;
-            break;
+    for (const char* tblName : {"tbl_trophy_title", "user_title_map"}) {
+        for (const auto& r : masterRows) {
+            if (r.size() >= 5 && r[0].strVal == "table" && r[1].strVal == tblName) {
+                titleRoot = static_cast<uint32_t>(r[3].intVal);
+                createSql = r[4].strVal;
+                break;
+            }
         }
+        if (titleRoot != 0) break;
     }
     if (titleRoot == 0 || createSql.empty()) return false;
 
     const std::vector<std::string> colNames = ParseCreateTableColumns(createSql);
-    auto findCol = [&](const char* pref, const char* alt) -> int {
-        for (size_t i = 0; i < colNames.size(); ++i) {
-            if (colNames[i] == pref) return static_cast<int>(i);
-        }
-        for (size_t i = 0; i < colNames.size(); ++i) {
-            if (colNames[i] == alt) return static_cast<int>(i);
+    auto findCol = [&](const char* c0, const char* c1, const char* c2, const char* c3) -> int {
+        const char* cands[4] = {c0, c1, c2, c3};
+        for (const char* cand : cands) {
+            if (!cand) continue;
+            for (size_t i = 0; i < colNames.size(); ++i) {
+                if (colNames[i] == cand) return static_cast<int>(i);
+            }
         }
         return -1;
     };
 
-    const int iPlat   = findCol("unlocked_platinum", "platinum");
-    const int iGold   = findCol("unlocked_gold",     "gold");
-    const int iSilver = findCol("unlocked_silver",   "silver");
-    const int iBronze = findCol("unlocked_bronze",   "bronze");
+    const int iPlat   = findCol("unlocked_platinum", "unlocked_platinum_num", "platinum", "platinum_num");
+    const int iGold   = findCol("unlocked_gold",     "unlocked_gold_num",     "gold",     "gold_num");
+    const int iSilver = findCol("unlocked_silver",   "unlocked_silver_num",   "silver",   "silver_num");
+    const int iBronze = findCol("unlocked_bronze",   "unlocked_bronze_num",   "bronze",   "bronze_num");
     if (iPlat < 0 && iGold < 0 && iSilver < 0 && iBronze < 0) return false;
 
     std::vector<std::vector<SqlField>> titleRows;
@@ -1475,12 +1479,24 @@ std::vector<Ps4AccountStats> ScanLocalPs4Accounts(const ThemePaths& paths, bool 
         if (acc.userName.empty()) {
             acc.userName = "User_" + acc.userHex;
         }
-        const std::string dbPath = paths.homeRoot + "/" + acc.userHex + "/trophy/db/trophy_local.db";
-        ReadTrophyDbStats(dbPath, acc);
+        const std::string localDbPath = paths.homeRoot + "/" + acc.userHex + "/trophy/db/trophy_local.db";
+        const std::string netDbPath   = paths.homeRoot + "/" + acc.userHex + "/trophy/db/trophy_net.db";
+        Ps4AccountStats localStats = acc;
+        Ps4AccountStats netStats   = acc;
+        const bool okLocal = ReadTrophyDbStats(localDbPath, localStats);
+        const bool okNet   = ReadTrophyDbStats(netDbPath, netStats);
+        if (okLocal && okNet) {
+            acc = (netStats.totalTrophies >= localStats.totalTrophies) ? netStats : localStats;
+        } else if (okNet) {
+            acc = netStats;
+        } else if (okLocal) {
+            acc = localStats;
+        }
     }
 
     std::sort(accounts.begin(), accounts.end(), [](const Ps4AccountStats& a, const Ps4AccountStats& b) {
         if (a.isForeground != b.isForeground) return a.isForeground;
+        if (a.gamerscore != b.gamerscore) return a.gamerscore > b.gamerscore;
         return a.userId < b.userId;
     });
 

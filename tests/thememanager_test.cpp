@@ -169,8 +169,8 @@ std::vector<uint8_t> MakeTrophyTitleRecord(int plat, int gold, int silver, int b
     return rec;
 }
 
-// Builds a genuine 2-page 1024-byte/page SQLite3 database with tbl_trophy_title
-std::string BuildTestTrophyDb() {
+// Builds a genuine 2-page 1024-byte/page SQLite3 database with tbl_trophy_title or user_title_map
+std::string BuildTestTrophyDb(bool netSchema = false) {
     constexpr uint32_t kPg = 1024;
     std::string db(kPg * 2, '\0');
     auto* p1 = reinterpret_cast<uint8_t*>(&db[0]);
@@ -181,9 +181,11 @@ std::string BuildTestTrophyDb() {
     p1[21] = 64; p1[22] = 32; p1[23] = 32;
     WriteBe32(p1 + 28, 2); // page count
 
-    const std::string sql =
-        "CREATE TABLE tbl_trophy_title (unlocked_platinum INTEGER, unlocked_gold INTEGER, unlocked_silver INTEGER, unlocked_bronze INTEGER)";
-    auto r1 = MakeMasterRecord("tbl_trophy_title", 2, sql);
+    const std::string tblName = netSchema ? "user_title_map" : "tbl_trophy_title";
+    const std::string sql = netSchema
+        ? "CREATE TABLE user_title_map (user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, title_id INTEGER NOT NULL REFERENCES titles(id) ON DELETE CASCADE, progress INTEGER NOT NULL DEFAULT 0, unlocked_trophy_num INTEGER NOT NULL DEFAULT 0, unlocked_platinum_num INTEGER NOT NULL DEFAULT 0, unlocked_gold_num INTEGER NOT NULL DEFAULT 0, unlocked_silver_num INTEGER NOT NULL DEFAULT 0, unlocked_bronze_num INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id, title_id))"
+        : "CREATE TABLE tbl_trophy_title (unlocked_platinum INTEGER, unlocked_gold INTEGER, unlocked_silver INTEGER, unlocked_bronze INTEGER)";
+    auto r1 = MakeMasterRecord(tblName, 2, sql);
     std::vector<uint8_t> cell1;
     PushVarint(cell1, r1.size());
     PushVarint(cell1, 1); // rowid
@@ -198,8 +200,20 @@ std::string BuildTestTrophyDb() {
 
     // Page 2: two trophy title rows: (1, 3, 8, 20) and (0, 2, 4, 10)
     auto* p2 = reinterpret_cast<uint8_t*>(&db[kPg]);
-    auto rowA = MakeTrophyTitleRecord(1, 3, 8, 20);
-    auto rowB = MakeTrophyTitleRecord(0, 2, 4, 10);
+    auto makeNetRow = [](int plat, int gold, int silver, int bronze) {
+        std::vector<uint8_t> rec = {9, 1, 1, 1, 1, 1, 1, 1, 1};
+        rec.push_back(1);
+        rec.push_back(1);
+        rec.push_back(50);
+        rec.push_back(static_cast<uint8_t>(plat + gold + silver + bronze));
+        rec.push_back(static_cast<uint8_t>(plat));
+        rec.push_back(static_cast<uint8_t>(gold));
+        rec.push_back(static_cast<uint8_t>(silver));
+        rec.push_back(static_cast<uint8_t>(bronze));
+        return rec;
+    };
+    auto rowA = netSchema ? makeNetRow(1, 3, 8, 20) : MakeTrophyTitleRecord(1, 3, 8, 20);
+    auto rowB = netSchema ? makeNetRow(0, 2, 4, 10) : MakeTrophyTitleRecord(0, 2, 4, 10);
     std::vector<uint8_t> cA, cB;
     PushVarint(cA, rowA.size()); PushVarint(cA, 1); cA.insert(cA.end(), rowA.begin(), rowA.end());
     PushVarint(cB, rowB.size()); PushVarint(cB, 2); cB.insert(cB.end(), rowB.begin(), rowB.end());
@@ -309,11 +323,16 @@ void TestTrophyDbAndPs4Accounts(const ThemePaths& paths) {
     const std::string userDir = paths.homeRoot + "/10000000";
     EnsureDirectoryTree(userDir + "/trophy/db");
     CHECK(WriteWholeFile(userDir + "/username.txt", "Smackd\n"));
-    CHECK(WriteWholeFile(userDir + "/trophy/db/trophy_local.db", BuildTestTrophyDb()));
+    CHECK(WriteWholeFile(userDir + "/trophy/db/trophy_local.db", BuildTestTrophyDb(false)));
+
+    const std::string netUserDir = paths.homeRoot + "/1d3bb82e";
+    EnsureDirectoryTree(netUserDir + "/trophy/db");
+    CHECK(WriteWholeFile(netUserDir + "/username.txt", "SmackdDistro\n"));
+    CHECK(WriteWholeFile(netUserDir + "/trophy/db/trophy_net.db", BuildTestTrophyDb(true)));
 
     auto accounts = ScanLocalPs4Accounts(paths, true);
-    CHECK(accounts.size() == 1);
-    if (!accounts.empty()) {
+    CHECK(accounts.size() == 2);
+    if (accounts.size() == 2) {
         CHECK(accounts[0].userId == 0x10000000u);
         CHECK(accounts[0].userName == "Smackd");
         CHECK(accounts[0].trophyGames == 2);
@@ -324,11 +343,16 @@ void TestTrophyDbAndPs4Accounts(const ThemePaths& paths) {
         CHECK(accounts[0].totalTrophies == 48);
         // 1*300 + 5*90 + 12*30 + 30*15 = 300 + 450 + 360 + 450 = 1560
         CHECK(accounts[0].gamerscore == 1560);
+
+        CHECK(accounts[1].userId == 0x1d3bb82eu);
+        CHECK(accounts[1].userName == "SmackdDistro");
+        CHECK(accounts[1].gamerscore == 1560);
     }
 
     std::string accIdx;
     CHECK(ReadWholeFile(paths.accountsPath, accIdx));
     CHECK(accIdx.find("10000000|Smackd|1560|1|5|12|30") != std::string::npos);
+    CHECK(accIdx.find("1d3bb82e|SmackdDistro|1560|1|5|12|30") != std::string::npos);
 }
 
 void TestProfiles(const ThemePaths& paths) {
@@ -421,19 +445,19 @@ void TestNotifyQueueAndCrashLogs(const ThemePaths& paths) {
 
 void TestAutoUpdater(const ThemePaths& paths) {
     const std::string manifest =
-        "01.05\n"
-        "SmackdThemes_v01.05.pkg\n"
+        "01.06\n"
+        "SmackdThemes_v01.06.pkg\n"
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
-        "https://example.com/SmackdThemes_v01.05.pkg\n";
+        "https://example.com/SmackdThemes_v01.06.pkg\n";
     ThemeUpdateInfo info;
     CHECK(ParseThemeUpdateFile(manifest, info));
-    CHECK(info.version == "01.05");
-    CHECK(info.pkgName == "SmackdThemes_v01.05.pkg");
-    CHECK(IsNewerThemeVersion("01.05", "01.04"));
-    CHECK(!IsNewerThemeVersion("01.05", "01.05"));
+    CHECK(info.version == "01.06");
+    CHECK(info.pkgName == "SmackdThemes_v01.06.pkg");
+    CHECK(IsNewerThemeVersion("01.06", "01.05"));
+    CHECK(!IsNewerThemeVersion("01.06", "01.06"));
 
     const std::string reqPath = paths.themeDir + "/update_req.txt";
-    CHECK(WriteUpdateRequestFile(reqPath, 4242, 0x10000001u, "SMKD00005", "/user/data/pkg/SmackdThemes_v01.05.pkg", 1000));
+    CHECK(WriteUpdateRequestFile(reqPath, 4242, 0x10000001u, "SMKD00005", "/user/data/pkg/SmackdThemes_v01.06.pkg", 1000));
     std::string reqRaw;
     CHECK(ReadWholeFile(reqPath, reqRaw));
     CHECK(reqRaw.find("delay_ms=1000") != std::string::npos);

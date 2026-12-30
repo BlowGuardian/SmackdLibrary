@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # thememanager/build.sh
-# Build SmackdThemes_v01.05.pkg (SMKD00005) bundling SmackdThemeShell.prx + SmackdThemeHook.prx + real Xbox 360 / NiNJA PNGs.
+# Build SmackdThemes_v01.06.pkg (SMKD00005) bundling SmackdThemeShell.prx + SmackdThemeHook.prx + real Xbox 360 / NiNJA PNGs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.05"
+VERSION="01.06"
 TITLE="#GetSmackd Themes"
 TITLE_ID="SMKD00005"
 CONTENT_ID="IV0000-SMKD00005_00-SMACKDTHEMES0000"

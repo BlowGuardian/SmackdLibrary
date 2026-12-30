@@ -15,6 +15,13 @@
 #include <orbis/SystemService.h>
 #include <orbis/libkernel.h>
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STBI_NO_SIMD
+#define STBI_ASSERT(x) ((void)(x))
+#include "stb_image.h"
+
 #include "theme_ipc.hpp"
 
 #define attr_public __attribute__((visibility("default")))
@@ -245,6 +252,7 @@ struct MonoProperty;
 struct MonoString;
 struct MonoType;
 struct MonoThread;
+struct MonoClassField;
 
 struct MonoVTable {
     MonoClass* klass;
@@ -274,8 +282,12 @@ struct MonoApi {
     MonoMethodSignature* (*method_signature)(MonoMethod*);
     uint32_t      (*signature_get_param_count)(MonoMethodSignature*);
     MonoType*     (*signature_get_params)(MonoMethodSignature*, void**);
+    MonoType*     (*signature_get_return_type)(MonoMethodSignature*);
     int           (*signature_is_instance)(MonoMethodSignature*);
     char*         (*type_get_name)(MonoType*);
+    MonoClassField* (*class_get_field_from_name)(MonoClass*, const char*);
+    void          (*field_static_get_value)(MonoVTable*, MonoClassField*, void*);
+    MonoVTable*   (*class_vtable)(MonoDomain*, MonoClass*);
     MonoObject*   (*runtime_invoke)(MonoMethod*, void*, void**, MonoObject**);
     MonoObject*   (*object_new)(MonoDomain*, MonoClass*);
     void          (*runtime_object_init)(MonoObject*);
@@ -379,8 +391,12 @@ bool ResolveMonoApi() {
     res("mono_method_signature",        g_mono.method_signature, false);
     res("mono_signature_get_param_count", g_mono.signature_get_param_count, false);
     res("mono_signature_get_params",    g_mono.signature_get_params, false);
+    res("mono_signature_get_return_type", g_mono.signature_get_return_type, false);
     res("mono_signature_is_instance",   g_mono.signature_is_instance, false);
     res("mono_type_get_name",           g_mono.type_get_name, false);
+    res("mono_class_get_field_from_name", g_mono.class_get_field_from_name, false);
+    res("mono_field_static_get_value",  g_mono.field_static_get_value, false);
+    res("mono_class_vtable",            g_mono.class_vtable, false);
     res("mono_object_to_string",        g_mono.object_to_string, false);
     res("mono_string_to_utf8",          g_mono.string_to_utf8, false);
     res("mono_free",                    g_mono.free, false);
@@ -509,7 +525,7 @@ struct ShellAccount {
 };
 
 constexpr int kMaxShellGames    = 32;
-constexpr int kMaxShellAccounts = 8;
+constexpr int kMaxShellAccounts = 24;
 
 ShellGame    g_games[kMaxShellGames];
 int          g_game_count = 0;
@@ -776,7 +792,7 @@ void LoadAccountsAndSyncUser() {
     g_account_count = 0;
     int fd = sceKernelOpen(SMKD_THEME_ACCOUNTS_PATH, kOrbisRdOnly, 0);
     if (fd >= 0) {
-        char buf[2048];
+        char buf[4096];
         int64_t n = sceKernelRead(fd, buf, sizeof(buf) - 1);
         sceKernelClose(fd);
         if (n > 0) {
@@ -897,12 +913,14 @@ MonoClass* g_cls_label       = nullptr;
 MonoClass* g_cls_imagebox    = nullptr;
 MonoClass* g_cls_imageasset  = nullptr;
 MonoClass* g_cls_memstream   = nullptr;
+MonoClass* g_cls_tex2d       = nullptr;
 
 MonoMethod* g_set_x          = nullptr;
 MonoMethod* g_set_y          = nullptr;
 MonoMethod* g_set_w          = nullptr;
 MonoMethod* g_set_h          = nullptr;
 MonoMethod* g_set_vis        = nullptr;
+MonoMethod* g_get_vis        = nullptr;
 MonoMethod* g_set_alpha      = nullptr;
 MonoMethod* g_set_text       = nullptr;
 MonoMethod* g_set_bg_color   = nullptr;
@@ -914,8 +932,20 @@ MonoMethod* g_set_img_scale  = nullptr;
 MonoMethod* g_asset_ctor_str = nullptr;
 MonoMethod* g_asset_ctor_bytes = nullptr;
 MonoMethod* g_asset_ctor_stream = nullptr;
+MonoMethod* g_asset_ctor_tex = nullptr;
+MonoMethod* g_tex2d_ctor_str = nullptr;
+MonoMethod* g_tex2d_ctor_rgba = nullptr;
+MonoMethod* g_tex2d_set_px   = nullptr;
 MonoMethod* g_memstream_ctor = nullptr;
 MonoMethod* g_add_child      = nullptr;
+int32_t     g_pixel_fmt_rgba = 1;
+
+MonoObject* g_topmenu_scene    = nullptr;
+MonoObject* g_sysoverlay_scene = nullptr;
+MonoObject* g_quickmenu_scene  = nullptr;
+MonoMethod* g_get_scene_vis    = nullptr;
+MonoMethod* g_lm_get_active_sc = nullptr;
+volatile uint32_t g_topmenu_focused = 0;
 
 uint32_t g_gc_handles[kMaxGcHandles];
 uint32_t g_gc_count = 0;
@@ -1009,7 +1039,12 @@ char g_cur_bg_loaded[128]    = "";
 char g_cur_orb_loaded[128]   = "";
 char g_cur_crest_loaded[128] = "";
 char g_cur_card_img[kNumCards][128] = {};
+char g_failed_bg_path[128]   = "";
+char g_failed_orb_path[128]  = "";
+char g_failed_crest_path[128]= "";
+char g_failed_card_img[kNumCards][128] = {};
 int  g_cur_notif_img_srv     = -1;
+int  g_img_log_count         = 0;
 
 // Pending state flags executed safely on UI thread
 volatile uint32_t g_want_layout_apply = 0;
@@ -1162,11 +1197,116 @@ MonoObject* TryCreateImageAssetFromBytes(const char* path, size_t fileSize) {
     return nullptr;
 }
 
+MonoObject* TryCreateImageAssetFromTexture(const char* path, size_t fileSize) {
+    if (!g_cls_imageasset || !g_asset_ctor_tex || !g_cls_tex2d) return nullptr;
+
+    // 1. Try Texture2D(string filename, bool mipmap)
+    if (g_tex2d_ctor_str) {
+        char uri[256];
+        if (strncmp(path, "file://", 7) == 0) CopyStr(uri, sizeof(uri), path);
+        else snprintf(uri, sizeof(uri), "file://%s", path);
+        const char* candidates[2] = { uri, path };
+        for (int i = 0; i < 2; ++i) {
+            MonoObject* tex = g_mono.object_new(g_domain, g_cls_tex2d);
+            if (!tex) break;
+            MonoString* ms = g_mono.string_new(g_domain, candidates[i]);
+            if (!ms) break;
+            uint8_t mip = 0;
+            void* args[] = { ms, &mip };
+            MonoObject* exc = nullptr;
+            g_mono.runtime_invoke(g_tex2d_ctor_str, tex, args, &exc);
+            if (!exc) {
+                MonoObject* asset = g_mono.object_new(g_domain, g_cls_imageasset);
+                if (asset) {
+                    void* aArgs[] = { tex };
+                    MonoObject* aExc = nullptr;
+                    g_mono.runtime_invoke(g_asset_ctor_tex, asset, aArgs, &aExc);
+                    if (!aExc) return asset;
+                    LogMonoException("ImageAsset(Tex2D_str)", aExc);
+                }
+            } else {
+                LogMonoException("Texture2D(str)", exc);
+            }
+        }
+    }
+
+    // 2. Decode PNG via stb_image -> Texture2D(w, h, false, PixelFormat.Rgba) + SetPixels
+    if (g_tex2d_ctor_rgba && g_tex2d_set_px && g_mono.array_new && g_mono.array_addr_with_size && g_mono.get_byte_class) {
+        if (fileSize == 0 || fileSize > 8u * 1024u * 1024u) return nullptr;
+        uint8_t* raw = static_cast<uint8_t*>(malloc(fileSize));
+        if (!raw) return nullptr;
+        int fd = sceKernelOpen(path, kOrbisRdOnly, 0);
+        if (fd < 0) { free(raw); return nullptr; }
+        size_t total = 0;
+        while (total < fileSize) {
+            int64_t r = sceKernelRead(fd, raw + total, fileSize - total);
+            if (r <= 0) break;
+            total += static_cast<size_t>(r);
+        }
+        sceKernelClose(fd);
+        int w = 0, h = 0, comp = 0;
+        uint8_t* rgba = (total > 0) ? stbi_load_from_memory(raw, static_cast<int>(total), &w, &h, &comp, 4) : nullptr;
+        free(raw);
+        if (!rgba || w <= 0 || h <= 0) {
+            if (rgba) stbi_image_free(rgba);
+            return nullptr;
+        }
+        const size_t pxBytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+        MonoObject* byteArr = g_mono.array_new(g_domain, g_mono.get_byte_class(), static_cast<uintptr_t>(pxBytes));
+        if (!byteArr) {
+            stbi_image_free(rgba);
+            return nullptr;
+        }
+        memcpy(g_mono.array_addr_with_size(byteArr, 1, 0), rgba, pxBytes);
+        stbi_image_free(rgba);
+
+        MonoObject* tex = g_mono.object_new(g_domain, g_cls_tex2d);
+        if (!tex) return nullptr;
+        int32_t iw = static_cast<int32_t>(w), ih = static_cast<int32_t>(h);
+        uint8_t mip = 0;
+        int32_t fmt = g_pixel_fmt_rgba;
+        void* ctorArgs[] = { &iw, &ih, &mip, &fmt };
+        MonoObject* exc = nullptr;
+        g_mono.runtime_invoke(g_tex2d_ctor_rgba, tex, ctorArgs, &exc);
+        if (exc) {
+            LogMonoException("Texture2D(rgba)", exc);
+            return nullptr;
+        }
+        int32_t level = 0;
+        void* pxArgs1[] = { byteArr };
+        void* pxArgs2[] = { &level, byteArr };
+        MonoMethodSignature* spSig = g_mono.method_signature ? g_mono.method_signature(g_tex2d_set_px) : nullptr;
+        uint32_t spCnt = spSig && g_mono.signature_get_param_count ? g_mono.signature_get_param_count(spSig) : 2u;
+        MonoObject* pxExc = nullptr;
+        g_mono.runtime_invoke(g_tex2d_set_px, tex, (spCnt == 1u) ? pxArgs1 : pxArgs2, &pxExc);
+        if (pxExc) {
+            LogMonoException("Texture2D.SetPixels", pxExc);
+            return nullptr;
+        }
+        MonoObject* asset = g_mono.object_new(g_domain, g_cls_imageasset);
+        if (asset) {
+            void* aArgs[] = { tex };
+            MonoObject* aExc = nullptr;
+            g_mono.runtime_invoke(g_asset_ctor_tex, asset, aArgs, &aExc);
+            if (!aExc) return asset;
+            LogMonoException("ImageAsset(Tex2D_rgba)", aExc);
+        }
+    }
+    return nullptr;
+}
+
 bool SetImageFile(MonoObject* imgBox, const char* path, int scaleType = 2) {
     if (!imgBox || !path || !path[0] || !g_cls_imageasset || !g_set_img) return false;
     OrbisKernelStat st{};
-    if (sceKernelStat(path, &st) != 0 || st.st_size <= 0) return false;
+    if (sceKernelStat(path, &st) != 0 || st.st_size <= 0) {
+        if (g_img_log_count < 12) {
+            ++g_img_log_count;
+            LogLine("IMG", "Missing asset file: %s", path);
+        }
+        return false;
+    }
 
+    const char* method = "none";
     MonoObject* asset = nullptr;
     if (g_asset_ctor_str) {
         char uri[256];
@@ -1176,14 +1316,27 @@ bool SetImageFile(MonoObject* imgBox, const char* path, int scaleType = 2) {
             snprintf(uri, sizeof(uri), "file://%s", path);
         }
         asset = TryCreateImageAssetFromString(uri);
+        if (asset) method = "str_uri";
         if (!asset && strncmp(path, "file://", 7) != 0) {
             asset = TryCreateImageAssetFromString(path);
+            if (asset) method = "str_raw";
         }
     }
     if (!asset) {
         asset = TryCreateImageAssetFromBytes(path, static_cast<size_t>(st.st_size));
+        if (asset) method = "bytes";
     }
-    if (!asset) return false;
+    if (!asset) {
+        asset = TryCreateImageAssetFromTexture(path, static_cast<size_t>(st.st_size));
+        if (asset) method = "tex2d";
+    }
+    if (!asset) {
+        if (g_img_log_count < 12) {
+            ++g_img_log_count;
+            LogLine("IMG", "FAIL load %s (size=%lld)", path, static_cast<long long>(st.st_size));
+        }
+        return false;
+    }
 
     if (g_set_img_scale) {
         InvokeInt(g_set_img_scale, imgBox, scaleType, "ImageScaleType");
@@ -1194,6 +1347,10 @@ bool SetImageFile(MonoObject* imgBox, const char* path, int scaleType = 2) {
     if (exc) {
         LogMonoException("ImageBox.Image", exc);
         return false;
+    }
+    if (g_img_log_count < 12) {
+        ++g_img_log_count;
+        LogLine("IMG", "OK %s via %s (%lld bytes)", path, method, static_cast<long long>(st.st_size));
     }
     return true;
 }
@@ -1297,13 +1454,49 @@ void PatchCheckRunningOnMainThread() {
 }
 
 MonoObject* g_sys_root = nullptr;
+MonoClass*  g_lm_cls   = nullptr;
+bool        g_scene_props_logged = false;
+
+bool ReadBoolProp(MonoMethod* getter, MonoObject* obj, bool fallback) {
+    if (!getter || !obj || !g_mono.object_unbox) return fallback;
+    MonoObject* exc = nullptr;
+    MonoObject* boxed = g_mono.runtime_invoke(getter, obj, nullptr, &exc);
+    if (exc || !boxed) return fallback;
+    uint8_t* p = static_cast<uint8_t*>(g_mono.object_unbox(boxed));
+    return p ? (*p != 0) : fallback;
+}
+
+void UpdateTopMenuFocusState() {
+    if (!g_topmenu_ready || !g_topmenu_root_w) {
+        __atomic_store_n(&g_topmenu_focused, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    bool focused = true;
+    if (g_get_vis && !ReadBoolProp(g_get_vis, g_topmenu_root_w, true)) {
+        focused = false;
+    }
+    if (focused && g_topmenu_scene && g_get_scene_vis && !ReadBoolProp(g_get_scene_vis, g_topmenu_scene, true)) {
+        focused = false;
+    }
+    if (focused && g_quickmenu_scene && g_get_scene_vis && ReadBoolProp(g_get_scene_vis, g_quickmenu_scene, false)) {
+        focused = false;
+    }
+    if (focused && g_lm_get_active_sc) {
+        MonoObject* exc = nullptr;
+        MonoObject* active = g_mono.runtime_invoke(g_lm_get_active_sc, nullptr, nullptr, &exc);
+        if (!exc && active && g_topmenu_scene && active != g_topmenu_scene) {
+            focused = false;
+        }
+    }
+    __atomic_store_n(&g_topmenu_focused, focused ? 1u : 0u, __ATOMIC_RELEASE);
+}
 
 MonoObject* FindSceneRoots() {
     SET_TRACE("S4:scene_find", "lookup_layermanager");
     static const char* kLmNs[] = {"Sce.Vsh.ShellUI.AppSystem", "Sce.PlayStation.PUI", "Sce.PlayStation.PUI.UI2", "Sce.PlayStation.HighLevel.UI2", "", nullptr};
     static const char* kLmNames[] = {"LayerManager", "SceneManager", nullptr};
     MonoImage* imgs[] = {g_app_image, g_pui_image, nullptr};
-    MonoClass* lmCls = nullptr;
+    MonoClass* lmCls = g_lm_cls;
     for (int ii = 0; imgs[ii] && !lmCls; ++ii) {
         for (int mn = 0; kLmNames[mn] && !lmCls; ++mn) {
             for (int ni = 0; kLmNs[ni] && !lmCls; ++ni) {
@@ -1312,11 +1505,20 @@ MonoObject* FindSceneRoots() {
         }
     }
     if (!lmCls) return g_sys_root;
+    g_lm_cls = lmCls;
+    if (!g_lm_get_active_sc) {
+        static const char* kActiveProps[] = {"ActiveScene", "FocusedScene", "FocusScene", "CurrentScene", "TopScene", nullptr};
+        for (int i = 0; kActiveProps[i] && !g_lm_get_active_sc; ++i) {
+            MonoProperty* p = g_mono.class_get_property_from_name(lmCls, kActiveProps[i]);
+            if (p) g_lm_get_active_sc = g_mono.property_get_get_method(p);
+        }
+    }
+
     MonoMethod* findScene = g_mono.class_get_method_from_name(lmCls, "FindContainerSceneByPath", 1);
     if (!findScene) findScene = g_mono.class_get_method_from_name(lmCls, "FindScene", 1);
     if (!findScene) return g_sys_root;
 
-    static const char* kCandidates[] = {"SystemOverlay", "Notice", "TopMenu", nullptr};
+    static const char* kCandidates[] = {"SystemOverlay", "Notice", "TopMenu", "QuickMenu", nullptr};
     for (int i = 0; kCandidates[i]; ++i) {
         MonoString* ms = g_mono.string_new(g_domain, kCandidates[i]);
         void* args[] = { ms };
@@ -1325,6 +1527,20 @@ MonoObject* FindSceneRoots() {
         if (exc) { LogMonoException(kCandidates[i], exc); continue; }
         if (!sc) continue;
         MonoClass* scCls = sc->vtable ? sc->vtable->klass : nullptr;
+        if (scCls && !g_get_scene_vis) {
+            MonoProperty* vp = g_mono.class_get_property_from_name(scCls, "Visible");
+            if (!vp) vp = g_mono.class_get_property_from_name(scCls, "IsVisible");
+            if (vp) g_get_scene_vis = g_mono.property_get_get_method(vp);
+        }
+        if (scCls && !g_scene_props_logged && g_mono.class_get_properties && g_mono.property_get_name) {
+            g_scene_props_logged = true;
+            void* iter = nullptr;
+            MonoProperty* pr = nullptr;
+            while ((pr = g_mono.class_get_properties(scCls, &iter)) != nullptr) {
+                const char* pn = g_mono.property_get_name(pr);
+                if (pn) LogLine("DIAG", "Scene prop: %s", pn);
+            }
+        }
         MonoProperty* rootProp = scCls ? g_mono.class_get_property_from_name(scCls, "RootWidget") : nullptr;
         MonoMethod* getRoot = rootProp ? g_mono.property_get_get_method(rootProp) : nullptr;
         if (!getRoot) continue;
@@ -1335,6 +1551,7 @@ MonoObject* FindSceneRoots() {
 
         if (strcmp(kCandidates[i], "SystemOverlay") == 0 && !g_sys_root) {
             g_sys_root = root;
+            g_sysoverlay_scene = sc;
             CopyStr(g_scene_name, sizeof(g_scene_name), "SystemOverlay");
             LogLine("BOOT", "Scene 'SystemOverlay' sc=%p RootWidget=%p", static_cast<void*>(sc), static_cast<void*>(root));
         } else if (strcmp(kCandidates[i], "Notice") == 0 && !g_sys_root) {
@@ -1343,7 +1560,11 @@ MonoObject* FindSceneRoots() {
             LogLine("BOOT", "Scene 'Notice' sc=%p RootWidget=%p", static_cast<void*>(sc), static_cast<void*>(root));
         } else if (strcmp(kCandidates[i], "TopMenu") == 0 && !g_topmenu_root_w) {
             g_topmenu_root_w = root;
+            g_topmenu_scene  = sc;
             LogLine("BOOT", "Scene 'TopMenu' sc=%p RootWidget=%p", static_cast<void*>(sc), static_cast<void*>(root));
+        } else if (strcmp(kCandidates[i], "QuickMenu") == 0 && !g_quickmenu_scene) {
+            g_quickmenu_scene = sc;
+            LogLine("BOOT", "Scene 'QuickMenu' sc=%p", static_cast<void*>(sc));
         }
     }
     return g_sys_root ? g_sys_root : g_topmenu_root_w;
@@ -1370,6 +1591,7 @@ void InspectImageAssetCtors() {
                     if (strcmp(pname, "System.String") == 0) g_asset_ctor_str = m;
                     else if (strcmp(pname, "System.Byte[]") == 0) g_asset_ctor_bytes = m;
                     else if (strstr(pname, "Stream") != nullptr) g_asset_ctor_stream = m;
+                    else if (strstr(pname, "Graphics.Texture") != nullptr) g_asset_ctor_tex = m;
                     if (g_mono.free) g_mono.free(pname);
                 }
             }
@@ -1389,6 +1611,52 @@ void InspectImageAssetCtors() {
                 g_memstream_ctor = g_mono.class_get_method_from_name(g_cls_memstream, ".ctor", 1);
             }
         }
+    }
+
+    static const char* kCoreNames[] = {"Sce.PlayStation.Core", "Sce.PlayStation.Core.dll", nullptr};
+    MonoAssembly* coreAsm = TryOpenAssembly(kCoreNames);
+    MonoImage* coreImg = coreAsm ? g_mono.assembly_get_image(coreAsm) : nullptr;
+    MonoImage* searchImgs[] = {coreImg, g_pui_image, nullptr};
+    for (int i = 0; i < 2 && !g_cls_tex2d; ++i) {
+        if (!searchImgs[i]) continue;
+        g_cls_tex2d = g_mono.class_from_name(searchImgs[i], "Sce.PlayStation.Core.Graphics", "Texture2D");
+        if (g_cls_tex2d && g_mono.class_get_field_from_name && g_mono.field_static_get_value && g_mono.class_vtable) {
+            MonoClass* pfCls = g_mono.class_from_name(searchImgs[i], "Sce.PlayStation.Core.Graphics", "PixelFormat");
+            if (pfCls) {
+                MonoClassField* fld = g_mono.class_get_field_from_name(pfCls, "Rgba");
+                MonoVTable* vt = g_mono.class_vtable(g_domain, pfCls);
+                if (fld && vt) {
+                    int32_t val = 1;
+                    g_mono.field_static_get_value(vt, fld, &val);
+                    g_pixel_fmt_rgba = val;
+                }
+            }
+        }
+    }
+    if (g_cls_tex2d && g_mono.class_get_methods && g_mono.method_get_name && g_mono.method_signature && g_mono.signature_get_param_count) {
+        void* iter = nullptr;
+        MonoMethod* m = nullptr;
+        while ((m = g_mono.class_get_methods(g_cls_tex2d, &iter)) != nullptr) {
+            const char* mn = g_mono.method_get_name(m);
+            if (!mn) continue;
+            MonoMethodSignature* sig = g_mono.method_signature(m);
+            uint32_t pc = sig ? g_mono.signature_get_param_count(sig) : 99u;
+            if (strcmp(mn, ".ctor") == 0 && pc == 2 && !g_tex2d_ctor_str && g_mono.signature_get_params && g_mono.type_get_name) {
+                void* pi = nullptr;
+                MonoType* t0 = g_mono.signature_get_params(sig, &pi);
+                char* n0 = t0 ? g_mono.type_get_name(t0) : nullptr;
+                if (n0 && strcmp(n0, "System.String") == 0) g_tex2d_ctor_str = m;
+                if (n0 && g_mono.free) g_mono.free(n0);
+            } else if (strcmp(mn, ".ctor") == 0 && pc == 4 && !g_tex2d_ctor_rgba) {
+                g_tex2d_ctor_rgba = m;
+            } else if (strcmp(mn, "SetPixels") == 0 && (pc == 1 || pc == 2) && !g_tex2d_set_px) {
+                g_tex2d_set_px = m;
+            }
+        }
+        LogLine("BOOT", "Texture2D=%p ctorStr=%p ctorRgba=%p setPx=%p fmtRgba=%d",
+                static_cast<void*>(g_cls_tex2d), reinterpret_cast<void*>(g_tex2d_ctor_str),
+                reinterpret_cast<void*>(g_tex2d_ctor_rgba), reinterpret_cast<void*>(g_tex2d_set_px),
+                g_pixel_fmt_rgba);
     }
 }
 
@@ -1439,6 +1707,11 @@ bool CachePuiClassesAndProps() {
     g_set_h     = propSet(wCls, "Height");
     g_set_vis   = propSet(wCls, "Visible");
     if (!g_set_vis) g_set_vis = propSet(wCls, "IsVisible");
+    {
+        MonoProperty* vp = wCls ? g_mono.class_get_property_from_name(wCls, "Visible") : nullptr;
+        if (!vp && wCls) vp = g_mono.class_get_property_from_name(wCls, "IsVisible");
+        g_get_vis = vp ? g_mono.property_get_get_method(vp) : nullptr;
+    }
     g_set_alpha = propSet(wCls, "Alpha");
     if (!g_set_alpha) g_set_alpha = propSet(wCls, "Opacity");
 
@@ -1683,9 +1956,12 @@ void UpdateXbox360HomeUiThread() {
         : (isBlades ? "bg_blades.png" : "bg_nxe.png");
     char bgFull[192];
     snprintf(bgFull, sizeof(bgFull), "%s/%s", SMKD_THEME_ASSETS_DIR, wantBg);
-    if (g_x360_bg_img && strcmp(g_cur_bg_loaded, bgFull) != 0) {
+    if (g_x360_bg_img && strcmp(g_cur_bg_loaded, bgFull) != 0 && strcmp(g_failed_bg_path, bgFull) != 0) {
         if (SetImageFile(g_x360_bg_img, bgFull, 0)) {
             CopyStr(g_cur_bg_loaded, sizeof(g_cur_bg_loaded), bgFull);
+            g_failed_bg_path[0] = '\0';
+        } else {
+            CopyStr(g_failed_bg_path, sizeof(g_failed_bg_path), bgFull);
         }
     }
     if (g_x360_bg_img) {
@@ -1709,12 +1985,17 @@ void UpdateXbox360HomeUiThread() {
 
     char orbFull[192];
     snprintf(orbFull, sizeof(orbFull), "%s/%s", SMKD_THEME_ASSETS_DIR, srv.orb_file);
-    if (g_x360_orb_img && strcmp(g_cur_orb_loaded, orbFull) != 0) {
+    if (g_x360_orb_img && strcmp(g_cur_orb_loaded, orbFull) != 0 && strcmp(g_failed_orb_path, orbFull) != 0) {
         if (SetImageFile(g_x360_orb_img, orbFull, 2)) {
             CopyStr(g_cur_orb_loaded, sizeof(g_cur_orb_loaded), orbFull);
+            g_failed_orb_path[0] = '\0';
         } else if (strcmp(srv.orb_file, "x360_orb.png") != 0) {
-            snprintf(orbFull, sizeof(orbFull), "%s/x360_orb.png", SMKD_THEME_ASSETS_DIR);
-            if (SetImageFile(g_x360_orb_img, orbFull, 2)) CopyStr(g_cur_orb_loaded, sizeof(g_cur_orb_loaded), orbFull);
+            char fbOrb[192];
+            snprintf(fbOrb, sizeof(fbOrb), "%s/x360_orb.png", SMKD_THEME_ASSETS_DIR);
+            if (SetImageFile(g_x360_orb_img, fbOrb, 2)) CopyStr(g_cur_orb_loaded, sizeof(g_cur_orb_loaded), fbOrb);
+            else CopyStr(g_failed_orb_path, sizeof(g_failed_orb_path), orbFull);
+        } else {
+            CopyStr(g_failed_orb_path, sizeof(g_failed_orb_path), orbFull);
         }
     }
     if (g_x360_orb_img) {
@@ -1747,12 +2028,15 @@ void UpdateXbox360HomeUiThread() {
 
     char crestFull[192];
     snprintf(crestFull, sizeof(crestFull), "%s/%s", SMKD_THEME_ASSETS_DIR, srv.crest_file);
-    if (g_x360_crest_img && strcmp(g_cur_crest_loaded, crestFull) != 0) {
+    if (g_x360_crest_img && strcmp(g_cur_crest_loaded, crestFull) != 0 && strcmp(g_failed_crest_path, crestFull) != 0) {
         if (SetImageFile(g_x360_crest_img, crestFull, 2)) {
             CopyStr(g_cur_crest_loaded, sizeof(g_cur_crest_loaded), crestFull);
+            g_failed_crest_path[0] = '\0';
         } else {
-            snprintf(crestFull, sizeof(crestFull), "%s/x360_orb.png", SMKD_THEME_ASSETS_DIR);
-            if (SetImageFile(g_x360_crest_img, crestFull, 2)) CopyStr(g_cur_crest_loaded, sizeof(g_cur_crest_loaded), crestFull);
+            char fbCrest[192];
+            snprintf(fbCrest, sizeof(fbCrest), "%s/x360_orb.png", SMKD_THEME_ASSETS_DIR);
+            if (SetImageFile(g_x360_crest_img, fbCrest, 2)) CopyStr(g_cur_crest_loaded, sizeof(g_cur_crest_loaded), fbCrest);
+            else CopyStr(g_failed_crest_path, sizeof(g_failed_crest_path), crestFull);
         }
     }
     if (g_x360_crest_img) {
@@ -1907,15 +2191,17 @@ void UpdateXbox360HomeUiThread() {
 
         bool imgOk = false;
         if (wantImg && wantImg[0]) {
-            if (strcmp(g_cur_card_img[slot], wantImg) != 0) {
+            if (strcmp(g_cur_card_img[slot], wantImg) == 0) {
+                imgOk = true;
+            } else if (strcmp(g_failed_card_img[slot], wantImg) != 0) {
                 if (SetImageFile(g_card_img[slot], wantImg, 2)) {
                     CopyStr(g_cur_card_img[slot], sizeof(g_cur_card_img[slot]), wantImg);
+                    g_failed_card_img[slot][0] = '\0';
                     imgOk = true;
                 } else {
+                    CopyStr(g_failed_card_img[slot], sizeof(g_failed_card_img[slot]), wantImg);
                     g_cur_card_img[slot][0] = '\0';
                 }
-            } else {
-                imgOk = true;
             }
         }
         if (imgOk) {
@@ -2213,6 +2499,9 @@ void OnUiThreadTick() {
     if ((!g_sys_root || !g_topmenu_root_w) && (f % 30u) == 1u) {
         FindSceneRoots();
     }
+    if ((f % 4u) == 1u) {
+        UpdateTopMenuFocusState();
+    }
 
     bool needApply = false;
     if (g_sys_root && !g_overlay_ready) {
@@ -2271,30 +2560,238 @@ void Hook_UiUpdate2(uint64_t a0, uint64_t a1) {
     OnUiThreadTick();
 }
 
+void FormatBytesHex(const uint8_t* p, size_t n, char* out, size_t cap) {
+    if (!out || cap == 0) return;
+    static const char kH[] = "0123456789ABCDEF";
+    size_t pos = 0;
+    for (size_t i = 0; i < n && pos + 3 < cap; ++i) {
+        if (i > 0 && pos + 1 < cap) out[pos++] = ' ';
+        out[pos++] = kH[(p[i] >> 4) & 0xFu];
+        out[pos++] = kH[p[i] & 0xFu];
+    }
+    out[pos] = '\0';
+}
+
+bool DecodeModRM(const uint8_t* code, size_t maxLen, size_t& off, bool& usesRipRel, uint8_t& outReg) {
+    if (off >= maxLen) return false;
+    uint8_t modrm = code[off++];
+    uint8_t mod = (modrm >> 6) & 3u;
+    outReg = (modrm >> 3) & 7u;
+    uint8_t rm = modrm & 7u;
+    if (mod == 0u && rm == 5u) {
+        usesRipRel = true;
+        off += 4u;
+    } else if (mod != 3u && rm == 4u) {
+        if (off >= maxLen) return false;
+        uint8_t sib = code[off++];
+        if (mod == 0u && (sib & 7u) == 5u) off += 4u;
+    }
+    if (mod == 1u) off += 1u;
+    else if (mod == 2u) off += 4u;
+    return off <= maxLen;
+}
+
+bool InspectPrologueForDetour(const uint8_t* code, size_t patchBytes, char* hexOut, size_t hexCap, char* reasonOut, size_t reasonCap) {
+    if (!code) {
+        CopyStr(hexOut, hexCap, "(null)");
+        CopyStr(reasonOut, reasonCap, "null_ptr");
+        return false;
+    }
+    FormatBytesHex(code, 20, hexOut, hexCap);
+    constexpr size_t kMaxScan = 28;
+    size_t off = 0;
+    while (off < patchBytes) {
+        bool op66 = false;
+        bool rexW = false;
+        while (off < kMaxScan) {
+            uint8_t b = code[off];
+            if (b == 0x66) { op66 = true; ++off; }
+            else if (b == 0x67 || b == 0xF0 || b == 0xF2 || b == 0xF3 ||
+                     b == 0x26 || b == 0x2E || b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65) { ++off; }
+            else break;
+        }
+        if (off < kMaxScan && (code[off] & 0xF0u) == 0x40u) {
+            rexW = (code[off] & 0x08u) != 0u;
+            ++off;
+        }
+        if (off >= kMaxScan) {
+            CopyStr(reasonOut, reasonCap, "truncated");
+            return false;
+        }
+        uint8_t op = code[off++];
+        if (op == 0xC3 || op == 0xC2 || op == 0xCB || op == 0xCA) {
+            snprintf(reasonOut, reasonCap, "ret_at_+%u", static_cast<unsigned>(off - 1));
+            return false;
+        }
+        if (op == 0xCC || op == 0xCD || op == 0xF4) {
+            snprintf(reasonOut, reasonCap, "trap_at_+%u", static_cast<unsigned>(off - 1));
+            return false;
+        }
+        if (op == 0xE8 || op == 0xE9 || op == 0xEB || (op >= 0xE0 && op <= 0xE3) || (op >= 0x70 && op <= 0x7F)) {
+            snprintf(reasonOut, reasonCap, "rel_branch_0x%02X_at_+%u", op, static_cast<unsigned>(off - 1));
+            return false;
+        }
+        if (op == 0xC4 || op == 0xC5 || op == 0x62) {
+            snprintf(reasonOut, reasonCap, "vex_0x%02X_at_+%u", op, static_cast<unsigned>(off - 1));
+            return false;
+        }
+
+        if (op == 0x0F) {
+            if (off >= kMaxScan) { CopyStr(reasonOut, reasonCap, "truncated_0F"); return false; }
+            uint8_t op2 = code[off++];
+            if (op2 >= 0x80 && op2 <= 0x8F) {
+                snprintf(reasonOut, reasonCap, "jcc32_0F_%02X_at_+%u", op2, static_cast<unsigned>(off - 2));
+                return false;
+            }
+            if (op2 == 0x05 || op2 == 0x07 || op2 == 0x0B) {
+                snprintf(reasonOut, reasonCap, "sys_0F_%02X_at_+%u", op2, static_cast<unsigned>(off - 2));
+                return false;
+            }
+            bool hasMod = (op2 == 0x1F) || (op2 >= 0x10 && op2 <= 0x17) ||
+                          (op2 >= 0x28 && op2 <= 0x2F) || (op2 >= 0x40 && op2 <= 0x4F) ||
+                          (op2 == 0x6E || op2 == 0x6F || op2 == 0x7E || op2 == 0x7F || op2 == 0xD6) ||
+                          (op2 >= 0x90 && op2 <= 0x9F) || (op2 >= 0xB0 && op2 <= 0xBF) ||
+                          (op2 == 0xA3 || op2 == 0xA5 || op2 == 0xAB || op2 == 0xAD || op2 == 0xAF);
+            if (!hasMod) {
+                snprintf(reasonOut, reasonCap, "unknown_0F_%02X", op2);
+                return false;
+            }
+            bool ripRel = false;
+            uint8_t reg = 0;
+            if (!DecodeModRM(code, kMaxScan, off, ripRel, reg)) {
+                CopyStr(reasonOut, reasonCap, "modrm_oob_0F");
+                return false;
+            }
+            if (ripRel) {
+                snprintf(reasonOut, reasonCap, "rip_rel_0F_%02X", op2);
+                return false;
+            }
+            if (op2 == 0xBA) off += 1u;
+        } else if ((op >= 0x50 && op <= 0x5F) || (op >= 0x90 && op <= 0x99) || (op >= 0x9C && op <= 0x9F)) {
+            // 1-byte register/stack/flag op
+        } else if ((op >= 0xB0 && op <= 0xB7) || op == 0x6A || op == 0xA8 ||
+                   op == 0x04 || op == 0x0C || op == 0x14 || op == 0x1C ||
+                   op == 0x24 || op == 0x2C || op == 0x34 || op == 0x3C) {
+            off += 1u;
+        } else if (op >= 0xB8 && op <= 0xBF) {
+            off += rexW ? 8u : (op66 ? 2u : 4u);
+        } else if (op == 0x68 || op == 0xA9 || op == 0x05 || op == 0x0D || op == 0x15 ||
+                   op == 0x1D || op == 0x25 || op == 0x2D || op == 0x35 || op == 0x3D) {
+            off += op66 ? 2u : 4u;
+        } else {
+            bool hasMod = (op == 0x63 || op == 0x69 || op == 0x6B ||
+                           (op >= 0x80 && op <= 0x8B) || op == 0x8D || op == 0x8E || op == 0x8F ||
+                           (op >= 0xC0 && op <= 0xC1) || op == 0xC6 || op == 0xC7 ||
+                           (op >= 0xD0 && op <= 0xD3) || op == 0xF6 || op == 0xF7 || op == 0xFE || op == 0xFF ||
+                           (op <= 0x3B && (op & 7u) <= 3u));
+            if (!hasMod) {
+                snprintf(reasonOut, reasonCap, "unknown_op_0x%02X", op);
+                return false;
+            }
+            bool ripRel = false;
+            uint8_t reg = 0;
+            if (!DecodeModRM(code, kMaxScan, off, ripRel, reg)) {
+                CopyStr(reasonOut, reasonCap, "modrm_oob");
+                return false;
+            }
+            if (ripRel) {
+                snprintf(reasonOut, reasonCap, "rip_rel_op_0x%02X", op);
+                return false;
+            }
+            if (op == 0xFF && (reg == 2u || reg == 4u || reg == 5u)) {
+                snprintf(reasonOut, reasonCap, "indirect_br_0xFF/%u", reg);
+                return false;
+            }
+            if (op == 0x6B || op == 0x80 || op == 0x82 || op == 0x83 || op == 0xC0 || op == 0xC1 || op == 0xC6) {
+                off += 1u;
+            } else if (op == 0x69 || op == 0x81 || op == 0xC7) {
+                off += op66 ? 2u : 4u;
+            } else if (op == 0xF6 && reg <= 1u) {
+                off += 1u;
+            } else if (op == 0xF7 && reg <= 1u) {
+                off += op66 ? 2u : 4u;
+            }
+        }
+        if (off > kMaxScan) {
+            CopyStr(reasonOut, reasonCap, "insn_overrun");
+            return false;
+        }
+    }
+    snprintf(reasonOut, reasonCap, "safe_%ub", static_cast<unsigned>(off));
+    return true;
+}
+
+bool IsSafeIntOrPtrTypeName(const char* tname) {
+    if (!tname) return false;
+    return strcmp(tname, "System.Int32") == 0 || strcmp(tname, "System.UInt32") == 0 ||
+           strcmp(tname, "System.Int64") == 0 || strcmp(tname, "System.UInt64") == 0 ||
+           strcmp(tname, "System.IntPtr") == 0 || strcmp(tname, "System.UIntPtr") == 0 ||
+           strcmp(tname, "System.Boolean") == 0 || strcmp(tname, "System.Object") == 0 ||
+           strcmp(tname, "System.String") == 0;
+}
+
 bool TryHookMethod(MonoMethod* m, const char* ns, const char* clsName, const char* mthName) {
     if (!m || !g_mono.method_signature || !g_mono.signature_get_param_count) return false;
     MonoMethodSignature* sig = g_mono.method_signature(m);
     uint32_t pcnt = sig ? g_mono.signature_get_param_count(sig) : 99u;
     int isInst = (sig && g_mono.signature_is_instance) ? g_mono.signature_is_instance(sig) : 0;
     uint32_t abiArgs = pcnt + (isInst ? 1u : 0u);
-    if (abiArgs > 2u) return false;
+
+    // Inspect return & parameter types to prevent XMM/struct ABI corruption
+    bool sigSafe = (abiArgs <= 2u);
+    char sigDesc[192] = "";
+    if (sig && g_mono.signature_get_return_type && g_mono.type_get_name) {
+        MonoType* rt = g_mono.signature_get_return_type(sig);
+        char* rn = rt ? g_mono.type_get_name(rt) : nullptr;
+        CopyStr(sigDesc, sizeof(sigDesc), rn ? rn : "?");
+        if (rn && strcmp(rn, "System.Void") != 0) sigSafe = false;
+        if (rn && g_mono.free) g_mono.free(rn);
+    } else {
+        CopyStr(sigDesc, sizeof(sigDesc), "void?");
+    }
+    if (sig && pcnt > 0 && g_mono.signature_get_params && g_mono.type_get_name) {
+        void* piter = nullptr;
+        MonoType* pt = nullptr;
+        size_t pos = strlen(sigDesc);
+        if (pos + 2 < sizeof(sigDesc)) { sigDesc[pos++] = '('; sigDesc[pos] = '\0'; }
+        uint32_t idx = 0;
+        while ((pt = g_mono.signature_get_params(sig, &piter)) != nullptr) {
+            char* pn = g_mono.type_get_name(pt);
+            if (pn) {
+                if (!IsSafeIntOrPtrTypeName(pn)) sigSafe = false;
+                snprintf(sigDesc + strlen(sigDesc), sizeof(sigDesc) - strlen(sigDesc), "%s%s", idx ? "," : "", pn);
+                if (g_mono.free) g_mono.free(pn);
+            }
+            ++idx;
+        }
+        if (strlen(sigDesc) + 2 < sizeof(sigDesc)) strcat(sigDesc, ")");
+    } else {
+        if (strlen(sigDesc) + 3 < sizeof(sigDesc)) strcat(sigDesc, "()");
+    }
 
     void* fn = g_mono.aot_get_method ? g_mono.aot_get_method(g_domain, m) : nullptr;
     if (!fn && g_mono.compile_method) fn = g_mono.compile_method(m);
     if (!fn) {
-        LogLine("BOOT", "Candidate %s.%s.%s (pcnt=%u inst=%d) has no code ptr", ns, clsName, mthName, pcnt, isInst);
+        LogLine("BOOT", "Hook candidate %s.%s.%s sig=%s pcnt=%u inst=%d -> no code ptr",
+                ns, clsName, mthName, sigDesc, pcnt, isInst);
         return false;
     }
 
     const uint8_t* p = reinterpret_cast<const uint8_t*>(fn);
-    if (p[0] == 0xE9) {
+    for (int hop = 0; hop < 3 && p && p[0] == 0xE9; ++hop) {
         int32_t rel = 0;
         memcpy(&rel, p + 1, sizeof(rel));
         fn = const_cast<uint8_t*>(p + 5 + rel);
         p = reinterpret_cast<const uint8_t*>(fn);
     }
-    if (p[0] == 0xC3) {
-        LogLine("BOOT", "Candidate %s.%s.%s is 1-byte ret stub, skipping", ns, clsName, mthName);
+
+    char hexBuf[96]{};
+    char reason[48]{};
+    bool proSafe = InspectPrologueForDetour(p, 14, hexBuf, sizeof(hexBuf), reason, sizeof(reason));
+    LogLine("BOOT", "Hook candidate %s.%s.%s sig=%s inst=%d fn=%p bytes=[%s] pro=%s sigSafe=%d",
+            ns, clsName, mthName, sigDesc, isInst, fn, hexBuf, reason, sigSafe ? 1 : 0);
+
+    if (!sigSafe || !proSafe) {
         return false;
     }
 
@@ -2320,14 +2817,15 @@ bool TryHookMethod(MonoMethod* m, const char* ns, const char* clsName, const cha
 bool TryInstallMainUiHook() {
     struct HookTarget { const char* ns; const char* cls; const char* mth; };
     static const HookTarget kTargets[] = {
-        {"Sce.PlayStation.PUI",           "UISystem",     "Update"},
         {"Sce.PlayStation.PUI",           "UISystem",     "BeginRender"},
-        {"Sce.PlayStation.PUI",           "Application",  "Update"},
         {"Sce.PlayStation.PUI",           "UISystem",     "EndRender"},
-        {"Sce.PlayStation.HighLevel.UI2", "UISystem",     "Update"},
+        {"Sce.PlayStation.PUI",           "Application",  "Update"},
         {"Sce.PlayStation.HighLevel.UI2", "UISystem",     "BeginRender"},
+        {"Sce.PlayStation.HighLevel.UI2", "UISystem",     "EndRender"},
         {"Sce.Vsh.ShellUI.AppSystem",     "LayerManager", "Update"},
         {"Sce.Vsh.ShellUI.AppMain",       "AppMain",      "Update"},
+        {"Sce.PlayStation.PUI",           "UISystem",     "Update"},
+        {"Sce.PlayStation.HighLevel.UI2", "UISystem",     "Update"},
     };
     MonoImage* imgs[] = {g_pui_image, g_app_image, nullptr};
 
@@ -2353,7 +2851,7 @@ bool TryInstallMainUiHook() {
         }
     }
 
-    // Diagnostic dump if nothing matched
+    // Diagnostic dump if nothing matched cleanly
     if (g_mono.class_get_methods && g_mono.method_get_name) {
         MonoClass* uiCls = g_pui_image ? g_mono.class_from_name(g_pui_image, "Sce.PlayStation.PUI", "UISystem") : nullptr;
         if (uiCls) {
@@ -2364,7 +2862,7 @@ bool TryInstallMainUiHook() {
             }
         }
     }
-    LogLine("ERR", "No main UI update hook matched!");
+    LogLine("WARN", "No detour-safe main UI hook found; using safe WorkerMain UI fallback");
     return false;
 }
 
@@ -2413,13 +2911,24 @@ void PushQueueSlot(const char* title, const char* body, const char* badge) {
     if (g_queue_fd >= 0) sceKernelFsync(g_queue_fd);
 }
 
+bool IsSystemJsonNotification(const char* msg) {
+    if (!msg || !msg[0]) return true;
+    const char* p = msg;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (*p == '\0') return true;
+    if (*p == '{' || *p == '[') return true;
+    if (strstr(p, "\"extraData\"") != nullptr) return true;
+    if (strstr(p, "\"RequestShare\"") != nullptr) return true;
+    return false;
+}
+
 typedef int32_t (*SendNotifFn)(int32_t device, OrbisNotificationRequest* req, size_t size, int32_t blocking);
 Detour      g_det_notif{};
 SendNotifFn g_orig_notif = nullptr;
 bool        g_detour_ok  = false;
 
 int32_t Hook_SendNotificationRequest(int32_t device, OrbisNotificationRequest* req, size_t size, int32_t blocking) {
-    if (req && req->message[0]) {
+    if (req && req->message[0] && !IsSystemJsonNotification(req->message)) {
         PushQueueSlot("", req->message, "");
         if (g_theme.notif_suppress && g_overlay_ready) return 0;
     }
@@ -2517,16 +3026,18 @@ int32_t Hook_PadReadState(int32_t handle, OrbisPadData* data) {
 
         const bool l1 = (b & ORBIS_PAD_BUTTON_L1) != 0;
         const bool r1 = (b & ORBIS_PAD_BUTTON_R1) != 0;
+        const bool topFocused = (__atomic_load_n(&g_topmenu_focused, __ATOMIC_ACQUIRE) != 0);
 
         if (l1 && r1 && (edge & ORBIS_PAD_BUTTON_OPTIONS)) {
             g_guide_open = !g_guide_open;
             __atomic_store_n(&g_want_layout_apply, 1u, __ATOMIC_RELEASE);
             data->buttons &= ~ORBIS_PAD_BUTTON_OPTIONS;
-        } else if (l1 && r1 && (edge & ORBIS_PAD_BUTTON_SQUARE)) {
+        } else if (l1 && r1 && topFocused && g_topmenu_ready && (edge & ORBIS_PAD_BUTTON_SQUARE)) {
             g_stock_ps4_view = !g_stock_ps4_view;
             __atomic_store_n(&g_want_layout_apply, 1u, __ATOMIC_RELEASE);
             data->buttons &= ~ORBIS_PAD_BUTTON_SQUARE;
-        } else if (l1 && !r1 && g_topmenu_ready && g_theme.x360_style != SMKD_X360_OVERLAY_ONLY && !g_stock_ps4_view) {
+        } else if (l1 && !r1 && topFocused && g_topmenu_ready &&
+                   g_theme.x360_style != SMKD_X360_OVERLAY_ONLY && !g_stock_ps4_view) {
             const int maxCards = (g_cur_channel == 2) ? (g_account_count > 0 ? g_account_count : 1) :
                                  (g_cur_channel == 3) ? 5 :
                                  (g_game_count > 0 ? g_game_count : 1);
@@ -2670,7 +3181,7 @@ void PollNotifyQueue() {
         const SmkdNotifySlot& s = readDisk ? diskQ.slots[g_last_write_idx % SMKD_QUEUE_CAP]
                                            : g_queue_map->slots[g_last_write_idx % SMKD_QUEUE_CAP];
         uint32_t seq = readDisk ? s.seq : __atomic_load_n(&s.seq, __ATOMIC_ACQUIRE);
-        if (seq != 0) {
+        if (seq != 0 && !IsSystemJsonNotification(s.body)) {
             if (g_main_hook_ok) {
                 CopyStr(g_pending_toast_t, sizeof(g_pending_toast_t), s.flags ? s.title : g_theme.notif_prefix);
                 CopyStr(g_pending_toast_b, sizeof(g_pending_toast_b), s.body);
@@ -2762,18 +3273,29 @@ void* WorkerMain(void* arg) {
 
         // 4. Fallback if no main UI hook was installed
         if (!g_main_hook_ok) {
+            if ((!g_sys_root || !g_topmenu_root_w) && (tick % 30u) == 1u) {
+                FindSceneRoots();
+            }
+            if ((tick % 4u) == 1u) {
+                UpdateTopMenuFocusState();
+            }
             if (g_sys_root && !g_overlay_ready && BuildOverlayWidgetsUiThread(g_sys_root)) {
                 ApplyLayoutToWidgetsUiThread();
+                ShowToastUiThread(g_theme.notif_prefix, "Xbox 360 & NiNJA Shell Active", g_theme.notif_badge);
             }
             if (g_topmenu_root_w && !g_topmenu_ready && BuildTopMenuWidgetsUiThread(g_topmenu_root_w)) {
                 ApplyLayoutToWidgetsUiThread();
             }
             if (__atomic_exchange_n(&g_want_layout_apply, 0u, __ATOMIC_ACQ_REL) != 0u) {
                 g_theme = g_pending_theme;
+                g_cur_notif_img_srv = -1;
                 ApplyLayoutToWidgetsUiThread();
             }
             if (__atomic_exchange_n(&g_want_nav_refresh, 0u, __ATOMIC_ACQ_REL) != 0u) {
                 UpdateXbox360HomeUiThread();
+            }
+            if (__atomic_exchange_n(&g_want_toast_show, 0u, __ATOMIC_ACQ_REL) != 0u) {
+                ShowToastUiThread(g_pending_toast_t, g_pending_toast_b, g_pending_toast_g);
             }
             HideToastIfExpiredUiThread();
         }

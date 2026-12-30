@@ -10,7 +10,7 @@ add_orbis_target(SmackdThemeShell
     SOURCES src/main.cpp
 )
 
-target_include_directories(SmackdThemeShell PRIVATE ../thememanager)
+target_include_directories(SmackdThemeShell PRIVATE ../thememanager ../third_party/stb)
 
 # GoldHEN only loads modules based at address 0; SceShellUI requires 16KB page alignment.
 target_link_options(SmackdThemeShell PRIVATE
