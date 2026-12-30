@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -333,7 +334,11 @@ void StartUpdateInstallAsync() {
                     std::lock_guard<std::mutex> lock(g_updMutex);
                     g_upd.percent = pct.load();
                 }
-                usleep(120000);
+#ifdef __ORBIS__
+                sceKernelUsleep(120000);
+#else
+                std::this_thread::sleep_for(std::chrono::milliseconds(120));
+#endif
             }
         });
         bool dlOk = DownloadThemeUpdatePkg(url, partPath, pct);
