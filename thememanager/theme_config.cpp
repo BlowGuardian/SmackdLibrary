@@ -151,12 +151,12 @@ void AppendLogFileLines(const std::string& label, const std::string& path,
 
 const std::vector<PresetInfo>& GetBuiltInPresets() {
     static const std::vector<PresetInfo> kPresets = {
-        {"x360_ninja",    "Xbox 360 + NiNJA Stealth",    "1:1 NXE Channels + NiNJA Royal Violet & Cyan XBLS",   0xFF9D4EDDu, 0xFF141024u},
-        {"x360_teapot",   "Xbox 360 + Teapot Live",      "1:1 NXE Channels + Teapot Gold & Crimson Bypass",     0xFFFFB800u, 0xFF1A1612u},
-        {"x360_nxe",      "Xbox 360 NXE (Retail Stock)", "1:1 2008 NXE Emerald Channels, 3D Cards & Orb",       0xFF28B828u, 0xFF102414u},
-        {"x360_blades",   "Xbox 360 Classic Blades",     "1:1 2005 Xenon Curved Vertical Blades & Lime/Orange", 0xFF7FBA00u, 0xFF1C2228u},
-        {"x360_xbguard",  "Xbox 360 + xbGuard Stealth",  "1:1 NXE + xbGuard Cobalt Blue & Ice Cyan HUD",        0xFF38BDF8u, 0xFF0E182Cu},
-        {"x360_tethered", "Xbox 360 + Tethered Live",    "1:1 NXE + Tethered Crimson & Chrome Stealth",         0xFFFF3B5Cu, 0xFF221016u},
+        {"x360_ninja",    "NiNJA NXE",   "1:1 NXE Channels + NiNJA Royal Violet & Cyan XBLS",   0xFF9D4EDDu, 0xFF141024u},
+        {"x360_teapot",   "TEAPOT NXE",  "1:1 NXE Channels + Teapot Gold & Crimson Bypass",     0xFFFFB800u, 0xFF1A1612u},
+        {"x360_nxe",      "360 NXE",     "1:1 2008 NXE Emerald Channels, 3D Cards & Orb",       0xFF28B828u, 0xFF102414u},
+        {"x360_blades",   "360 Blades",  "1:1 2005 Xenon Curved Vertical Blades & Lime/Orange", 0xFF7FBA00u, 0xFF1C2228u},
+        {"x360_xbguard",  "GUARD NXE",   "1:1 NXE + xbGuard Cobalt Blue & Ice Cyan HUD",        0xFF38BDF8u, 0xFF0E182Cu},
+        {"x360_tethered", "TETHR Metro", "1:1 Metro + Tethered Crimson & Chrome Stealth",       0xFFFF3B5Cu, 0xFF221016u},
     };
     return kPresets;
 }
