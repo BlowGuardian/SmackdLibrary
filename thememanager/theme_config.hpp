@@ -87,8 +87,33 @@ struct ThemeConfig {
     uint32_t dashAccent = 0xFF9D4EDDu;
     float dashOpacity   = 0.72f;
 
+    // Xbox 360 1:1 Home Replacement + Selectable Stealth Server
+    int x360Style     = SMKD_X360_NXE;
+    int stealthServer = SMKD_STEALTH_NINJA;
+    std::string gamertag = "Smackd";
+    int gamerscore       = 12450;
+
     std::string sceneTarget = "auto";
     bool autoUpdate = true;
+};
+
+struct InstalledGameEntry {
+    std::string titleId;
+    std::string title;
+    std::string iconPath;
+};
+
+struct StealthServerMeta {
+    int id;
+    const char* name;
+    const char* shortTag;
+    const char* kvText;
+    const char* bgAsset;
+    const char* crestAsset;
+    const char* orbAsset;
+    uint32_t primaryAccent;
+    uint32_t secondaryAccent;
+    uint32_t dashBg;
 };
 
 struct PresetInfo {
@@ -114,6 +139,10 @@ struct ShellStatus {
 
 const std::vector<PresetInfo>& GetBuiltInPresets();
 ThemeConfig MakePreset(int index);
+ThemeConfig MakeXbox360Config(int x360Style, int stealthServer, const std::string& gamertag = "Smackd", int gamerscore = 12450);
+const StealthServerMeta& GetStealthServerMeta(int stealthServer);
+const char* X360StyleName(int style);
+const char* StealthServerName(int server);
 
 const std::vector<ColorSwatch>& GetColorSwatches();
 int FindNearestSwatch(uint32_t argb);
@@ -145,8 +174,15 @@ bool PushCustomNotification(const ThemePaths& paths, const std::string& title,
 bool TriggerGuideToggle(const ThemePaths& paths);
 ShellStatus ReadShellStatus(const ThemePaths& paths);
 
-// GoldHEN plugins.ini & PRX deployment (supports preloaded in-memory PRX bytes for post-EscapeSandbox installs)
+// Preloaded assets (must be read before EscapeSandbox) & installed PS4 games index
+struct NamedAssetBytes {
+    std::string name;
+    std::string bytes;
+};
 void SetBundledPluginBytes(const std::string& shellPrxBytes, const std::string& hookPrxBytes);
+void SetBundledAssets(const std::vector<NamedAssetBytes>& assets);
+bool StageX360Assets(const ThemePaths& paths);
+std::vector<InstalledGameEntry> ScanInstalledGames(const ThemePaths& paths, bool writeIndexFile = true);
 bool IsDefaultHookEnabled(const ThemePaths& paths);
 bool SetDefaultHookEnabled(const ThemePaths& paths, bool enable, std::string& outErr);
 bool InstallAndActivateShellPlugin(const ThemePaths& paths, std::string& outStatus, std::string& outErr);

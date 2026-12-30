@@ -16,7 +16,7 @@ struct ThemeUpdateInfo {
     std::string error;
 };
 
-constexpr const char* kThemeAppVersion       = "01.03";
+constexpr const char* kThemeAppVersion       = "01.04";
 constexpr const char* kThemeTitleId          = "SMKD00005";
 constexpr const char* kGithubThemeVerUrl     = "https://raw.githubusercontent.com/BlowGuardian/SmackdLibrary/main/themes_version.txt";
 constexpr const char* kFallbackThemeVerUrl   = "https://1405.smackd.xyz/themes_version.txt";

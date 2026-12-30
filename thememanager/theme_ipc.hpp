@@ -19,6 +19,8 @@ extern "C" {
 #define SMKD_THEME_ALIVE_PATH   "/user/data/SmackdThemes/shell_alive.txt"
 #define SMKD_THEME_TOGGLE_PATH  "/user/data/SmackdThemes/toggle_guide.txt"
 #define SMKD_SHELL_LOCK_PATH    "/user/data/SmackdThemes/shell_lock.bin"
+#define SMKD_THEME_ASSETS_DIR   "/user/data/SmackdThemes/assets"
+#define SMKD_THEME_GAMES_PATH   "/user/data/SmackdThemes/games_index.txt"
 
 #define SMKD_SHELL_BOOT_LOG     "/user/data/SmackdThemes/logs/shell_boot.log"
 #define SMKD_SHELL_CRASH_LOG    "/user/data/SmackdThemes/logs/shell_crash.log"
@@ -72,6 +74,24 @@ enum SmkdFrameMode {
     SMKD_FRAME_NONE      = 0,
     SMKD_FRAME_TOP_BOT   = 1,
     SMKD_FRAME_FULL      = 2
+};
+
+// Full 1:1 Xbox 360 PS4 Home Replacement Mode
+enum SmkdX360Style {
+    SMKD_X360_OVERLAY_ONLY = 0, // Keep Sony PS4 icons + Xbox/Stealth overlay
+    SMKD_X360_NXE          = 1, // 1:1 Xbox 360 NXE (Channels + Horizontal Cards + Wave)
+    SMKD_X360_BLADES       = 2, // 1:1 Xbox 360 Classic 2005 Curved Blades
+    SMKD_X360_METRO        = 3  // 1:1 Xbox 360 Metro Dashboard Tiles
+};
+
+// Selectable 1:1 Stealth Server Persona
+enum SmkdStealthServer {
+    SMKD_STEALTH_RETAIL   = 0, // Classic Xbox 360 Emerald Green
+    SMKD_STEALTH_NINJA    = 1, // NiNJA Stealth (XBLS Royal Purple + Cyan)
+    SMKD_STEALTH_TEAPOT   = 2, // Teapot Live (Matte Carbon + Gold + Crimson)
+    SMKD_STEALTH_PROTO    = 3, // Proto (Minimal Stock + Clean Emerald)
+    SMKD_STEALTH_XBGUARD  = 4, // xbGuard (Cobalt Blue + Ice Cyan)
+    SMKD_STEALTH_TETHERED = 5  // Tethered Live (Crimson + Brushed Silver)
 };
 
 #define SMKD_QUEUE_MAGIC   0x534D4B54u /* 'SMKT' */
