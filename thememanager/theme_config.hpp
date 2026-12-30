@@ -138,7 +138,8 @@ bool PushCustomNotification(const ThemePaths& paths, const std::string& title,
 bool TriggerGuideToggle(const ThemePaths& paths);
 ShellStatus ReadShellStatus(const ThemePaths& paths);
 
-// GoldHEN plugins.ini & PRX deployment
+// GoldHEN plugins.ini & PRX deployment (supports preloaded in-memory PRX bytes for post-EscapeSandbox installs)
+void SetBundledPluginBytes(const std::string& shellPrxBytes, const std::string& hookPrxBytes);
 bool IsDefaultHookEnabled(const ThemePaths& paths);
 bool SetDefaultHookEnabled(const ThemePaths& paths, bool enable, std::string& outErr);
 bool InstallAndActivateShellPlugin(const ThemePaths& paths, std::string& outStatus, std::string& outErr);

@@ -99,14 +99,22 @@ uint32_t ParseHex(const std::string& s, uint32_t fallback) {
     return (end && end != t.c_str()) ? static_cast<uint32_t>(v) : fallback;
 }
 
-bool CopyFileWithMode(const std::string& src, const std::string& dst, mode_t mode, std::string& outErr) {
-    std::string bytes;
-    if (!ReadWholeFile(src, bytes) || bytes.empty()) {
-        outErr = "Missing source file: " + src;
-        return false;
+std::string g_bundledShellPrx;
+std::string g_bundledHookPrx;
+
+bool WriteBundledOrFile(const std::string& memBytes, const std::string& srcFile,
+                        const std::string& dst, mode_t mode, std::string& outErr) {
+    const std::string* ptr = &memBytes;
+    std::string diskBytes;
+    if (ptr->empty()) {
+        if (!ReadWholeFile(srcFile, diskBytes) || diskBytes.empty()) {
+            outErr = "Missing bundled file: " + srcFile;
+            return false;
+        }
+        ptr = &diskBytes;
     }
     const std::string tmp = dst + ".tmp";
-    if (!WriteWholeFile(tmp, bytes)) {
+    if (!WriteWholeFile(tmp, *ptr)) {
         outErr = "Failed to write: " + dst;
         return false;
     }
@@ -714,7 +722,7 @@ bool SetDefaultHookEnabled(const ThemePaths& paths, bool enable, std::string& ou
         EnsureDirectoryTree(paths.pluginsDir);
         const std::string src = paths.appRoot + "/assets/" + SMKD_HOOK_PRX_NAME;
         const std::string dst = paths.pluginsDir + "/" + SMKD_HOOK_PRX_NAME;
-        if (!CopyFileWithMode(src, dst, 0777, outErr)) {
+        if (!WriteBundledOrFile(g_bundledHookPrx, src, dst, 0777, outErr)) {
             return false;
         }
     }
@@ -795,6 +803,11 @@ bool SetDefaultHookEnabled(const ThemePaths& paths, bool enable, std::string& ou
     return true;
 }
 
+void SetBundledPluginBytes(const std::string& shellPrxBytes, const std::string& hookPrxBytes) {
+    g_bundledShellPrx = shellPrxBytes;
+    g_bundledHookPrx  = hookPrxBytes;
+}
+
 bool InstallAndActivateShellPlugin(const ThemePaths& paths, std::string& outStatus, std::string& outErr) {
     EnsureDirectoryTree(paths.pluginsDir);
     EnsureDirectoryTree(paths.themeDir);
@@ -802,7 +815,7 @@ bool InstallAndActivateShellPlugin(const ThemePaths& paths, std::string& outStat
 
     const std::string src = paths.appRoot + "/assets/" + SMKD_SHELL_PRX_NAME;
     const std::string dst = paths.pluginsDir + "/" + SMKD_SHELL_PRX_NAME;
-    if (!CopyFileWithMode(src, dst, 0777, outErr)) {
+    if (!WriteBundledOrFile(g_bundledShellPrx, src, dst, 0777, outErr)) {
         return false;
     }
 

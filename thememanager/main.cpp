@@ -1,5 +1,5 @@
 // thememanager/main.cpp
-// C++17 / #GetSmackd Themes Studio (SMKD00004): Xbox 360, Stealth & custom PS4 HUD/notification customizer / PS4
+// C++17 / #GetSmackd Themes Studio (SMKD00004): Console Blade Studio UI + Live SceShellUI + PayLoader Auto-Updater / PS4
 #include "theme_config.hpp"
 #include "update.hpp"
 #include "canvas.hpp"
@@ -36,7 +36,7 @@ namespace {
 using namespace smkd;
 using namespace smkd::tm;
 
-// ─── Crash Signal Handler ────────────────────────────────────────────────────
+// ─── Crash Signal Handler (resolved via sceKernelDlsym) ──────────────────────
 
 volatile const char* g_appStage  = "boot";
 volatile const char* g_appAction = "init";
@@ -104,7 +104,7 @@ void InstallAppCrashHandlers() {
 
     AppRawSigAction sa{};
     sa.sa_sigaction = AppCrashHandler;
-    sa.sa_flags = 0x0044; // SA_SIGINFO | SA_RESETHAND
+    sa.sa_flags = 0x0044;
     g_appSigaction(11, &sa, nullptr);
     g_appSigaction(10, &sa, nullptr);
     g_appSigaction(4,  &sa, nullptr);
@@ -113,41 +113,51 @@ void InstallAppCrashHandlers() {
 #endif
 }
 
-// ─── Studio Palette & Layout Constants ───────────────────────────────────────
+// ─── Hardware Carbon & Brushed Steel Palette ─────────────────────────────────
 
-namespace pal {
-constexpr uint32_t kBg0      = 0x070A18u;
-constexpr uint32_t kBg1      = 0x0E132Cu;
-constexpr uint32_t kCard     = 0x131A3Au;
-constexpr uint32_t kCardSel  = 0x1C2654u;
-constexpr uint32_t kBorder   = 0x2B376Au;
-constexpr uint32_t kPink     = 0xFFFF3DA6u;
-constexpr uint32_t kBlue     = 0xFF38A8FFu;
-constexpr uint32_t kGreen    = 0xFF3BE0B0u;
-constexpr uint32_t kWarn     = 0xFFFFC857u;
-constexpr uint32_t kErr      = 0xFFFF5C7Au;
-constexpr uint32_t kText     = 0xFFF5F7FFu;
-constexpr uint32_t kSub      = 0xFFAAB6DAu;
-constexpr uint32_t kMuted    = 0xFF6E7AA8u;
-} // namespace pal
+namespace ui {
+constexpr uint32_t kVoid      = 0x0B0C0Fu; // Matte carbon backdrop
+constexpr uint32_t kRail      = 0x111317u; // Left blade dock
+constexpr uint32_t kSurface   = 0x16191Eu; // Elevated deck
+constexpr uint32_t kTile      = 0x1D2128u; // Control tile
+constexpr uint32_t kTileHot   = 0x262B35u; // Focused tile
+constexpr uint32_t kLine      = 0x2D333Eu; // Hairline divider
+constexpr uint32_t kWhite     = 0xF4F5F7u;
+constexpr uint32_t kSilver    = 0xA8B0BEu;
+constexpr uint32_t kDim       = 0x6B7382u;
+constexpr uint32_t kOk        = 0x2ECC71u;
+constexpr uint32_t kWarn      = 0xF5A623u;
+constexpr uint32_t kErr       = 0xFF5566u;
+} // namespace ui
 
-enum class Tab {
+enum class Blade {
     Presets = 0,
-    Notifications,
-    LayoutHud,
+    Toasts,
+    HudLayout,
     Profiles,
-    SystemLogs,
+    System,
     Count
 };
 
-const char* TabName(Tab t) {
-    switch (t) {
-        case Tab::Presets:       return "1. Presets";
-        case Tab::Notifications: return "2. Notifications";
-        case Tab::LayoutHud:     return "3. Layout & HUD";
-        case Tab::Profiles:      return "4. Profiles";
-        case Tab::SystemLogs:    return "5. System & Logs";
-        default:                 return "";
+const char* BladeTitle(Blade b) {
+    switch (b) {
+        case Blade::Presets:   return "PRESETS";
+        case Blade::Toasts:    return "TOASTS";
+        case Blade::HudLayout: return "HUD & BAR";
+        case Blade::Profiles:  return "PROFILES";
+        case Blade::System:    return "SYSTEM";
+        default:               return "";
+    }
+}
+
+const char* BladeSub(Blade b) {
+    switch (b) {
+        case Blade::Presets:   return "Console Skins";
+        case Blade::Toasts:    return "Alert Popups";
+        case Blade::HudLayout: return "Bar & Guide";
+        case Blade::Profiles:  return "Save / Load";
+        case Blade::System:    return "Shell & Logs";
+        default:               return "";
     }
 }
 
@@ -168,14 +178,13 @@ struct EditorItem {
     ItemKind    kind = ItemKind::Action;
     std::string valueText;
     uint32_t    swatchColor = 0;
-    float       progress01  = -1.0f; // >=0 draws slider bar
+    float       progress01  = -1.0f;
     int         actionId    = 0;
     std::string profileName;
 };
 
 enum ActionId {
     ACT_APPLY_PRESET_BASE = 100,
-    ACT_TEST_TOAST        = 200,
     ACT_SAVE_PROFILE_NEW  = 300,
     ACT_INSTALL_SHELL     = 400,
     ACT_TOGGLE_HOOK       = 401,
@@ -206,7 +215,7 @@ struct AppState {
     bool hasCrash    = false;
     std::string crashBanner;
 
-    Tab tab = Tab::Presets;
+    Blade blade = Blade::Presets;
     int sel[5] = {0, 0, 0, 0, 0};
     int scroll[5] = {0, 0, 0, 0, 0};
 
@@ -214,20 +223,17 @@ struct AppState {
     std::vector<std::string> logLines;
     int logScroll = 0;
 
-    std::string statusBanner = "Ready. Pick a preset or customize anything, then press Triangle to Apply Live.";
-    uint32_t    statusColor  = pal::kGreen;
+    std::string statusBanner = "Ready. Pick a skin below or tweak anything — Triangle applies live to PS4.";
+    uint32_t    statusColor  = ui::kOk;
 
-    // Live animated preview toast
     bool     previewToastActive = true;
     uint64_t previewToastStartUs = 0;
     std::string previewToastTitle;
     std::string previewToastBody;
 
-    // Pending OSK text edit
     TextFieldId pendingText = TXT_NONE;
     uint64_t    nowUs = 0;
 
-    // Auto-updater UI mirror
     bool updAvailable   = false;
     bool updDownloading = false;
     bool updFailed      = false;
@@ -237,14 +243,14 @@ struct AppState {
     std::string updStatus;
 };
 
-// ─── Background Auto-Updater State ───────────────────────────────────────────
+// ─── Background Auto-Updater ─────────────────────────────────────────────────
 
 struct UpdateShared {
-    bool available   = false;
-    bool downloading = false;
-    bool failed      = false;
+    bool available       = false;
+    bool downloading     = false;
+    bool failed          = false;
     bool closeForPayload = false;
-    int  percent     = 0;
+    int  percent         = 0;
     std::string version;
     std::string pkgName;
     std::string sha256;
@@ -255,6 +261,8 @@ struct UpdateShared {
 std::mutex   g_updMutex;
 UpdateShared g_upd;
 std::string  g_updaterElfBytes;
+std::string  g_shellPrxBytes;
+std::string  g_hookPrxBytes;
 
 void SpawnLargeStackTask(std::function<void()> task) {
     auto* holder = new std::function<void()>(std::move(task));
@@ -282,7 +290,7 @@ void SpawnLargeStackTask(std::function<void()> task) {
 }
 
 [[noreturn]] void CloseForUpdate() {
-    LogMessage(LogLevel::Info, "Closing SmackdThemes so updater payload can install and reopen");
+    LogMessage(LogLevel::Info, "Closing SmackdThemes so updater payload installs and reopens");
     LogFlush();
     LogClose();
 #ifdef __ORBIS__
@@ -318,9 +326,7 @@ void StartUpdateInstallAsync() {
         const std::string finalPath = pkgDir + "/" + pkgName;
 
         std::atomic<int> pct{0};
-        // Poll progress into g_upd.percent while downloading
         bool dlDone = false;
-        bool dlOk = false;
         std::thread progWatcher([&]() {
             while (!dlDone) {
                 {
@@ -330,7 +336,7 @@ void StartUpdateInstallAsync() {
                 usleep(120000);
             }
         });
-        dlOk = DownloadThemeUpdatePkg(url, partPath, pct);
+        bool dlOk = DownloadThemeUpdatePkg(url, partPath, pct);
         dlDone = true;
         if (progWatcher.joinable()) progWatcher.join();
 
@@ -367,7 +373,7 @@ void StartUpdateInstallAsync() {
                     std::remove(partPath.c_str());
                 } else {
                     dlOk = false;
-                    errMsg = "Failed to move PKG to " + finalPath;
+                    errMsg = "Failed to save PKG to " + finalPath;
                 }
             }
         }
@@ -380,10 +386,9 @@ void StartUpdateInstallAsync() {
             return;
         }
 
-        // Write request for updater.elf: delay 1000ms after closing, install new PKG, and auto-reopen.
         {
             std::lock_guard<std::mutex> lock(g_updMutex);
-            g_upd.status = "Sending updater payload (1s delay -> install -> reopen)...";
+            g_upd.status = "Sending payload (1s delay -> install -> auto-open)...";
         }
         EnsureDirectoryTree(SMKD_THEME_DIR);
         const uint32_t uid = ResolveForegroundUserId();
@@ -392,16 +397,15 @@ void StartUpdateInstallAsync() {
 
         std::string payErr;
         if (DispatchUpdaterPayload(g_updaterElfBytes, kUpdateAckPath, payErr)) {
-            LogMessage(LogLevel::Info, "Updater payload ACK OK; closing app for install + reopen");
+            LogMessage(LogLevel::Info, "Updater payload ACK OK; closing app");
             std::lock_guard<std::mutex> lock(g_updMutex);
             g_upd.downloading = false;
             g_upd.closeForPayload = true;
-            g_upd.status = "Closing app now — payload installs v" + ver + " after 1s & reopens!";
+            g_upd.status = "Closing now — payload installs v" + ver + " in 1s & opens it!";
             return;
         }
 
-        // Fallback if GoldHEN BinLoader (port 9090) is off: overwrite-install directly in app.
-        LogMessage(LogLevel::Warn, "PayLoader unavailable (%s); trying in-app overwrite install", payErr.c_str());
+        LogMessage(LogLevel::Warn, "PayLoader unavailable (%s); trying in-app overwrite", payErr.c_str());
         std::string overMsg;
         if (InstallerInit() && InstallerOverwriteLocal(finalPath, kThemeTitleId, overMsg)) {
             std::string launchErr;
@@ -409,7 +413,7 @@ void StartUpdateInstallAsync() {
                 std::lock_guard<std::mutex> lock(g_updMutex);
                 g_upd.downloading = false;
                 g_upd.closeForPayload = true;
-                g_upd.status = "Installed v" + ver + "! Reopening app...";
+                g_upd.status = "Installed v" + ver + "! Reopening...";
                 return;
             }
         }
@@ -451,7 +455,9 @@ void StartUpdateCheck(bool autoInstall) {
     });
 }
 
-void SetStatus(AppState& st, const std::string& msg, uint32_t col = pal::kGreen) {
+// ─── Helpers & State Updates ─────────────────────────────────────────────────
+
+void SetStatus(AppState& st, const std::string& msg, uint32_t col = ui::kOk) {
     st.statusBanner = msg;
     st.statusColor  = col;
 }
@@ -464,6 +470,12 @@ void TriggerPreviewToast(AppState& st, const std::string& title, const std::stri
 }
 
 uint32_t StripAlpha(uint32_t argb) { return argb & 0x00FFFFFFu; }
+
+uint32_t StudioAccent(const ThemeConfig& cfg) {
+    uint32_t c = StripAlpha(cfg.notifAccent);
+    if (c == 0) c = StripAlpha(cfg.barAccent);
+    return c ? c : 0x28B828u;
+}
 
 std::string SwatchName(uint32_t argb) {
     const auto& sw = GetColorSwatches();
@@ -483,13 +495,11 @@ void RefreshSystemState(AppState& st) {
     st.logLines    = ReadCombinedLogTail(st.paths, 120);
 }
 
-// ─── Build Items for Active Tab ──────────────────────────────────────────────
-
 std::vector<EditorItem> BuildItems(const AppState& st) {
     std::vector<EditorItem> items;
     const ThemeConfig& c = st.cfg;
 
-    if (st.tab == Tab::Presets) {
+    if (st.blade == Blade::Presets) {
         const auto& presets = GetBuiltInPresets();
         for (size_t i = 0; i < presets.size(); ++i) {
             EditorItem it;
@@ -497,321 +507,85 @@ std::vector<EditorItem> BuildItems(const AppState& st) {
             it.hint  = presets[i].subtitle;
             it.kind  = ItemKind::Action;
             it.swatchColor = presets[i].previewAccent;
-            it.valueText = (c.presetName == presets[i].name) ? "ACTIVE" : "Apply";
+            it.valueText = (c.presetName == presets[i].name) ? "ACTIVE" : "Select";
             it.actionId  = ACT_APPLY_PRESET_BASE + static_cast<int>(i);
             items.push_back(std::move(it));
         }
-    } else if (st.tab == Tab::Notifications) {
+    } else if (st.blade == Blade::Toasts) {
         auto addColor = [&](const char* lbl, const char* hint, uint32_t col) {
             EditorItem it;
             it.label = lbl; it.hint = hint; it.kind = ItemKind::ColorSwatch;
             it.swatchColor = col; it.valueText = SwatchName(col);
             items.push_back(std::move(it));
         };
+        items.push_back({"Notification Style", "Xbox 360 Pill / Stealth Bar / PS4 Glass / Minimal", ItemKind::CycleInt, NotifStyleName(c.notifStyle), 0, -1.f, 0, ""});
+        items.push_back({"Screen Position", "Anchor corner on PS4 screen (see diagram right)", ItemKind::CycleInt, NotifPosName(c.notifPos), 0, -1.f, 0, ""});
         {
-            EditorItem it;
-            it.label = "Notification Style";
-            it.hint  = "Choose Xbox 360 Pill, Stealth Neon Bar, PS4 Glass, or Minimal";
-            it.kind  = ItemKind::CycleInt;
-            it.valueText = NotifStyleName(c.notifStyle);
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Screen Position";
-            it.hint  = "Where notifications pop up (Xbox 360 uses Bottom-Center; Stealth uses Top-Right)";
-            it.kind  = ItemKind::CycleInt;
-            it.valueText = NotifPosName(c.notifPos);
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Duration (Seconds)";
-            it.hint  = "How long each notification stays visible on screen";
-            it.kind  = ItemKind::SliderInt;
             char b[32]; std::snprintf(b, sizeof(b), "%.1fs", c.notifDurMs / 1000.0f);
-            it.valueText = b;
-            it.progress01 = static_cast<float>(c.notifDurMs - 1500) / static_cast<float>(15000 - 1500);
-            items.push_back(std::move(it));
+            items.push_back({"Duration", "Seconds toast remains visible", ItemKind::SliderInt, b, 0, static_cast<float>(c.notifDurMs - 1500) / 13500.f, 0, ""});
         }
+        items.push_back({"Toast Width", "Pixel width (360..1100)", ItemKind::SliderInt, std::to_string(c.notifW) + " px", 0, static_cast<float>(c.notifW - 360) / 740.f, 0, ""});
+        items.push_back({"Toast Height", "Pixel height (64..220)", ItemKind::SliderInt, std::to_string(c.notifH) + " px", 0, static_cast<float>(c.notifH - 64) / 156.f, 0, ""});
+        items.push_back({"Border Size", "Outline thickness (0..8 px)", ItemKind::SliderInt, std::to_string(c.notifBorderW) + " px", 0, static_cast<float>(c.notifBorderW) / 8.f, 0, ""});
         {
-            EditorItem it;
-            it.label = "Toast Width";
-            it.hint  = "Horizontal width in pixels (Left/Right adjusts by 20px)";
-            it.kind  = ItemKind::SliderInt;
-            it.valueText = std::to_string(c.notifW) + " px";
-            it.progress01 = static_cast<float>(c.notifW - 360) / static_cast<float>(1100 - 360);
-            items.push_back(std::move(it));
+            char b[16]; std::snprintf(b, sizeof(b), "%d%%", static_cast<int>(c.notifOpacity * 100.f + 0.5f));
+            items.push_back({"Opacity", "Card transparency", ItemKind::SliderFloat, b, 0, (c.notifOpacity - 0.1f) / 0.9f, 0, ""});
         }
-        {
-            EditorItem it;
-            it.label = "Toast Height";
-            it.hint  = "Vertical height in pixels";
-            it.kind  = ItemKind::SliderInt;
-            it.valueText = std::to_string(c.notifH) + " px";
-            it.progress01 = static_cast<float>(c.notifH - 64) / static_cast<float>(220 - 64);
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Border Thickness";
-            it.hint  = "0px disables border; 2-4px gives crisp Xbox/Stealth outline";
-            it.kind  = ItemKind::SliderInt;
-            it.valueText = std::to_string(c.notifBorderW) + " px";
-            it.progress01 = static_cast<float>(c.notifBorderW) / 8.0f;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Toast Opacity";
-            it.hint  = "Transparency level of the notification card";
-            it.kind  = ItemKind::SliderFloat;
-            char b[16]; std::snprintf(b, sizeof(b), "%d%%", static_cast<int>(c.notifOpacity * 100.0f + 0.5f));
-            it.valueText = b;
-            it.progress01 = (c.notifOpacity - 0.1f) / 0.9f;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Hide Stock PS4 Popup";
-            it.hint  = "ON replaces Sony's default top-left box with your custom toast";
-            it.kind  = ItemKind::ToggleBool;
-            it.valueText = c.notifSuppress ? "ON (Replace)" : "OFF (Show Both)";
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Badge Tag Text";
-            it.hint  = "Short badge inside toast (e.g. 360, STEALTH, VIP, GH) - Cross to edit";
-            it.kind  = ItemKind::TextEdit;
-            it.valueText = c.notifBadge;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Toast Title Prefix";
-            it.hint  = "Header text on every toast (e.g. Achievement Unlocked) - Cross to edit";
-            it.kind  = ItemKind::TextEdit;
-            it.valueText = c.notifPrefix;
-            items.push_back(std::move(it));
-        }
-        addColor("Background Color", "Main toast fill color (Left/Right cycles swatches)", c.notifBg);
-        addColor("Accent / Ring Color", "Glow stripe and Xbox/Stealth badge color", c.notifAccent);
-        addColor("Border Color", "Outer frame color around toast", c.notifBorder);
-        addColor("Title Text Color", "Header text color", c.notifTitleC);
-        addColor("Body Text Color", "Message text color", c.notifBodyC);
-    } else if (st.tab == Tab::LayoutHud) {
+        items.push_back({"Replace Stock PS4 Popup", "ON hides Sony's default top-left popup", ItemKind::ToggleBool, c.notifSuppress ? "ON" : "OFF", 0, -1.f, 0, ""});
+        items.push_back({"Badge Tag", "Short badge text (360 / STEALTH / VIP)", ItemKind::TextEdit, c.notifBadge, 0, -1.f, 0, ""});
+        items.push_back({"Title Prefix", "Header on every alert", ItemKind::TextEdit, c.notifPrefix, 0, -1.f, 0, ""});
+        addColor("Fill Color", "Toast background", c.notifBg);
+        addColor("Accent Color", "Badge & highlight stripe", c.notifAccent);
+        addColor("Border Color", "Outer frame line", c.notifBorder);
+        addColor("Title Color", "Header font color", c.notifTitleC);
+        addColor("Body Color", "Message font color", c.notifBodyC);
+    } else if (st.blade == Blade::HudLayout) {
         auto addColor = [&](const char* lbl, const char* hint, uint32_t col) {
             EditorItem it;
             it.label = lbl; it.hint = hint; it.kind = ItemKind::ColorSwatch;
             it.swatchColor = col; it.valueText = SwatchName(col);
             items.push_back(std::move(it));
         };
+        items.push_back({"Status Bar Mode", "Top bar, Bottom bar, or Off", ItemKind::CycleInt, BarModeName(c.barMode), 0, -1.f, 0, ""});
+        items.push_back({"Status Bar Height", "Height in pixels (28..96)", ItemKind::SliderInt, std::to_string(c.barH) + " px", 0, static_cast<float>(c.barH - 28) / 68.f, 0, ""});
+        items.push_back({"Uptime Clock", "Show live session timer in bar", ItemKind::ToggleBool, c.barShowClock ? "ON" : "OFF", 0, -1.f, 0, ""});
+        items.push_back({"Bar Left Text", "Banner on left side of bar", ItemKind::TextEdit, c.barLeft, 0, -1.f, 0, ""});
+        items.push_back({"Bar Right Tag", "Gamertag / Server state on right", ItemKind::TextEdit, c.barRight, 0, -1.f, 0, ""});
+        addColor("Bar Fill", "Status bar background", c.barBg);
+        addColor("Bar Stripe", "Accent line under/above bar", c.barAccent);
+        items.push_back({"Guide / Stealth Blade", "L1+R1+Options toggle, Always On, or Off", ItemKind::CycleInt, GuideModeName(c.guideMode), 0, -1.f, 0, ""});
+        items.push_back({"Blade Side", "Dock Guide Blade on Left or Right", ItemKind::CycleInt, c.guideSide ? "Right" : "Left", 0, -1.f, 0, ""});
+        items.push_back({"Guide Title", "Blade header text", ItemKind::TextEdit, c.guideTitle, 0, -1.f, 0, ""});
+        items.push_back({"Guide Subtitle", "Gamertag / Bypass line", ItemKind::TextEdit, c.guideSubtitle, 0, -1.f, 0, ""});
+        addColor("Guide Accent", "Blade header & frame accent", c.guideAccent);
+        items.push_back({"Screen Frame", "None, Top+Bottom, or Full 4-Side", ItemKind::CycleInt, FrameModeName(c.frameMode), 0, -1.f, 0, ""});
+        items.push_back({"Frame Thickness", "Border width (1..16 px)", ItemKind::SliderInt, std::to_string(c.frameThick) + " px", 0, static_cast<float>(c.frameThick - 1) / 15.f, 0, ""});
+        addColor("Frame Color", "Screen border color", c.frameColor);
         {
-            EditorItem it;
-            it.label = "Status Bar Placement";
-            it.hint  = "Top bar, Bottom bar, or Hidden";
-            it.kind  = ItemKind::CycleInt;
-            it.valueText = BarModeName(c.barMode);
-            items.push_back(std::move(it));
+            char b[16]; std::snprintf(b, sizeof(b), "%d%%", static_cast<int>(c.tintOpacity * 100.f + 0.5f));
+            items.push_back({"Screen Tint", "Atmospheric screen tint (0..45%)", ItemKind::SliderFloat, b, 0, c.tintOpacity / 0.45f, 0, ""});
         }
-        {
-            EditorItem it;
-            it.label = "Status Bar Height";
-            it.hint  = "Height of top/bottom bar in pixels";
-            it.kind  = ItemKind::SliderInt;
-            it.valueText = std::to_string(c.barH) + " px";
-            it.progress01 = static_cast<float>(c.barH - 28) / static_cast<float>(96 - 28);
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Show Uptime Clock";
-            it.hint  = "Display live session uptime on the right side of the bar";
-            it.kind  = ItemKind::ToggleBool;
-            it.valueText = c.barShowClock ? "ON" : "OFF";
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Bar Left Label";
-            it.hint  = "Custom branding/server banner text on left - Cross to edit";
-            it.kind  = ItemKind::TextEdit;
-            it.valueText = c.barLeft;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Bar Right Tag";
-            it.hint  = "Gamertag or Server status text on right - Cross to edit";
-            it.kind  = ItemKind::TextEdit;
-            it.valueText = c.barRight;
-            items.push_back(std::move(it));
-        }
-        addColor("Bar Background", "Status bar fill color", c.barBg);
-        addColor("Bar Accent Line", "Glowing stripe along status bar edge", c.barAccent);
-        {
-            EditorItem it;
-            it.label = "Guide / Stealth Blade Mode";
-            it.hint  = "Overlay panel toggled by L1+R1+Options, Always On, or Off";
-            it.kind  = ItemKind::CycleInt;
-            it.valueText = GuideModeName(c.guideMode);
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Guide Blade Side";
-            it.hint  = "Dock Guide / Stealth panel on Left or Right side of screen";
-            it.kind  = ItemKind::CycleInt;
-            it.valueText = c.guideSide ? "Right Side" : "Left Side";
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Guide Blade Title";
-            it.hint  = "Header inside Guide / Stealth panel - Cross to edit";
-            it.kind  = ItemKind::TextEdit;
-            it.valueText = c.guideTitle;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Guide Subtitle / Gamertag";
-            it.hint  = "Second line inside Guide panel - Cross to edit";
-            it.kind  = ItemKind::TextEdit;
-            it.valueText = c.guideSubtitle;
-            items.push_back(std::move(it));
-        }
-        addColor("Guide Accent Color", "Header & border color of Guide / Stealth Blade", c.guideAccent);
-        {
-            EditorItem it;
-            it.label = "Screen Frame Borders";
-            it.hint  = "Add glowing borders around screen edges";
-            it.kind  = ItemKind::CycleInt;
-            it.valueText = FrameModeName(c.frameMode);
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Frame Thickness";
-            it.hint  = "Border thickness in pixels";
-            it.kind  = ItemKind::SliderInt;
-            it.valueText = std::to_string(c.frameThick) + " px";
-            it.progress01 = static_cast<float>(c.frameThick - 1) / 15.0f;
-            items.push_back(std::move(it));
-        }
-        addColor("Frame Border Color", "Color of screen edge frame", c.frameColor);
-        {
-            EditorItem it;
-            it.label = "Screen Tint Strength";
-            it.hint  = "Subtle full-screen atmospheric color tint (0% = off)";
-            it.kind  = ItemKind::SliderFloat;
-            char b[16]; std::snprintf(b, sizeof(b), "%d%%", static_cast<int>(c.tintOpacity * 100.0f + 0.5f));
-            it.valueText = b;
-            it.progress01 = c.tintOpacity / 0.45f;
-            items.push_back(std::move(it));
-        }
-    } else if (st.tab == Tab::Profiles) {
-        {
-            EditorItem it;
-            it.label = "Save Current Theme As Profile";
-            it.hint  = "Save all your custom colors, layout & toast settings to disk";
-            it.kind  = ItemKind::Action;
-            it.valueText = "New Profile";
-            it.actionId  = ACT_SAVE_PROFILE_NEW;
-            items.push_back(std::move(it));
-        }
+    } else if (st.blade == Blade::Profiles) {
+        items.push_back({"Save Current Theme As Profile", "Store your colors, toast & layout to disk", ItemKind::Action, "Save New", 0, -1.f, ACT_SAVE_PROFILE_NEW, ""});
         for (const auto& p : st.profiles) {
-            EditorItem it;
-            it.label = p;
-            it.hint  = "Cross = Load & Apply  |  Square = Delete this saved profile";
-            it.kind  = ItemKind::ProfileEntry;
-            it.valueText = "Load";
-            it.profileName = p;
-            items.push_back(std::move(it));
+            items.push_back({p, "Cross = Load & Apply  |  Square = Delete", ItemKind::ProfileEntry, "Load", 0, -1.f, 0, p});
         }
-    } else if (st.tab == Tab::SystemLogs) {
-        {
-            EditorItem it;
-            it.label = "1-Click Install & Activate Live Shell";
-            it.hint  = "Copies SmackdThemeShell.prx (0777) & loads it directly into SceShellUI";
-            it.kind  = ItemKind::Action;
-            it.valueText = st.shell.recentlyActive ? "LIVE (Reload)" : "Activate Now";
-            it.actionId  = ACT_INSTALL_SHELL;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Auto-Boot & In-Game Notifications";
-            it.hint  = "Adds SmackdThemeHook.prx to GoldHEN plugins.ini [default] for all games";
-            it.kind  = ItemKind::Action;
-            it.valueText = st.hookEnabled ? "ENABLED" : "DISABLED";
-            it.actionId  = ACT_TOGGLE_HOOK;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Toggle Guide / Stealth Blade Now";
-            it.hint  = "Shows/hides the Guide panel inside SceShellUI right now";
-            it.kind  = ItemKind::Action;
-            it.valueText = "Toggle";
-            it.actionId  = ACT_TOGGLE_GUIDE;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Export Crash & Debug Logs to USB";
-            it.hint  = "Writes combined shell_boot, shell_crash, hook & app logs to USB0";
-            it.kind  = ItemKind::Action;
-            it.valueText = "Export";
-            it.actionId  = ACT_EXPORT_LOGS;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Clear All Logs";
-            it.hint  = "Deletes old crash and boot logs after you have inspected them";
-            it.kind  = ItemKind::Action;
-            it.valueText = "Clear";
-            it.actionId  = ACT_CLEAR_LOGS;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Auto-Install Updates on Startup";
-            it.hint  = "Automatically downloads PKG, sends 1s-delay payload, closes, installs & reopens";
-            it.kind  = ItemKind::Action;
-            it.valueText = c.autoUpdate ? "ON" : "OFF";
-            it.actionId  = ACT_TOGGLE_AUTO_UPD;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Check & Install App Update Now";
-            it.hint  = "Checks GitHub themes_version.txt and runs payload self-updater if newer";
-            it.kind  = ItemKind::Action;
-            it.valueText = st.updAvailable ? ("Update v" + st.updVersion) : "Check";
-            it.actionId  = ACT_CHECK_UPDATE;
-            items.push_back(std::move(it));
-        }
-        {
-            EditorItem it;
-            it.label = "Refresh Live Status & Logs";
-            it.hint  = "Re-reads SceShellUI heartbeat, plugins.ini and log files";
-            it.kind  = ItemKind::Action;
-            it.valueText = "Refresh";
-            it.actionId  = ACT_REFRESH_STATUS;
-            items.push_back(std::move(it));
-        }
+    } else if (st.blade == Blade::System) {
+        items.push_back({"1-Click Activate Live Shell", "Stage SmackdThemeShell.prx (0777) into SceShellUI", ItemKind::Action, st.shell.recentlyActive ? "LIVE (Reload)" : "Activate", 0, -1.f, ACT_INSTALL_SHELL, ""});
+        items.push_back({"In-Game Hook & Auto-Boot", "Register SmackdThemeHook.prx in [default] plugins.ini", ItemKind::Action, st.hookEnabled ? "ENABLED" : "DISABLED", 0, -1.f, ACT_TOGGLE_HOOK, ""});
+        items.push_back({"Toggle Guide Blade Live", "Flip Guide Blade visibility inside SceShellUI", ItemKind::Action, "Toggle", 0, -1.f, ACT_TOGGLE_GUIDE, ""});
+        items.push_back({"Auto-Install Updates", "Auto-download, 1s payload delay, install & reopen", ItemKind::Action, c.autoUpdate ? "ON" : "OFF", 0, -1.f, ACT_TOGGLE_AUTO_UPD, ""});
+        items.push_back({"Check for App Update Now", "Query GitHub manifest & trigger PayLoader update", ItemKind::Action, st.updAvailable ? ("Install v" + st.updVersion) : "Check", 0, -1.f, ACT_CHECK_UPDATE, ""});
+        items.push_back({"Export Debug Logs to USB", "Save shell/hook/updater/app logs to USB0", ItemKind::Action, "Export", 0, -1.f, ACT_EXPORT_LOGS, ""});
+        items.push_back({"Clear All Logs", "Wipe old log files", ItemKind::Action, "Clear", 0, -1.f, ACT_CLEAR_LOGS, ""});
+        items.push_back({"Refresh Status & Logs", "Re-scan SceShellUI heartbeat & logs", ItemKind::Action, "Refresh", 0, -1.f, ACT_REFRESH_STATUS, ""});
     }
     return items;
 }
 
-// ─── Adjust Selected Setting ─────────────────────────────────────────────────
-
 void ApplyLeftRight(AppState& st, int idx, int delta) {
     ThemeConfig& c = st.cfg;
-    if (st.tab == Tab::Notifications) {
+    if (st.blade == Blade::Toasts) {
         switch (idx) {
             case 0: c.notifStyle = (c.notifStyle + delta + 4) % 4; break;
             case 1: c.notifPos = (c.notifPos + delta + 6) % 6; break;
@@ -829,8 +603,8 @@ void ApplyLeftRight(AppState& st, int idx, int delta) {
             default: break;
         }
         ClampThemeConfig(c);
-        TriggerPreviewToast(st, c.notifPrefix, "Preview updated — press Triangle to apply live");
-    } else if (st.tab == Tab::LayoutHud) {
+        TriggerPreviewToast(st, c.notifPrefix, "Live toast preview updated");
+    } else if (st.blade == Blade::HudLayout) {
         switch (idx) {
             case 0: c.barMode = (c.barMode + delta + 3) % 3; break;
             case 1: c.barH += delta * 4; break;
@@ -854,16 +628,16 @@ void ApplyLiveToPs4(AppState& st) {
     g_appAction = "apply_live";
     std::string err;
     if (!SaveThemeConfig(st.paths, st.cfg, err)) {
-        SetStatus(st, err, pal::kErr);
+        SetStatus(st, err, ui::kErr);
         return;
     }
     std::string msg, actErr;
     if (!InstallAndActivateShellPlugin(st.paths, msg, actErr)) {
-        SetStatus(st, "Saved theme.cfg — " + actErr, pal::kWarn);
+        SetStatus(st, "Saved theme.cfg — " + actErr, ui::kWarn);
         return;
     }
     RefreshSystemState(st);
-    SetStatus(st, "Applied live! " + msg, pal::kGreen);
+    SetStatus(st, "Applied live! " + msg, ui::kOk);
 }
 
 void SendTestToast(AppState& st) {
@@ -872,29 +646,29 @@ void SendTestToast(AppState& st) {
     std::string err;
     if (PushCustomNotification(st.paths, st.cfg.notifPrefix,
                                "SmackdThemes Live Test Notification!", st.cfg.notifBadge, err)) {
-        SetStatus(st, "Sent test notification to SceShellUI & preview!", pal::kBlue);
+        SetStatus(st, "Fired test notification to SceShellUI & stage!", StudioAccent(st.cfg));
     } else {
-        SetStatus(st, "Previewed toast (IPC note: " + err + ")", pal::kWarn);
+        SetStatus(st, "Stage previewed (" + err + ")", ui::kWarn);
     }
 }
 
 void BeginTextEditForItem(AppState& st, int idx) {
     TextFieldId fid = TXT_NONE;
     std::string title, initial;
-    if (st.tab == Tab::Notifications) {
+    if (st.blade == Blade::Toasts) {
         if (idx == 8) { fid = TXT_NOTIF_BADGE; title = "Badge Text"; initial = st.cfg.notifBadge; }
         else if (idx == 9) { fid = TXT_NOTIF_PREFIX; title = "Notification Title"; initial = st.cfg.notifPrefix; }
-    } else if (st.tab == Tab::LayoutHud) {
-        if (idx == 3) { fid = TXT_BAR_LEFT; title = "Status Bar Left Text"; initial = st.cfg.barLeft; }
-        else if (idx == 4) { fid = TXT_BAR_RIGHT; title = "Status Bar Right Tag"; initial = st.cfg.barRight; }
-        else if (idx == 9) { fid = TXT_GUIDE_TITLE; title = "Guide / Stealth Title"; initial = st.cfg.guideTitle; }
-        else if (idx == 10) { fid = TXT_GUIDE_SUBTITLE; title = "Guide Subtitle / Gamertag"; initial = st.cfg.guideSubtitle; }
+    } else if (st.blade == Blade::HudLayout) {
+        if (idx == 3) { fid = TXT_BAR_LEFT; title = "Bar Left Text"; initial = st.cfg.barLeft; }
+        else if (idx == 4) { fid = TXT_BAR_RIGHT; title = "Bar Right Tag"; initial = st.cfg.barRight; }
+        else if (idx == 9) { fid = TXT_GUIDE_TITLE; title = "Guide Title"; initial = st.cfg.guideTitle; }
+        else if (idx == 10) { fid = TXT_GUIDE_SUBTITLE; title = "Guide Subtitle"; initial = st.cfg.guideSubtitle; }
     }
     if (fid == TXT_NONE) return;
     if (ImeDialogBegin(title, initial, 56)) {
         st.pendingText = fid;
     } else {
-        SetStatus(st, "PS4 keyboard unavailable; edit " + title + " in theme.cfg if needed", pal::kWarn);
+        SetStatus(st, "OSK unavailable; edit " + title + " in theme.cfg", ui::kWarn);
     }
 }
 
@@ -916,7 +690,7 @@ void HandleCrossAction(AppState& st, const std::vector<EditorItem>& items, int i
             ApplyLiveToPs4(st);
             TriggerPreviewToast(st, st.cfg.notifPrefix, "Loaded profile: " + it.profileName);
         } else {
-            SetStatus(st, err, pal::kErr);
+            SetStatus(st, err, ui::kErr);
         }
         return;
     }
@@ -936,361 +710,477 @@ void HandleCrossAction(AppState& st, const std::vector<EditorItem>& items, int i
                 std::string fallback = st.cfg.presetName + "_" + std::to_string(st.profiles.size() + 1);
                 if (SaveProfile(st.paths, fallback, st.cfg, err)) {
                     RefreshSystemState(st);
-                    SetStatus(st, "Saved profile: " + fallback, pal::kGreen);
+                    SetStatus(st, "Saved profile: " + fallback, ui::kOk);
                 } else {
-                    SetStatus(st, err, pal::kErr);
+                    SetStatus(st, err, ui::kErr);
                 }
             }
             break;
         }
-        case ACT_INSTALL_SHELL: {
+        case ACT_INSTALL_SHELL:
             ApplyLiveToPs4(st);
             break;
-        }
         case ACT_TOGGLE_HOOK: {
             std::string err;
             bool next = !st.hookEnabled;
             if (SetDefaultHookEnabled(st.paths, next, err)) {
                 RefreshSystemState(st);
-                SetStatus(st, std::string("In-game Hook + Auto-Boot ") + (next ? "ENABLED" : "DISABLED"), pal::kGreen);
+                SetStatus(st, std::string("In-game Hook ") + (next ? "ENABLED" : "DISABLED"), ui::kOk);
             } else {
-                SetStatus(st, err, pal::kErr);
+                SetStatus(st, err, ui::kErr);
             }
             break;
         }
-        case ACT_TOGGLE_GUIDE: {
+        case ACT_TOGGLE_GUIDE:
             TriggerGuideToggle(st.paths);
-            SetStatus(st, "Toggled Guide / Stealth Blade inside SceShellUI", pal::kBlue);
+            SetStatus(st, "Toggled Guide Blade inside SceShellUI", StudioAccent(st.cfg));
             break;
-        }
-        case ACT_EXPORT_LOGS: {
-            std::string outPath, err;
-            if (ExportDebugBundle(st.paths, outPath, err)) {
-                SetStatus(st, "Exported debug bundle -> " + outPath, pal::kGreen);
-            } else {
-                SetStatus(st, err, pal::kErr);
-            }
-            break;
-        }
-        case ACT_CLEAR_LOGS: {
-            ClearAllLogs(st.paths);
-            RefreshSystemState(st);
-            SetStatus(st, "Cleared all crash & diagnostic logs", pal::kGreen);
-            break;
-        }
-        case ACT_REFRESH_STATUS: {
-            RefreshSystemState(st);
-            SetStatus(st, "Refreshed GoldHEN / SceShellUI status & logs", pal::kBlue);
-            break;
-        }
         case ACT_TOGGLE_AUTO_UPD: {
             st.cfg.autoUpdate = !st.cfg.autoUpdate;
             std::string err;
             SaveThemeConfig(st.paths, st.cfg, err);
-            SetStatus(st, std::string("Auto-Update on Startup ") + (st.cfg.autoUpdate ? "ON" : "OFF"), pal::kGreen);
+            SetStatus(st, std::string("Auto-Update ") + (st.cfg.autoUpdate ? "ON" : "OFF"), ui::kOk);
             break;
         }
-        case ACT_CHECK_UPDATE: {
+        case ACT_CHECK_UPDATE:
             st.updDismissed = false;
             if (st.updAvailable && !st.updDownloading) {
                 StartUpdateInstallAsync();
-                SetStatus(st, "Starting auto-update download & payload install...", pal::kBlue);
+                SetStatus(st, "Starting PayLoader self-update...", StudioAccent(st.cfg));
             } else {
                 StartUpdateCheck(true);
-                SetStatus(st, "Checking GitHub for newer SmackdThemes release...", pal::kBlue);
+                SetStatus(st, "Checking GitHub for updates...", StudioAccent(st.cfg));
+            }
+            break;
+        case ACT_EXPORT_LOGS: {
+            std::string outPath, err;
+            if (ExportDebugBundle(st.paths, outPath, err)) {
+                SetStatus(st, "Exported logs -> " + outPath, ui::kOk);
+            } else {
+                SetStatus(st, err, ui::kErr);
             }
             break;
         }
+        case ACT_CLEAR_LOGS:
+            ClearAllLogs(st.paths);
+            RefreshSystemState(st);
+            SetStatus(st, "Cleared all diagnostic logs", ui::kOk);
+            break;
+        case ACT_REFRESH_STATUS:
+            RefreshSystemState(st);
+            SetStatus(st, "Refreshed ShellUI & log status", StudioAccent(st.cfg));
+            break;
         default: break;
     }
 }
 
-// ─── Render Live 16:9 Mini-PS4 Preview ───────────────────────────────────────
+// ─── Render Live Console Screen Stage ────────────────────────────────────────
 
-void RenderMiniPs4Preview(Canvas& c, const AppState& st, int px, int py, int pw, int ph) {
+void RenderLiveStage(Canvas& c, const AppState& st, int sx, int sy, int sw, int sh) {
     const ThemeConfig& t = st.cfg;
-    const float sx = static_cast<float>(pw) / 1920.0f;
-    const float sy = static_cast<float>(ph) / 1080.0f;
-    auto Sx = [&](float v) { return px + static_cast<int>(v * sx + 0.5f); };
-    auto Sy = [&](float v) { return py + static_cast<int>(v * sy + 0.5f); };
-    auto Sw = [&](float v) { return std::max(1, static_cast<int>(v * sx + 0.5f)); };
-    auto Sh = [&](float v) { return std::max(1, static_cast<int>(v * sy + 0.5f)); };
+    const uint32_t acc = StudioAccent(t);
+    const float fx = static_cast<float>(sw) / 1920.0f;
+    const float fy = static_cast<float>(sh) / 1080.0f;
+    auto X = [&](float v) { return sx + static_cast<int>(v * fx + 0.5f); };
+    auto Y = [&](float v) { return sy + static_cast<int>(v * fy + 0.5f); };
+    auto W = [&](float v) { return std::max(1, static_cast<int>(v * fx + 0.5f)); };
+    auto H = [&](float v) { return std::max(1, static_cast<int>(v * fy + 0.5f)); };
 
-    // Outer bezel
-    c.FillRoundedRect(px - 3, py - 3, pw + 6, ph + 6, 14, StripAlpha(t.frameColor), 160);
-    c.FillRectGradH(px, py, pw, ph, 0x09132Au, 0x101E44u, 255);
+    // Studio stage chassis
+    c.FillRect(sx - 2, sy - 2, sw + 4, sh + 4, acc, 140);
+    c.FillRectGradH(sx, sy, sw, sh, 0x0B0E14u, 0x151A24u, 255);
 
-    // Simulated PS4 Home Screen tiles
-    int tileY = Sy(260);
-    int tileS = Sw(210);
+    // Subtle simulated PS4/Xbox dashboard tiles inside stage
+    const int tileY = Y(290);
+    const int tileS = W(220);
     for (int i = 0; i < 6; ++i) {
-        int tx = Sx(120 + i * 240);
-        uint32_t tc = (i == 1) ? StripAlpha(t.barAccent) : 0x1B2648u;
-        c.FillRoundedRect(tx, tileY, tileS, tileS, 8, tc, 210);
-        c.StrokeRoundedRect(tx, tileY, tileS, tileS, 8, (i == 1) ? 3 : 1,
-                            (i == 1) ? 0xFFFFFFu : 0x3A4A78u, 200);
+        int tx = X(110 + i * 255);
+        bool focus = (i == 1);
+        c.FillRoundedRect(tx, tileY, tileS, tileS, 6, focus ? acc : 0x202632u, focus ? 215 : 180);
+        c.StrokeRoundedRect(tx, tileY, tileS, tileS, 6, focus ? 3 : 1, focus ? 0xFFFFFFu : 0x353D4Eu, 220);
     }
-    c.DrawText("PS4 XMB Preview", Sx(120), Sy(220), 16, 0xAAB8DCu, 300);
+    c.DrawText("HOME DASHBOARD", X(110), Y(250), 17, 0x9AA3B5u, 320);
 
     // Screen Tint
     if (t.tintOpacity > 0.005f) {
-        uint8_t ta = static_cast<uint8_t>(std::min(255.0f, t.tintOpacity * 255.0f));
-        c.FillRect(px, py, pw, ph, StripAlpha(t.tintColor), ta);
+        c.FillRect(sx, sy, sw, sh, StripAlpha(t.tintColor),
+                   static_cast<uint8_t>(std::min(255.f, t.tintOpacity * 255.f)));
     }
 
-    // Frame borders
-    int ft = std::max(2, Sh(static_cast<float>(t.frameThick)));
+    // Screen Frame Borders
+    int ft = std::max(2, H(static_cast<float>(t.frameThick)));
     if (t.frameMode == SMKD_FRAME_TOP_BOT || t.frameMode == SMKD_FRAME_FULL) {
-        c.FillRect(px, py, pw, ft, StripAlpha(t.frameColor), 255);
-        c.FillRect(px, py + ph - ft, pw, ft, StripAlpha(t.frameColor), 255);
+        c.FillRect(sx, sy, sw, ft, StripAlpha(t.frameColor), 255);
+        c.FillRect(sx, sy + sh - ft, sw, ft, StripAlpha(t.frameColor), 255);
     }
     if (t.frameMode == SMKD_FRAME_FULL) {
-        c.FillRect(px, py, ft, ph, StripAlpha(t.frameColor), 255);
-        c.FillRect(px + pw - ft, py, ft, ph, StripAlpha(t.frameColor), 255);
+        c.FillRect(sx, sy, ft, sh, StripAlpha(t.frameColor), 255);
+        c.FillRect(sx + sw - ft, sy, ft, sh, StripAlpha(t.frameColor), 255);
     }
 
     // Status Bar
     if (t.barMode != SMKD_BAR_OFF) {
-        int barH = Sh(static_cast<float>(t.barH));
-        int barY = (t.barMode == SMKD_BAR_BOTTOM) ? (py + ph - barH) : py;
-        int accY = (t.barMode == SMKD_BAR_BOTTOM) ? barY : (barY + barH - 2);
-        uint8_t ba = static_cast<uint8_t>(t.barOpacity * 255.0f);
-        c.FillRect(px, barY, pw, barH, StripAlpha(t.barBg), ba);
-        c.FillRect(px, accY, pw, 2, StripAlpha(t.barAccent), 255);
-        c.DrawText(t.barLeft, px + 14, barY + barH - 6, 13, StripAlpha(t.barText), pw / 2);
+        int bh = H(static_cast<float>(t.barH));
+        int by = (t.barMode == SMKD_BAR_BOTTOM) ? (sy + sh - bh) : sy;
+        int ay = (t.barMode == SMKD_BAR_BOTTOM) ? by : (by + bh - 3);
+        c.FillRect(sx, by, sw, bh, StripAlpha(t.barBg), static_cast<uint8_t>(t.barOpacity * 255.f));
+        c.FillRect(sx, ay, sw, 3, StripAlpha(t.barAccent), 255);
+        c.DrawText(t.barLeft, sx + 18, by + bh - 7, 15, StripAlpha(t.barText), sw / 2);
         std::string rTxt = t.barRight;
         if (t.barShowClock) rTxt += (rTxt.empty() ? "UP 00:42" : "  |  UP 00:42");
-        int rw = c.MeasureText(rTxt, 13);
-        c.DrawText(rTxt, px + pw - rw - 14, barY + barH - 6, 13, StripAlpha(t.barText), pw / 2);
+        int rw = c.MeasureText(rTxt, 15);
+        c.DrawText(rTxt, sx + sw - rw - 18, by + bh - 7, 15, StripAlpha(t.barText), sw / 2);
     }
 
-    // Guide / Stealth Blade Preview
+    // Guide / Stealth Blade Overlay
     if (t.guideMode != SMKD_GUIDE_OFF) {
-        int gw = Sw(static_cast<float>(t.guideW));
-        int gh = Sh(430);
-        int gx = t.guideSide ? (px + pw - gw - 14) : (px + 14);
-        int gy = (t.barMode == SMKD_BAR_TOP) ? (py + Sh(static_cast<float>(t.barH)) + 10) : (py + 14);
-        c.FillRoundedRect(gx - 2, gy - 2, gw + 4, gh + 4, 8, StripAlpha(t.guideBorder), 230);
-        c.FillRoundedRect(gx, gy, gw, gh, 6, StripAlpha(t.guideBg), 235);
-        c.FillRect(gx, gy, gw, Sh(56), StripAlpha(t.guideAccent), 255);
-        c.DrawText(t.guideTitle, gx + 10, gy + 20, 14, 0xFFFFFFu, gw - 16);
-        c.DrawText(t.guideSubtitle, gx + 10, gy + 44, 11, StripAlpha(t.guideText), gw - 16);
-        c.DrawText("• Preset: " + t.presetName, gx + 10, gy + 72, 11, StripAlpha(t.guideText), gw - 16);
-        c.DrawText("• GoldHEN Shell Active", gx + 10, gy + 94, 11, StripAlpha(t.guideText), gw - 16);
-        c.DrawText("L1+R1+Options to toggle", gx + 10, gy + gh - 10, 10, StripAlpha(t.guideBorder), gw - 16);
+        int gw = W(static_cast<float>(t.guideW));
+        int gh = H(430);
+        int gx = t.guideSide ? (sx + sw - gw - 16) : (sx + 16);
+        int gy = (t.barMode == SMKD_BAR_TOP) ? (sy + H(static_cast<float>(t.barH)) + 12) : (sy + 16);
+        c.FillRect(gx - 2, gy - 2, gw + 4, gh + 4, StripAlpha(t.guideBorder), 235);
+        c.FillRect(gx, gy, gw, gh, StripAlpha(t.guideBg), 240);
+        c.FillRect(gx, gy, gw, H(56), StripAlpha(t.guideAccent), 255);
+        c.DrawText(t.guideTitle, gx + 12, gy + 22, 16, 0xFFFFFFu, gw - 20);
+        c.DrawText(t.guideSubtitle, gx + 12, gy + 48, 12, StripAlpha(t.guideText), gw - 20);
+        c.DrawText("Preset: " + t.presetName, gx + 12, gy + 82, 13, StripAlpha(t.guideText), gw - 20);
+        c.DrawText("GoldHEN SceShellUI Active", gx + 12, gy + 106, 13, StripAlpha(t.guideText), gw - 20);
+        c.DrawText("L1+R1+Options to toggle", gx + 12, gy + gh - 12, 12, StripAlpha(t.guideBorder), gw - 20);
     }
 
-    // Live Notification Toast Preview
+    // Live Notification Toast
     if (st.previewToastActive) {
-        int tw = Sw(static_cast<float>(t.notifW));
-        int th = Sh(static_cast<float>(t.notifH));
-        int tx = px + 18, ty = py + 24;
-        int topY = (t.barMode == SMKD_BAR_TOP) ? (py + Sh(static_cast<float>(t.barH)) + 12) : (py + 14);
-        int botY = (t.barMode == SMKD_BAR_BOTTOM) ? (py + ph - Sh(static_cast<float>(t.barH)) - th - 12) : (py + ph - th - 16);
+        int tw = W(static_cast<float>(t.notifW));
+        int th = H(static_cast<float>(t.notifH));
+        int tx = sx + 20, ty = sy + 24;
+        int topY = (t.barMode == SMKD_BAR_TOP) ? (sy + H(static_cast<float>(t.barH)) + 14) : (sy + 16);
+        int botY = (t.barMode == SMKD_BAR_BOTTOM) ? (sy + sh - H(static_cast<float>(t.barH)) - th - 14) : (sy + sh - th - 18);
         switch (t.notifPos) {
-            case SMKD_POS_TOP_LEFT:      tx = px + 18; ty = topY; break;
-            case SMKD_POS_TOP_CENTER:    tx = px + (pw - tw) / 2; ty = topY; break;
-            case SMKD_POS_TOP_RIGHT:     tx = px + pw - tw - 18; ty = topY; break;
-            case SMKD_POS_BOTTOM_LEFT:   tx = px + 18; ty = botY; break;
-            case SMKD_POS_BOTTOM_CENTER: tx = px + (pw - tw) / 2; ty = botY; break;
+            case SMKD_POS_TOP_LEFT:      tx = sx + 20; ty = topY; break;
+            case SMKD_POS_TOP_CENTER:    tx = sx + (sw - tw) / 2; ty = topY; break;
+            case SMKD_POS_TOP_RIGHT:     tx = sx + sw - tw - 20; ty = topY; break;
+            case SMKD_POS_BOTTOM_LEFT:   tx = sx + 20; ty = botY; break;
+            case SMKD_POS_BOTTOM_CENTER: tx = sx + (sw - tw) / 2; ty = botY; break;
             case SMKD_POS_BOTTOM_RIGHT:
-            default:                     tx = px + pw - tw - 18; ty = botY; break;
+            default:                     tx = sx + sw - tw - 20; ty = botY; break;
         }
         int bw = std::min(4, t.notifBorderW);
         uint8_t na = static_cast<uint8_t>(t.notifOpacity * 255.0f);
-        if (bw > 0) c.FillRoundedRect(tx - bw, ty - bw, tw + bw * 2, th + bw * 2, 10, StripAlpha(t.notifBorder), na);
-        c.FillRoundedRect(tx, ty, tw, th, 8, StripAlpha(t.notifBg), na);
+        if (bw > 0) c.FillRoundedRect(tx - bw, ty - bw, tw + bw * 2, th + bw * 2, 12, StripAlpha(t.notifBorder), na);
+        c.FillRoundedRect(tx, ty, tw, th, 10, StripAlpha(t.notifBg), na);
 
-        int textX = tx + 14;
+        int textX = tx + 16;
         if (t.notifStyle == SMKD_NOTIF_XBOX360_PILL) {
-            int bs = std::max(22, th - 14);
+            int bs = std::max(26, th - 16);
             c.FillRect(tx, ty, tw, 3, StripAlpha(t.notifAccent), 255);
-            c.FillRoundedRect(tx + 8, ty + (th - bs) / 2, bs, bs, bs / 2, StripAlpha(t.notifAccent), 255);
-            int btw = c.MeasureText(t.notifBadge, 11);
-            c.DrawText(t.notifBadge, tx + 8 + (bs - btw) / 2, ty + th / 2 + 4, 11, 0xFFFFFFu, bs);
-            textX = tx + 16 + bs;
+            c.FillRoundedRect(tx + 10, ty + (th - bs) / 2, bs, bs, bs / 2, StripAlpha(t.notifAccent), 255);
+            int btw = c.MeasureText(t.notifBadge, 12);
+            c.DrawText(t.notifBadge, tx + 10 + (bs - btw) / 2, ty + th / 2 + 5, 12, 0xFFFFFFu, bs);
+            textX = tx + 18 + bs;
         } else {
-            c.FillRect(tx, ty, 5, th, StripAlpha(t.notifAccent), 255);
+            c.FillRect(tx, ty, 6, th, StripAlpha(t.notifAccent), 255);
             if (t.notifStyle == SMKD_NOTIF_STEALTH_BAR) {
-                c.FillRoundedRect(tx + 10, ty + 6, 56, 16, 4, StripAlpha(t.notifAccent), 255);
-                c.DrawText(t.notifBadge, tx + 14, ty + 18, 10, 0xFFFFFFu, 52);
+                c.FillRoundedRect(tx + 12, ty + 8, 66, 18, 4, StripAlpha(t.notifAccent), 255);
+                c.DrawText(t.notifBadge, tx + 17, ty + 21, 11, 0xFFFFFFu, 58);
             }
         }
-        int titleX = (t.notifStyle == SMKD_NOTIF_STEALTH_BAR) ? (tx + 72) : textX;
-        c.DrawText(st.previewToastTitle, titleX, ty + 20, 12, StripAlpha(t.notifTitleC), tx + tw - titleX - 8);
-        c.DrawText(st.previewToastBody,  textX,  ty + 38, 11, StripAlpha(t.notifBodyC),  tx + tw - textX - 8);
+        int titleX = (t.notifStyle == SMKD_NOTIF_STEALTH_BAR) ? (tx + 86) : textX;
+        c.DrawText(st.previewToastTitle, titleX, ty + 23, 14, StripAlpha(t.notifTitleC), tx + tw - titleX - 10);
+        c.DrawText(st.previewToastBody,  textX,  ty + 44, 13, StripAlpha(t.notifBodyC),  tx + tw - textX - 10);
     }
 }
 
-// ─── Full Frame Render ───────────────────────────────────────────────────────
+// ─── Right Visual Inspector Drawer ───────────────────────────────────────────
 
-void RenderFrame(Canvas& c, const AppState& st, const std::vector<EditorItem>& items) {
-    c.Clear(pal::kBg0);
-    c.FillRectGradH(0, 0, Canvas::Width, 94, 0x0B1028u, 0x161238u, 255);
-    c.FillRectFlowH(0, 92, Canvas::Width, 3, 0xFF3DA6u, 0x38A8FFu, static_cast<float>(st.nowUs % 4000000ull) / 4000000.0f, 255);
+void RenderRightInspector(Canvas& c, const AppState& st, const std::vector<EditorItem>& items, int rx, int ry, int rw, int rh) {
+    const uint32_t acc = StudioAccent(st.cfg);
+    c.FillRect(rx, ry, rw, rh, ui::kSurface, 255);
+    c.FillRect(rx, ry, 4, rh, acc, 255);
+    c.FillRect(rx, ry + rh - 1, rw, 1, ui::kLine, 255);
 
-    // Header Title + Status Pills
-    c.FillRoundedRect(36, 18, 230, 52, 12, 0xFF3DA6u, 255);
-    c.DrawText("#GetSmackd", 52, 52, 24, 0x12081Cu, 210);
-    c.DrawText("Theme & Notification Studio", 286, 42, 28, pal::kText, 520);
-    c.DrawText("v01.01  •  Full Xbox 360 / Stealth / Custom PS4 Shell Customizer", 286, 70, 17, pal::kSub, 650);
+    const int bIdx = static_cast<int>(st.blade);
+    const int sel  = st.sel[bIdx];
 
-    // Live Shell Status Pill
-    const bool shellLive = st.shell.recentlyActive && st.shell.widgetsOk;
-    uint32_t pillCol = shellLive ? pal::kGreen : (st.shell.aliveFilePresent ? pal::kWarn : pal::kMuted);
-    std::string pillTxt = shellLive
-        ? ("SHELL LIVE (" + st.shell.scene + " rev " + std::to_string(st.shell.rev) + ")")
-        : (st.shell.aliveFilePresent ? "SHELL IDLE / RELOAD" : "SHELL NOT LOADED");
-    c.FillRoundedRect(1320, 22, 340, 44, 12, pal::kCard, 255);
-    c.StrokeRoundedRect(1320, 22, 340, 44, 12, 2, StripAlpha(pillCol), 255);
-    c.FillRoundedRect(1334, 37, 14, 14, 7, StripAlpha(pillCol), 255);
-    c.DrawText(pillTxt, 1358, 50, 18, pal::kText, 290);
-
-    // Hook Status Pill
-    c.FillRoundedRect(1676, 22, 208, 44, 12, pal::kCard, 255);
-    c.StrokeRoundedRect(1676, 22, 208, 44, 12, 2, st.hookEnabled ? 0x38A8FFu : 0x44507Au, 255);
-    c.DrawText(st.hookEnabled ? "IN-GAME HOOK: ON" : "IN-GAME HOOK: OFF", 1692, 50, 17,
-               st.hookEnabled ? 0x66E0FFu : pal::kSub, 180);
-
-    // Tab Strip
-    for (int i = 0; i < static_cast<int>(Tab::Count); ++i) {
-        int tx = 36 + i * 260;
-        int ty = 110;
-        bool active = (static_cast<int>(st.tab) == i);
-        c.FillRoundedRect(tx, ty, 246, 46, 10, active ? 0x1F2C5Cu : pal::kBg1, 255);
-        if (active) c.FillRectFlowH(tx, ty + 42, 246, 4, 0xFF3DA6u, 0x38A8FFu, 0.25f, 255);
-        c.StrokeRoundedRect(tx, ty, 246, 46, 10, active ? 2 : 1, active ? 0x38A8FFu : 0x26315Eu, 255);
-        c.DrawText(TabName(static_cast<Tab>(i)), tx + 18, ty + 30, 20, active ? pal::kText : pal::kSub, 220);
-    }
-
-    // Crash Alert Banner if any
-    if (st.hasCrash) {
-        c.FillRoundedRect(1360, 110, 524, 46, 10, 0x3A1220u, 255);
-        c.StrokeRoundedRect(1360, 110, 524, 46, 10, 2, 0xFF5C7Au, 255);
-        c.DrawText("! " + st.crashBanner + " (Check System & Logs)", 1378, 139, 17, 0xFF8AA2u, 490);
-    }
-
-    // Left Column: Option List Panel
-    constexpr int kListX = 36;
-    constexpr int kListY = 174;
-    constexpr int kListW = 860;
-    constexpr int kListH = 770;
-    c.FillRoundedRect(kListX, kListY, kListW, kListH, 16, pal::kBg1, 255);
-    c.StrokeRoundedRect(kListX, kListY, kListW, kListH, 16, 2, StripAlpha(pal::kBorder), 255);
-
-    const int tabIdx = static_cast<int>(st.tab);
-    const int sel = st.sel[tabIdx];
-    const int scroll = st.scroll[tabIdx];
-    constexpr int kVisible = 7;
-    constexpr int kRowH = 100;
-
-    for (int row = 0; row < kVisible; ++row) {
-        int idx = scroll + row;
-        if (idx >= static_cast<int>(items.size())) break;
-        const EditorItem& it = items[static_cast<size_t>(idx)];
-        bool isSel = (idx == sel);
-        int rx = kListX + 16;
-        int ry = kListY + 16 + row * kRowH;
-        int rw = kListW - 32;
-        int rh = kRowH - 10;
-
-        c.FillRoundedRect(rx, ry, rw, rh, 12, isSel ? pal::kCardSel : pal::kCard, 255);
-        c.StrokeRoundedRect(rx, ry, rw, rh, 12, isSel ? 2 : 1, isSel ? 0x38A8FFu : 0x26315Eu, 255);
-        if (isSel) c.FillRect(rx, ry + 10, 5, rh - 20, 0xFF3DA6u, 255);
-
-        c.DrawText(it.label, rx + 18, ry + 34, 22, pal::kText, 480);
-        c.DrawText(it.hint,  rx + 18, ry + 64, 15, isSel ? 0xC8D4F8u : pal::kMuted, rw - 240);
-
-        // Right value / swatch / slider
-        int valX = rx + rw - 220;
-        if (it.kind == ItemKind::ColorSwatch || (it.kind == ItemKind::Action && it.swatchColor != 0)) {
-            c.FillRoundedRect(valX - 36, ry + 14, 28, 28, 6, StripAlpha(it.swatchColor), 255);
-            c.StrokeRoundedRect(valX - 36, ry + 14, 28, 28, 6, 1, 0xFFFFFFu, 200);
+    if (st.blade == Blade::Toasts || st.blade == Blade::HudLayout) {
+        // 1. Visual 3x2 Screen Anchor Map (shows where toasts & bars sit)
+        c.DrawText("SCREEN ANCHOR MAP", rx + 22, ry + 34, 18, ui::kWhite, rw - 40);
+        const int mapX = rx + 22, mapY = ry + 50, mapW = rw - 44, mapH = 148;
+        c.FillRect(mapX, mapY, mapW, mapH, ui::kVoid, 255);
+        c.StrokeRoundedRect(mapX, mapY, mapW, mapH, 6, 1, ui::kLine, 255);
+        for (int pos = 0; pos < 6; ++pos) {
+            int col = pos % 3;
+            int row = pos / 3;
+            int cx = mapX + 14 + col * ((mapW - 28) / 3);
+            int cy = mapY + 14 + row * 68;
+            int cw = ((mapW - 44) / 3);
+            int ch = 48;
+            bool active = (pos == st.cfg.notifPos);
+            c.FillRoundedRect(cx, cy, cw, ch, 6, active ? acc : ui::kTile, 255);
+            c.StrokeRoundedRect(cx, cy, cw, ch, 6, active ? 2 : 1, active ? 0xFFFFFFu : ui::kLine, 255);
+            const char* lbl = (pos == 0) ? "TOP-L" : (pos == 1) ? "TOP-C" : (pos == 2) ? "TOP-R" :
+                              (pos == 3) ? "BOT-L" : (pos == 4) ? "BOT-C" : "BOT-R";
+            c.DrawText(lbl, cx + 14, cy + 31, 15, active ? 0x0B0C0Fu : ui::kSilver, cw - 12);
         }
-        int vtw = c.MeasureText(it.valueText, 19);
-        uint32_t vCol = (it.valueText == "ACTIVE" || it.valueText == "ENABLED" || it.valueText == "LIVE (Reload)")
-                        ? pal::kGreen : (isSel ? 0x66E0FFu : pal::kSub);
-        c.DrawText(it.valueText, rx + rw - vtw - 18, ry + 35, 19, StripAlpha(vCol), 240);
 
-        if (it.progress01 >= 0.0f) {
-            int bx = rx + rw - 210;
-            int by = ry + 54;
-            int bw = 192;
-            c.FillRoundedRect(bx, by, bw, 10, 5, 0x0A0E22u, 255);
-            int fw = std::max(6, static_cast<int>(bw * std::max(0.0f, std::min(1.0f, it.progress01))));
-            c.FillRoundedRectGradH(bx, by, fw, 10, 5, 0xFF3DA6u, 0x38A8FFu, 255);
+        // 2. 4x4 Color Swatch Matrix
+        c.DrawText("COLOR SWATCHES (Left / Right cycles)", rx + 22, ry + 236, 17, ui::kWhite, rw - 40);
+        uint32_t activeSwatch = acc;
+        if (sel >= 0 && sel < static_cast<int>(items.size()) && items[static_cast<size_t>(sel)].kind == ItemKind::ColorSwatch) {
+            activeSwatch = StripAlpha(items[static_cast<size_t>(sel)].swatchColor);
         }
-    }
+        const auto& swatches = GetColorSwatches();
+        for (size_t i = 0; i < swatches.size() && i < 16; ++i) {
+            int sc = static_cast<int>(i % 4);
+            int sr = static_cast<int>(i / 4);
+            int bx = rx + 22 + sc * 102;
+            int by = ry + 252 + sr * 56;
+            bool hit = (StripAlpha(swatches[i].argb) == StripAlpha(activeSwatch));
+            c.FillRoundedRect(bx, by, 92, 46, 6, StripAlpha(swatches[i].argb), 255);
+            c.StrokeRoundedRect(bx, by, 92, 46, 6, hit ? 3 : 1, hit ? 0xFFFFFFu : ui::kLine, 255);
+        }
 
-    // Right Column: Live 16:9 Preview + Diagnostics Panel
-    constexpr int kRightX = 920;
-    constexpr int kRightW = 964;
-    c.FillRoundedRect(kRightX, kListY, kRightW, 560, 16, pal::kBg1, 255);
-    c.StrokeRoundedRect(kRightX, kListY, kRightW, 560, 16, 2, StripAlpha(pal::kBorder), 255);
-    c.DrawText("LIVE PS4 PREVIEW  (Updates in Real Time)", kRightX + 20, kListY + 32, 19, 0x66E0FFu, 500);
-    RenderMiniPs4Preview(c, st, kRightX + 26, kListY + 46, 912, 496);
+        // 3. Active Field Hint Box
+        c.FillRect(rx + 22, ry + 492, rw - 44, 100, ui::kTile, 255);
+        c.FillRect(rx + 22, ry + 492, 4, 100, acc, 255);
+        if (sel >= 0 && sel < static_cast<int>(items.size())) {
+            c.DrawText(items[static_cast<size_t>(sel)].label, rx + 36, ry + 522, 18, ui::kWhite, rw - 68);
+            c.DrawText(items[static_cast<size_t>(sel)].hint,  rx + 36, ry + 552, 15, ui::kSilver, rw - 68);
+            c.DrawText("Value: " + items[static_cast<size_t>(sel)].valueText, rx + 36, ry + 578, 15, acc, rw - 68);
+        }
+    } else if (st.blade == Blade::System) {
+        c.DrawText("HARDWARE & SHELL TELEMETRY", rx + 22, ry + 34, 18, ui::kWhite, rw - 40);
+        auto drawStat = [&](int row, const char* k, const std::string& v, uint32_t col) {
+            int y = ry + 56 + row * 40;
+            c.FillRect(rx + 22, y, rw - 44, 34, ui::kTile, 255);
+            c.DrawText(k, rx + 34, y + 23, 15, ui::kSilver, 170);
+            int vw = c.MeasureText(v, 15);
+            c.DrawText(v, rx + rw - 34 - vw, y + 23, 15, col, 220);
+        };
+        const bool live = st.shell.recentlyActive && st.shell.widgetsOk;
+        drawStat(0, "SceShellUI PRX", live ? ("LIVE PID " + std::to_string(st.shell.pid)) : "NOT LOADED", live ? ui::kOk : ui::kWarn);
+        drawStat(1, "Mono / PUI Layer", st.shell.monoOk ? ("OK (" + st.shell.scene + ")") : "WAITING", st.shell.monoOk ? ui::kOk : ui::kDim);
+        drawStat(2, "Notif Detour", st.shell.detourOk ? "HOOKED" : "INACTIVE", st.shell.detourOk ? ui::kOk : ui::kDim);
+        drawStat(3, "In-Game Hook", st.hookEnabled ? "ENABLED [default]" : "DISABLED", st.hookEnabled ? ui::kOk : ui::kSilver);
+        drawStat(4, "Auto-Update", st.cfg.autoUpdate ? ("ON (v" + std::string(kThemeAppVersion) + ")") : "OFF", st.cfg.autoUpdate ? acc : ui::kSilver);
 
-    // Right Bottom Card: Log Console (on System & Logs tab) OR Quick Guide Card
-    constexpr int kBotY = 750;
-    constexpr int kBotH = 194;
-    c.FillRoundedRect(kRightX, kBotY, kRightW, kBotH, 16, pal::kBg1, 255);
-    c.StrokeRoundedRect(kRightX, kBotY, kRightW, kBotH, 16, 2, StripAlpha(pal::kBorder), 255);
-
-    if (st.tab == Tab::SystemLogs) {
-        c.DrawText("LIVE CRASH & DIAGNOSTIC LOGS (L2/R2 to scroll)", kRightX + 20, kBotY + 28, 17, 0xFFC857u, 600);
+        c.DrawText("DIAGNOSTIC LOGS (L2/R2 scroll)", rx + 22, ry + 280, 16, ui::kWarn, rw - 40);
+        c.FillRect(rx + 22, ry + 292, rw - 44, 300, ui::kVoid, 255);
         int total = static_cast<int>(st.logLines.size());
-        int maxOff = std::max(0, total - 6);
+        int maxOff = std::max(0, total - 10);
         int off = std::max(0, std::min(maxOff, maxOff - st.logScroll));
-        for (int i = 0; i < 6 && off + i < total; ++i) {
+        for (int i = 0; i < 10 && off + i < total; ++i) {
             const std::string& ln = st.logLines[static_cast<size_t>(off + i)];
-            uint32_t lc = pal::kSub;
-            if (ln.find("CRASH") != std::string::npos || ln.find("[ERR]") != std::string::npos) lc = pal::kErr;
-            else if (ln.find("WARN") != std::string::npos) lc = pal::kWarn;
-            else if (ln.find("OK") != std::string::npos || ln.find("Attached") != std::string::npos) lc = pal::kGreen;
-            c.DrawText(ln, kRightX + 20, kBotY + 56 + i * 23, 15, StripAlpha(lc), kRightW - 40);
+            uint32_t lc = ui::kSilver;
+            if (ln.find("CRASH") != std::string::npos || ln.find("[ERR") != std::string::npos) lc = ui::kErr;
+            else if (ln.find("WARN") != std::string::npos) lc = ui::kWarn;
+            else if (ln.find("OK") != std::string::npos || ln.find("BOOT") != std::string::npos) lc = ui::kOk;
+            c.DrawText(ln, rx + 30, ry + 318 + i * 27, 13, lc, rw - 60);
         }
         if (st.logLines.empty()) {
-            c.DrawText("No logs yet. Click '1-Click Install & Activate Live Shell' to start.", kRightX + 20, kBotY + 76, 17, pal::kMuted, kRightW - 40);
+            c.DrawText("No log lines yet. Activate Shell!", rx + 32, ry + 332, 15, ui::kDim, rw - 60);
         }
     } else {
-        c.DrawText("QUICK NOOB-FRIENDLY CONTROLS", kRightX + 20, kBotY + 32, 18, 0xFF86C8u, 500);
-        c.DrawText("• D-Pad Left / Right : Adjust any slider, color swatch, position, or style", kRightX + 20, kBotY + 64, 17, pal::kText, kRightW - 40);
-        c.DrawText("• Cross (X)          : Apply preset, toggle switch, or edit text", kRightX + 20, kBotY + 94, 17, pal::kText, kRightW - 40);
-        c.DrawText("• Square ([])        : Send a Test Notification right now (Preview + PS4)", kRightX + 20, kBotY + 124, 17, pal::kText, kRightW - 40);
-        c.DrawText("• Triangle (/\\)      : Save & Hot-Reload Live into SceShellUI (No Reboot!)", kRightX + 20, kBotY + 154, 17, pal::kText, kRightW - 40);
+        // Presets & Profiles Inspector: Active Theme DNA + Quick Guide
+        c.DrawText("ACTIVE SKIN DNA", rx + 22, ry + 34, 18, ui::kWhite, rw - 40);
+        c.DrawText(st.cfg.presetName, rx + 22, ry + 68, 24, acc, rw - 40);
+
+        const uint32_t dna[5] = {
+            StripAlpha(st.cfg.barBg), StripAlpha(st.cfg.barAccent),
+            StripAlpha(st.cfg.notifBg), StripAlpha(st.cfg.notifAccent),
+            StripAlpha(st.cfg.guideAccent)
+        };
+        for (int i = 0; i < 5; ++i) {
+            c.FillRoundedRect(rx + 22 + i * 82, ry + 88, 74, 34, 6, dna[i], 255);
+            c.StrokeRoundedRect(rx + 22 + i * 82, ry + 88, 74, 34, 6, 1, ui::kLine, 255);
+        }
+
+        auto rowInfo = [&](int row, const char* k, const std::string& v) {
+            int y = ry + 144 + row * 42;
+            c.FillRect(rx + 22, y, rw - 44, 36, ui::kTile, 255);
+            c.DrawText(k, rx + 34, y + 24, 15, ui::kSilver, 160);
+            int vw = c.MeasureText(v, 15);
+            c.DrawText(v, rx + rw - 34 - vw, y + 24, 15, ui::kWhite, 240);
+        };
+        rowInfo(0, "Toast Style", NotifStyleName(st.cfg.notifStyle));
+        rowInfo(1, "Toast Anchor", NotifPosName(st.cfg.notifPos));
+        rowInfo(2, "Status Bar", BarModeName(st.cfg.barMode));
+        rowInfo(3, "Guide Blade", GuideModeName(st.cfg.guideMode));
+        rowInfo(4, "Frame Border", FrameModeName(st.cfg.frameMode));
+
+        c.FillRect(rx + 22, ry + 380, rw - 44, 210, ui::kTile, 255);
+        c.FillRect(rx + 22, ry + 380, 4, 210, acc, 255);
+        c.DrawText("CONTROLS", rx + 38, ry + 412, 17, acc, rw - 68);
+        c.DrawText("L1 / R1      Switch Left Blade", rx + 38, ry + 446, 15, ui::kWhite, rw - 68);
+        c.DrawText("D-Pad        Pick / Adjust Values", rx + 38, ry + 474, 15, ui::kWhite, rw - 68);
+        c.DrawText("Cross (X)    Apply / Toggle / Edit", rx + 38, ry + 502, 15, ui::kWhite, rw - 68);
+        c.DrawText("Square ([])  Fire Test Toast", rx + 38, ry + 530, 15, ui::kWhite, rw - 68);
+        c.DrawText("Triangle     Apply Live to PS4", rx + 38, ry + 558, 15, ui::kWhite, rw - 68);
+    }
+}
+
+// ─── Full Studio Frame ───────────────────────────────────────────────────────
+
+void RenderFrame(Canvas& c, const AppState& st, const std::vector<EditorItem>& items) {
+    const uint32_t acc = StudioAccent(st.cfg);
+    c.Clear(ui::kVoid);
+
+    // 1. Left Vertical Blade Rail (x=0..268)
+    c.FillRect(0, 0, 268, Canvas::Height, ui::kRail, 255);
+    c.FillRect(267, 0, 1, Canvas::Height, ui::kLine, 255);
+
+    c.FillRect(0, 0, 268, 6, acc, 255);
+    c.DrawText("#GetSmackd", 24, 48, 28, ui::kWhite, 224);
+    c.DrawText("THEME STUDIO v01.02", 24, 76, 15, acc, 224);
+    c.FillRect(24, 94, 220, 1, ui::kLine, 255);
+
+    for (int i = 0; i < static_cast<int>(Blade::Count); ++i) {
+        Blade b = static_cast<Blade>(i);
+        bool active = (st.blade == b);
+        int by = 122 + i * 104;
+        int bw = active ? 276 : 244;
+        int bh = 88;
+        c.FillRect(0, by, bw, bh, active ? ui::kTileHot : ui::kSurface, 255);
+        if (active) {
+            c.FillRect(0, by, 8, bh, acc, 255);
+            c.FillRect(bw - 2, by, 2, bh, acc, 255);
+        } else {
+            c.FillRect(0, by, 3, bh, ui::kLine, 255);
+        }
+        c.DrawText(BladeTitle(b), 24, by + 40, 22, active ? ui::kWhite : ui::kSilver, 220);
+        c.DrawText(BladeSub(b),   24, by + 66, 14, active ? acc : ui::kDim, 220);
     }
 
-    // Bottom Status + Controls Footer
-    c.FillRect(0, 964, Canvas::Width, 116, 0x0A0E22u, 255);
-    c.FillRect(0, 964, Canvas::Width, 2, 0x26315Eu, 255);
-    c.DrawText(st.statusBanner, 36, 1002, 20, StripAlpha(st.statusColor), 1848);
-    c.DrawText("[L1/R1] Switch Tabs   [D-Pad] Adjust   [X] Select/Edit   [Square] Test Toast   [Triangle] Apply Live   [O] Exit",
-               36, 1044, 18, pal::kSub, 1848);
+    // Telemetry LEDs at bottom of Left Rail
+    const bool shellLive = st.shell.recentlyActive && st.shell.widgetsOk;
+    c.FillRect(24, 720, 220, 1, ui::kLine, 255);
+    auto led = [&](int y, const char* lbl, bool on, uint32_t col) {
+        c.FillRoundedRect(24, y - 11, 12, 12, 6, on ? col : ui::kDim, 255);
+        c.DrawText(lbl, 46, y, 15, on ? ui::kWhite : ui::kDim, 200);
+    };
+    led(760, shellLive ? "SceShellUI: LIVE" : "SceShellUI: OFF", shellLive, ui::kOk);
+    led(794, st.hookEnabled ? "Game Hook: ON" : "Game Hook: OFF", st.hookEnabled, acc);
+    led(828, st.cfg.autoUpdate ? "Auto-Update: ON" : "Auto-Update: OFF", st.cfg.autoUpdate, acc);
+    if (st.hasCrash) {
+        led(862, "Crash Log Found!", true, ui::kErr);
+    }
 
-    // Auto-Update Modal Overlay
+    // 2. Center Live Console Stage (x=296..1382, y=24..628)
+    RenderLiveStage(c, st, 296, 24, 1086, 604);
+
+    // 3. Right Visual Inspector Drawer (x=1406..1896, y=24..628)
+    RenderRightInspector(c, st, items, 1406, 24, 490, 604);
+
+    // 4. Bottom Horizontal Card Deck (x=296..1896, y=648..994)
+    constexpr int deckX = 296, deckY = 648, deckW = 1600, deckH = 346;
+    c.FillRect(deckX, deckY, deckW, deckH, ui::kSurface, 255);
+    c.FillRect(deckX, deckY, deckW, 2, ui::kLine, 255);
+
+    const int bIdx = static_cast<int>(st.blade);
+    const int sel  = st.sel[bIdx];
+
+    if (st.blade == Blade::Presets) {
+        // 3x2 Visual Theme Cards with mini theme silhouettes
+        const auto& presets = GetBuiltInPresets();
+        c.DrawText("CHOOSE A CONSOLE SKIN  (Cross to Apply Live)", deckX + 20, deckY + 32, 18, ui::kWhite, 700);
+        for (size_t i = 0; i < presets.size() && i < 6; ++i) {
+            int col = static_cast<int>(i % 3);
+            int row = static_cast<int>(i / 3);
+            int cx = deckX + 20 + col * 524;
+            int cy = deckY + 48 + row * 144;
+            int cw = 508, ch = 132;
+            bool isSel = (static_cast<int>(i) == sel);
+            bool isAct = (st.cfg.presetName == presets[i].name);
+
+            c.FillRect(cx, cy, cw, ch, isSel ? ui::kTileHot : ui::kTile, 255);
+            c.FillRect(cx, cy, 8, ch, StripAlpha(presets[i].previewAccent), 255);
+            if (isSel) {
+                c.StrokeRoundedRect(cx, cy, cw, ch, 2, 2, StripAlpha(presets[i].previewAccent), 255);
+            }
+            // Mini swatch header strip inside card
+            c.FillRect(cx + 22, cy + 16, cw - 40, 14, StripAlpha(presets[i].previewBg), 255);
+            c.FillRect(cx + 22, cy + 28, cw - 40, 3, StripAlpha(presets[i].previewAccent), 255);
+
+            c.DrawText(presets[i].name, cx + 22, cy + 64, 21, ui::kWhite, cw - 120);
+            c.DrawText(presets[i].subtitle, cx + 22, cy + 92, 14, ui::kSilver, cw - 40);
+            if (isAct) {
+                c.FillRoundedRect(cx + cw - 102, cy + 40, 84, 26, 4, StripAlpha(presets[i].previewAccent), 255);
+                c.DrawText("ACTIVE", cx + cw - 92, cy + 59, 14, 0x0B0C0Fu, 72);
+            }
+        }
+    } else {
+        // Clean 2-column hardware control deck (8 visible tiles: 4 rows x 2 cols)
+        const int scroll = st.scroll[bIdx];
+        c.DrawText(std::string(BladeTitle(st.blade)) + " CONTROLS  (Left/Right adjust  •  Cross edit/toggle)",
+                   deckX + 20, deckY + 30, 17, ui::kWhite, 900);
+
+        for (int slot = 0; slot < 8; ++slot) {
+            int idx = scroll + slot;
+            if (idx >= static_cast<int>(items.size())) break;
+            const EditorItem& it = items[static_cast<size_t>(idx)];
+            int col = slot % 2;
+            int row = slot / 2;
+            int tx = deckX + 20 + col * 784;
+            int ty = deckY + 44 + row * 73;
+            int tw = 768, th = 64;
+            bool isSel = (idx == sel);
+
+            c.FillRect(tx, ty, tw, th, isSel ? ui::kTileHot : ui::kTile, 255);
+            c.FillRect(tx, ty, 5, th, isSel ? acc : ui::kLine, 255);
+            if (isSel) c.StrokeRoundedRect(tx, ty, tw, th, 2, 1, acc, 255);
+
+            c.DrawText(it.label, tx + 18, ty + 28, 19, ui::kWhite, 420);
+            c.DrawText(it.hint,  tx + 18, ty + 51, 13, ui::kSilver, 460);
+
+            if (it.kind == ItemKind::ColorSwatch) {
+                c.FillRoundedRect(tx + tw - 246, ty + 14, 24, 24, 4, StripAlpha(it.swatchColor), 255);
+                c.StrokeRoundedRect(tx + tw - 246, ty + 14, 24, 24, 4, 1, 0xFFFFFFu, 200);
+            }
+            int vw = c.MeasureText(it.valueText, 18);
+            uint32_t vc = (it.valueText == "ON" || it.valueText == "ENABLED" || it.valueText == "LIVE (Reload)")
+                          ? ui::kOk : (isSel ? acc : ui::kWhite);
+            c.DrawText(it.valueText, tx + tw - vw - 18, ty + 29, 18, vc, 220);
+
+            if (it.progress01 >= 0.0f) {
+                int bx = tx + tw - 216, by = ty + 42, bw = 198;
+                c.FillRect(bx, by, bw, 8, ui::kVoid, 255);
+                int fw = std::max(4, static_cast<int>(bw * std::max(0.0f, std::min(1.0f, it.progress01))));
+                c.FillRect(bx, by, fw, 8, acc, 255);
+            }
+        }
+    }
+
+    // 5. Bottom Hardware Status Bar (y=1008..1080)
+    c.FillRect(268, 1008, Canvas::Width - 268, 72, ui::kRail, 255);
+    c.FillRect(268, 1008, Canvas::Width - 268, 1, ui::kLine, 255);
+    c.DrawText(st.statusBanner, 296, 1044, 18, StripAlpha(st.statusColor), 920);
+    const char* leg = "[L1/R1] Blade  [D-Pad] Adjust  [X] Select  [Square] Test Toast  [Triangle] Apply Live  [O] Exit";
+    int lw = c.MeasureText(leg, 15);
+    c.DrawText(leg, Canvas::Width - lw - 24, 1044, 15, ui::kSilver, 760);
+
+    // 6. Auto-Update Modal Overlay
     if (!st.updDismissed && (st.updAvailable || st.updDownloading || st.updFailed)) {
-        c.FillRect(0, 0, Canvas::Width, Canvas::Height, 0x04060Eu, 195);
-        constexpr int mx = 480, my = 320, mw = 960, mh = 380;
-        c.FillRoundedRect(mx, my, mw, mh, 20, pal::kBg1, 255);
-        c.StrokeRoundedRect(mx, my, mw, mh, 20, 2, st.updFailed ? 0xFF5C7Au : 0x38A8FFu, 255);
-        c.FillRectGradH(mx + 24, my, mw - 48, 4, 0xFF3DA6u, 0x38A8FFu, 255);
-        c.DrawText("SmackdThemes Auto-Updater", mx + 36, my + 56, 30, pal::kText, mw - 72);
-        c.DrawText("Target Version: v" + st.updVersion + "  (Current: v" + kThemeAppVersion + ")",
-                   mx + 36, my + 98, 20, 0x66E0FFu, mw - 72);
-        c.DrawText(st.updStatus, mx + 36, my + 150, 22, st.updFailed ? 0xFF8AA2u : pal::kGreen, mw - 72);
+        c.FillRect(0, 0, Canvas::Width, Canvas::Height, 0x050608u, 205);
+        constexpr int mx = 480, my = 330, mw = 960, mh = 360;
+        c.FillRect(mx, my, mw, mh, ui::kSurface, 255);
+        c.FillRect(mx, my, mw, 5, st.updFailed ? ui::kErr : acc, 255);
+        c.StrokeRoundedRect(mx, my, mw, mh, 4, 2, st.updFailed ? ui::kErr : acc, 255);
 
-        // Progress bar
-        c.FillRoundedRect(mx + 36, my + 190, mw - 72, 24, 12, 0x0A0E22u, 255);
-        int fw = std::max(12, ((mw - 72) * std::max(0, std::min(100, st.updPercent))) / 100);
-        c.FillRoundedRectGradH(mx + 36, my + 190, fw, 24, 12, 0xFF3DA6u, 0x38A8FFu, 255);
-        c.DrawText(std::to_string(st.updPercent) + "%", mx + 36, my + 248, 20, pal::kText, 120);
+        c.DrawText("SmackdThemes Auto-Updater", mx + 36, my + 56, 28, ui::kWhite, mw - 72);
+        c.DrawText("Target v" + st.updVersion + "  (Installed: v" + kThemeAppVersion + ")",
+                   mx + 36, my + 96, 19, acc, mw - 72);
+        c.DrawText(st.updStatus, mx + 36, my + 148, 21, st.updFailed ? ui::kErr : ui::kOk, mw - 72);
+
+        c.FillRect(mx + 36, my + 186, mw - 72, 20, ui::kVoid, 255);
+        int fw = std::max(8, ((mw - 72) * std::max(0, std::min(100, st.updPercent))) / 100);
+        c.FillRect(mx + 36, my + 186, fw, 20, acc, 255);
+        c.DrawText(std::to_string(st.updPercent) + "%", mx + 36, my + 240, 18, ui::kWhite, 120);
 
         if (st.updDownloading) {
-            c.DrawText("App will close automatically -> 1s delay -> payload installs PKG -> reopens!",
-                       mx + 36, my + 318, 18, pal::kSub, mw - 72);
+            c.DrawText("App closes automatically -> 1s delay -> payload installs PKG -> reopens!",
+                       mx + 36, my + 306, 17, ui::kSilver, mw - 72);
         } else {
             c.DrawText("[Cross] Install Update Now     [Circle] Dismiss",
-                       mx + 36, my + 318, 20, pal::kText, mw - 72);
+                       mx + 36, my + 306, 19, ui::kWhite, mw - 72);
         }
     }
 }
@@ -1301,26 +1191,42 @@ int main() {
     InstallAppCrashHandlers();
 
     ThemePaths paths;
-    EnsureDirectoryTree(paths.themeDir);
-    EnsureDirectoryTree(paths.logsDir);
-    EnsureDirectoryTree(paths.profilesDir);
 
+    // Step 1: Initialize logger in memory and PRELOAD all /app0 PKG assets BEFORE EscapeSandbox()!
+    // After jbc_set_cred(), /app0 is unreachable under jailbroken credentials.
     LogInit();
-    LogEnableFile(SMKD_APP_LOG);
-    LogMessage(LogLevel::Info, "=== SmackdThemes v01.01 starting ===");
-
-    g_appStage = "preload_assets";
-    // Must read /app0/assets/updater.elf BEFORE EscapeSandbox()!
-    if (!ReadWholeFile(paths.appRoot + "/assets/updater.elf", g_updaterElfBytes)) {
-        ReadWholeFile("assets/updater.elf", g_updaterElfBytes);
+    g_appStage = "preload_app0";
+    std::string fontBytes;
+    if (!ReadWholeFile(paths.appRoot + "/assets/fonts/NotoSans-Regular.ttf", fontBytes)) {
+        ReadWholeFile("assets/fonts/NotoSans-Regular.ttf", fontBytes);
     }
-    LogMessage(LogLevel::Info, "Preloaded updater.elf: %zu bytes", g_updaterElfBytes.size());
+    if (!ReadWholeFile(paths.appRoot + "/assets/" + SMKD_SHELL_PRX_NAME, g_shellPrxBytes)) {
+        ReadWholeFile("smackdthemeshell/build/" + std::string(SMKD_SHELL_PRX_NAME), g_shellPrxBytes);
+    }
+    if (!ReadWholeFile(paths.appRoot + "/assets/" + SMKD_HOOK_PRX_NAME, g_hookPrxBytes)) {
+        ReadWholeFile("smackdthemehook/build/" + std::string(SMKD_HOOK_PRX_NAME), g_hookPrxBytes);
+    }
+    if (!ReadWholeFile(paths.appRoot + "/assets/updater.elf", g_updaterElfBytes)) {
+        ReadWholeFile("thememanager/updater/updater.elf", g_updaterElfBytes);
+    }
+    SetBundledPluginBytes(g_shellPrxBytes, g_hookPrxBytes);
 
+    // Step 2: Escape PS4 sandbox.
     g_appStage = "escape_sandbox";
     if (!EscapeSandbox()) {
         LogMessage(LogLevel::Warn, "EscapeSandbox failed (continuing)");
     }
 
+    // Step 3: Now /user/data/SmackdThemes/logs is writable! Enable file log immediately.
+    EnsureDirectoryTree(paths.themeDir);
+    EnsureDirectoryTree(paths.logsDir);
+    EnsureDirectoryTree(paths.profilesDir);
+    LogEnableFile(SMKD_APP_LOG);
+    LogMessage(LogLevel::Info, "=== SmackdThemes v01.02 starting ===");
+    LogMessage(LogLevel::Info, "Preloaded: font=%zu shellPrx=%zu hookPrx=%zu updater=%zu",
+               fontBytes.size(), g_shellPrxBytes.size(), g_hookPrxBytes.size(), g_updaterElfBytes.size());
+
+    // Step 4: Initialize PS4 display & FreeType font.
     g_appStage = "display_init";
     PlatformDisplay display;
     if (!display.Init()) {
@@ -1330,14 +1236,11 @@ int main() {
         return 1;
     }
 
-    g_appStage = "load_assets";
     Canvas canvas;
-    std::string fontBytes;
-    if (!ReadWholeFile(paths.appRoot + "/assets/fonts/NotoSans-Regular.ttf", fontBytes)) {
-        ReadWholeFile("assets/fonts/NotoSans-Regular.ttf", fontBytes);
-    }
-    if (!fontBytes.empty()) {
-        canvas.InitFont(fontBytes);
+    if (!canvas.InitFont(fontBytes)) {
+        LogMessage(LogLevel::Error, "Canvas::InitFont failed (fontBytes=%zu)", fontBytes.size());
+    } else {
+        LogMessage(LogLevel::Info, "FreeType font initialized OK");
     }
 
     AppState st;
@@ -1345,13 +1248,14 @@ int main() {
     st.cfg   = MakePreset(0);
     LoadThemeConfig(st.paths, st.cfg);
     RefreshSystemState(st);
-    TriggerPreviewToast(st, st.cfg.notifPrefix, "Pick a preset or tweak anything below!");
-    EnsureUpdateNetInit();
-    StartUpdateCheck(st.cfg.autoUpdate);
+    TriggerPreviewToast(st, st.cfg.notifPrefix, "Pick a skin or tweak anything!");
 
 #ifdef __ORBIS__
     sceSystemServiceHideSplashScreen();
 #endif
+
+    EnsureUpdateNetInit();
+    StartUpdateCheck(st.cfg.autoUpdate);
 
     g_appStage = "main_loop";
     bool quit = false;
@@ -1379,6 +1283,36 @@ int main() {
             CloseForUpdate();
         }
 
+        if (st.pendingText != TXT_NONE && ImeDialogIsNativeActive()) {
+            std::string entered;
+            ImePollStatus ps = ImeDialogPoll(entered);
+            if (ps == ImePollStatus::Confirmed) {
+                switch (st.pendingText) {
+                    case TXT_NOTIF_BADGE:    st.cfg.notifBadge = entered; break;
+                    case TXT_NOTIF_PREFIX:   st.cfg.notifPrefix = entered; break;
+                    case TXT_BAR_LEFT:       st.cfg.barLeft = entered; break;
+                    case TXT_BAR_RIGHT:      st.cfg.barRight = entered; break;
+                    case TXT_GUIDE_TITLE:    st.cfg.guideTitle = entered; break;
+                    case TXT_GUIDE_SUBTITLE: st.cfg.guideSubtitle = entered; break;
+                    case TXT_NEW_PROFILE: {
+                        std::string err;
+                        if (SaveProfile(st.paths, entered, st.cfg, err)) {
+                            RefreshSystemState(st);
+                            SetStatus(st, "Saved profile: " + entered, ui::kOk);
+                        } else {
+                            SetStatus(st, err, ui::kErr);
+                        }
+                        break;
+                    }
+                    default: break;
+                }
+                ClampThemeConfig(st.cfg);
+                st.pendingText = TXT_NONE;
+            } else if (ps == ImePollStatus::Cancelled) {
+                st.pendingText = TXT_NONE;
+            }
+        }
+
         RawPadState raw{};
         display.ReadRawPad(raw);
         uint32_t cur = raw.buttons;
@@ -1402,96 +1336,75 @@ int main() {
             return (edge & static_cast<uint32_t>(b)) != 0;
         };
 
-        // Poll native IME if open
-        if (st.pendingText != TXT_NONE && ImeDialogIsNativeActive()) {
-            std::string entered;
-            ImePollStatus ps = ImeDialogPoll(entered);
-            if (ps == ImePollStatus::Confirmed) {
-                switch (st.pendingText) {
-                    case TXT_NOTIF_BADGE:    st.cfg.notifBadge = entered; break;
-                    case TXT_NOTIF_PREFIX:   st.cfg.notifPrefix = entered; break;
-                    case TXT_BAR_LEFT:       st.cfg.barLeft = entered; break;
-                    case TXT_BAR_RIGHT:      st.cfg.barRight = entered; break;
-                    case TXT_GUIDE_TITLE:    st.cfg.guideTitle = entered; break;
-                    case TXT_GUIDE_SUBTITLE: st.cfg.guideSubtitle = entered; break;
-                    case TXT_NEW_PROFILE: {
-                        std::string err;
-                        if (SaveProfile(st.paths, entered, st.cfg, err)) {
-                            RefreshSystemState(st);
-                            SetStatus(st, "Saved profile: " + entered, pal::kGreen);
-                        } else {
-                            SetStatus(st, err, pal::kErr);
-                        }
-                        break;
-                    }
-                    default: break;
-                }
-                ClampThemeConfig(st.cfg);
-                st.pendingText = TXT_NONE;
-            } else if (ps == ImePollStatus::Cancelled) {
-                st.pendingText = TXT_NONE;
-            }
-        }
-
         std::vector<EditorItem> items = BuildItems(st);
-        const int tIdx = static_cast<int>(st.tab);
-        if (items.empty()) st.sel[tIdx] = 0;
-        else if (st.sel[tIdx] >= static_cast<int>(items.size())) st.sel[tIdx] = static_cast<int>(items.size()) - 1;
+        const int bIdx = static_cast<int>(st.blade);
+        if (items.empty()) st.sel[bIdx] = 0;
+        else if (st.sel[bIdx] >= static_cast<int>(items.size())) st.sel[bIdx] = static_cast<int>(items.size()) - 1;
 
         if (st.pendingText == TXT_NONE && !st.updDismissed && (st.updAvailable || st.updDownloading || st.updFailed)) {
             if (!st.updDownloading) {
-                if (pressed(PadButton::Cross)) {
-                    StartUpdateInstallAsync();
-                } else if (pressed(PadButton::Circle)) {
-                    st.updDismissed = true;
-                }
+                if (pressed(PadButton::Cross)) StartUpdateInstallAsync();
+                else if (pressed(PadButton::Circle)) st.updDismissed = true;
             }
         } else if (st.pendingText == TXT_NONE) {
+            const bool isPresets = (st.blade == Blade::Presets);
+            const bool isTwoCol  = (!isPresets && st.blade != Blade::Profiles);
+            const int stepV = isPresets ? 3 : (isTwoCol ? 2 : 1);
+
             if (pressed(PadButton::Circle)) {
                 quit = true;
             } else if (pressed(PadButton::L1)) {
-                int nt = (tIdx - 1 + static_cast<int>(Tab::Count)) % static_cast<int>(Tab::Count);
-                st.tab = static_cast<Tab>(nt);
-                if (st.tab == Tab::SystemLogs || st.tab == Tab::Profiles) RefreshSystemState(st);
+                int nb = (bIdx - 1 + static_cast<int>(Blade::Count)) % static_cast<int>(Blade::Count);
+                st.blade = static_cast<Blade>(nb);
+                if (st.blade == Blade::System || st.blade == Blade::Profiles) RefreshSystemState(st);
             } else if (pressed(PadButton::R1)) {
-                int nt = (tIdx + 1) % static_cast<int>(Tab::Count);
-                st.tab = static_cast<Tab>(nt);
-                if (st.tab == Tab::SystemLogs || st.tab == Tab::Profiles) RefreshSystemState(st);
+                int nb = (bIdx + 1) % static_cast<int>(Blade::Count);
+                st.blade = static_cast<Blade>(nb);
+                if (st.blade == Blade::System || st.blade == Blade::Profiles) RefreshSystemState(st);
             } else if (pressed(PadButton::Up) && !items.empty()) {
-                st.sel[tIdx] = (st.sel[tIdx] - 1 + static_cast<int>(items.size())) % static_cast<int>(items.size());
+                st.sel[bIdx] = (st.sel[bIdx] - stepV + static_cast<int>(items.size())) % static_cast<int>(items.size());
             } else if (pressed(PadButton::Down) && !items.empty()) {
-                st.sel[tIdx] = (st.sel[tIdx] + 1) % static_cast<int>(items.size());
+                st.sel[bIdx] = (st.sel[bIdx] + stepV) % static_cast<int>(items.size());
             } else if (pressed(PadButton::Left)) {
-                ApplyLeftRight(st, st.sel[tIdx], -1);
+                if (isPresets && !items.empty()) {
+                    st.sel[bIdx] = (st.sel[bIdx] - 1 + static_cast<int>(items.size())) % static_cast<int>(items.size());
+                } else {
+                    ApplyLeftRight(st, st.sel[bIdx], -1);
+                }
             } else if (pressed(PadButton::Right)) {
-                ApplyLeftRight(st, st.sel[tIdx], +1);
+                if (isPresets && !items.empty()) {
+                    st.sel[bIdx] = (st.sel[bIdx] + 1) % static_cast<int>(items.size());
+                } else {
+                    ApplyLeftRight(st, st.sel[bIdx], +1);
+                }
             } else if (pressed(PadButton::Cross)) {
-                HandleCrossAction(st, items, st.sel[tIdx]);
+                HandleCrossAction(st, items, st.sel[bIdx]);
             } else if (pressed(PadButton::Square)) {
-                if (st.tab == Tab::Profiles && st.sel[tIdx] >= 1) {
-                    const std::string pName = items[static_cast<size_t>(st.sel[tIdx])].profileName;
+                if (st.blade == Blade::Profiles && st.sel[bIdx] >= 1) {
+                    const std::string pName = items[static_cast<size_t>(st.sel[bIdx])].profileName;
                     if (DeleteProfile(st.paths, pName)) {
                         RefreshSystemState(st);
-                        SetStatus(st, "Deleted profile: " + pName, pal::kWarn);
+                        SetStatus(st, "Deleted profile: " + pName, ui::kWarn);
                     }
                 } else {
                     SendTestToast(st);
                 }
-            } else if (pressed(PadButton::L2) && st.tab == Tab::SystemLogs) {
-                int maxOff = std::max(0, static_cast<int>(st.logLines.size()) - 6);
+            } else if (pressed(PadButton::L2) && st.blade == Blade::System) {
+                int maxOff = std::max(0, static_cast<int>(st.logLines.size()) - 10);
                 st.logScroll = std::min(maxOff, st.logScroll + 4);
-            } else if (pressed(PadButton::R2) && st.tab == Tab::SystemLogs) {
+            } else if (pressed(PadButton::R2) && st.blade == Blade::System) {
                 st.logScroll = std::max(0, st.logScroll - 4);
             } else if (pressed(PadButton::Triangle)) {
                 ApplyLiveToPs4(st);
             }
         }
 
-        // Scroll window
-        if (st.sel[tIdx] < st.scroll[tIdx]) st.scroll[tIdx] = st.sel[tIdx];
-        if (st.sel[tIdx] >= st.scroll[tIdx] + 7) st.scroll[tIdx] = st.sel[tIdx] - 6;
+        // Scroll window for 2-column (8 visible) deck
+        if (st.blade != Blade::Presets) {
+            if (st.sel[bIdx] < st.scroll[bIdx]) st.scroll[bIdx] = (st.sel[bIdx] / 2) * 2;
+            if (st.sel[bIdx] >= st.scroll[bIdx] + 8) st.scroll[bIdx] = ((st.sel[bIdx] - 6) / 2) * 2;
+        }
 
-        // Auto-expire preview toast after configured duration
         if (st.previewToastActive &&
             st.nowUs - st.previewToastStartUs > static_cast<uint64_t>(st.cfg.notifDurMs) * 1000ull) {
             st.previewToastActive = false;
