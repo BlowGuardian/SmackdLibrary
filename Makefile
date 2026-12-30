@@ -91,7 +91,7 @@ host-test: | $(HOST_DIR)
 	$(HOST_CXX) $(HOST_FLAGS) $(HOST_CPPS) tests/download_test.cpp $(HOST_DIR)/cJSON.o -o $(HOST_DIR)/download_test $(HOST_LIBS)
 	$(HOST_CXX) $(HOST_FLAGS) $(HOST_CPPS) tests/m5_test.cpp $(HOST_DIR)/cJSON.o -o $(HOST_DIR)/m5_test $(HOST_LIBS)
 	$(HOST_CXX) $(HOST_FLAGS) -Imodloader -Isrc modloader/logic.cpp modloader/sync.cpp src/system.cpp src/log.cpp src/sha256.cpp tests/modloader_test.cpp $(HOST_DIR)/cJSON.o -o $(HOST_DIR)/modloader_test $(HOST_LIBS) -lz
-	$(HOST_CXX) $(HOST_FLAGS) -Ithememanager -Isrc thememanager/theme_config.cpp src/system.cpp src/log.cpp tests/thememanager_test.cpp -o $(HOST_DIR)/thememanager_test $(HOST_LIBS)
+	$(HOST_CXX) $(HOST_FLAGS) -Ithememanager -Isrc thememanager/theme_config.cpp thememanager/update.cpp src/system.cpp src/log.cpp src/sha256.cpp tests/thememanager_test.cpp -o $(HOST_DIR)/thememanager_test $(HOST_LIBS)
 	./$(HOST_DIR)/smoke_test
 	./$(HOST_DIR)/ui_test
 	./$(HOST_DIR)/catalog_test

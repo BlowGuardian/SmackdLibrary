@@ -1,0 +1,4 @@
+01.00
+SmackdThemes_v01.00.pkg
+ddbe581609c6f6c1e5622810e4108adaec48e34d40f76e8752d7644709052fef
+https://github.com/BlowGuardian/SmackdLibrary/releases/download/v01.02-themes/SmackdThemes_v01.00.pkg

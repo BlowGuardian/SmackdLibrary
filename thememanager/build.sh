@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.00"
+VERSION="01.01"
 TITLE="#GetSmackd Themes"
 TITLE_ID="SMKD00004"
 CONTENT_ID="IV0000-SMKD00004_00-SMACKDTHEMES0000"
@@ -39,6 +39,9 @@ compile_one() {
 
 compile_one thememanager/main.cpp main.o
 compile_one thememanager/theme_config.cpp theme_config.o
+compile_one thememanager/update.cpp update.o
+compile_one src/installer.cpp installer.o
+compile_one src/sha256.cpp sha256.o
 compile_one src/canvas.cpp canvas.o
 compile_one src/ime.cpp ime.o
 compile_one src/system.cpp system.o
@@ -47,16 +50,16 @@ compile_one src/platform_ps4.cpp platform_ps4.o
 compile_one src/libc_locks.cpp libc_locks.o
 
 echo "== 3/4 Link eboot.bin =="
-ld.lld "$OBJ/main.o" "$OBJ/theme_config.o" "$OBJ/canvas.o" "$OBJ/ime.o" \
-    "$OBJ/system.o" "$OBJ/log.o" "$OBJ/platform_ps4.o" "$OBJ/libc_locks.o" \
+ld.lld "$OBJ/main.o" "$OBJ/theme_config.o" "$OBJ/update.o" "$OBJ/installer.o" "$OBJ/sha256.o" \
+    "$OBJ/canvas.o" "$OBJ/ime.o" "$OBJ/system.o" "$OBJ/log.o" "$OBJ/platform_ps4.o" "$OBJ/libc_locks.o" \
     -o "$BUILD_DIR/thememanager.elf" \
     --wrap=malloc --wrap=free --wrap=calloc --wrap=realloc --wrap=posix_memalign --wrap=memalign \
     --wrap=fopen --wrap=fdopen --wrap=fclose --wrap=fflush --wrap=__cxa_atexit \
     -m elf_x86_64 -pie --script "$TC/link.x" --eh-frame-hdr \
     -L"$TC/lib" \
-    -ljbc -lz \
+    -ljbc -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz \
     -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService \
-    -lSceSystemService -lSceImeDialog \
+    -lSceLncUtil -lSceSystemService -lSceNet -lSceNetCtl -lSceImeDialog \
     -lc -lkernel -lc++ -lSceLibcInternal \
     "$TC/lib/crt1.o"
 
@@ -79,6 +82,13 @@ if [ ! -s "$SHELL_PRX" ] || [ ! -s "$HOOK_PRX" ]; then
 fi
 cp "$SHELL_PRX" "$STAGE/assets/SmackdThemeShell.prx"
 cp "$HOOK_PRX"  "$STAGE/assets/SmackdThemeHook.prx"
+
+UPDATER_ELF="$ROOT/thememanager/updater/updater.elf"
+if [ ! -s "$UPDATER_ELF" ]; then
+    echo "Missing $UPDATER_ELF; build thememanager/updater first (make -C thememanager/updater)" >&2
+    exit 1
+fi
+cp "$UPDATER_ELF" "$STAGE/assets/updater.elf"
 
 RIGHT_PATH="$(find "$TC" -name right.sprx 2>/dev/null | head -n1 || true)"
 LIBC_PRX="$(find "$TC" -name libc.prx 2>/dev/null | head -n1 || true)"
@@ -105,7 +115,7 @@ cp "$FIOS_PRX"   "$STAGE/sce_module/libSceFios2.prx"
 
 FILES=(eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png
     sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx
-    assets/fonts/NotoSans-Regular.ttf assets/SmackdThemeShell.prx assets/SmackdThemeHook.prx)
+    assets/fonts/NotoSans-Regular.ttf assets/SmackdThemeShell.prx assets/SmackdThemeHook.prx assets/updater.elf)
 
 (
     cd "$STAGE"

@@ -1,19 +1,28 @@
 // thememanager/main.cpp
 // C++17 / #GetSmackd Themes Studio (SMKD00004): Xbox 360, Stealth & custom PS4 HUD/notification customizer / PS4
 #include "theme_config.hpp"
+#include "update.hpp"
 #include "canvas.hpp"
 #include "ime.hpp"
+#include "installer.hpp"
 #include "log.hpp"
 #include "platform.hpp"
+#include "sha256.hpp"
 #include "system.hpp"
 #include "theme.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <pthread.h>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -174,6 +183,8 @@ enum ActionId {
     ACT_EXPORT_LOGS       = 403,
     ACT_CLEAR_LOGS        = 404,
     ACT_REFRESH_STATUS    = 405,
+    ACT_CHECK_UPDATE      = 406,
+    ACT_TOGGLE_AUTO_UPD   = 407,
 };
 
 enum TextFieldId {
@@ -215,7 +226,230 @@ struct AppState {
     // Pending OSK text edit
     TextFieldId pendingText = TXT_NONE;
     uint64_t    nowUs = 0;
+
+    // Auto-updater UI mirror
+    bool updAvailable   = false;
+    bool updDownloading = false;
+    bool updFailed      = false;
+    bool updDismissed   = false;
+    int  updPercent     = 0;
+    std::string updVersion;
+    std::string updStatus;
 };
+
+// ─── Background Auto-Updater State ───────────────────────────────────────────
+
+struct UpdateShared {
+    bool available   = false;
+    bool downloading = false;
+    bool failed      = false;
+    bool closeForPayload = false;
+    int  percent     = 0;
+    std::string version;
+    std::string pkgName;
+    std::string sha256;
+    std::string url;
+    std::string status;
+};
+
+std::mutex   g_updMutex;
+UpdateShared g_upd;
+std::string  g_updaterElfBytes;
+
+void SpawnLargeStackTask(std::function<void()> task) {
+    auto* holder = new std::function<void()>(std::move(task));
+    auto entry = +[](void* arg) -> void* {
+        std::unique_ptr<std::function<void()>> fn(static_cast<std::function<void()>*>(arg));
+        (*fn)();
+        return nullptr;
+    };
+    pthread_attr_t attr{};
+    pthread_t th{};
+    if (pthread_attr_init(&attr) == 0) {
+        pthread_attr_setstacksize(&attr, 1024u * 1024u);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &attr, entry, holder) == 0) {
+            pthread_attr_destroy(&attr);
+            return;
+        }
+        pthread_attr_destroy(&attr);
+    }
+    if (pthread_create(&th, nullptr, entry, holder) == 0) {
+        pthread_detach(th);
+        return;
+    }
+    delete holder;
+}
+
+[[noreturn]] void CloseForUpdate() {
+    LogMessage(LogLevel::Info, "Closing SmackdThemes so updater payload can install and reopen");
+    LogFlush();
+    LogClose();
+#ifdef __ORBIS__
+    sceSystemServiceLoadExec("exit", nullptr);
+    for (;;) sceKernelUsleep(1000000);
+#else
+    std::exit(0);
+#endif
+}
+
+void StartUpdateInstallAsync() {
+    {
+        std::lock_guard<std::mutex> lock(g_updMutex);
+        if (g_upd.downloading || !g_upd.available) return;
+        g_upd.downloading = true;
+        g_upd.failed = false;
+        g_upd.percent = 0;
+        g_upd.status = "Downloading SmackdThemes v" + g_upd.version + " ...";
+    }
+    SpawnLargeStackTask([]() {
+        std::string url, pkgName, wantSha, ver;
+        {
+            std::lock_guard<std::mutex> lock(g_updMutex);
+            url = g_upd.url;
+            pkgName = g_upd.pkgName;
+            wantSha = g_upd.sha256;
+            ver = g_upd.version;
+        }
+
+        const std::string pkgDir = "/user/data/pkg";
+        EnsureDirectoryTree(pkgDir);
+        const std::string partPath  = pkgDir + "/" + pkgName + ".part";
+        const std::string finalPath = pkgDir + "/" + pkgName;
+
+        std::atomic<int> pct{0};
+        // Poll progress into g_upd.percent while downloading
+        bool dlDone = false;
+        bool dlOk = false;
+        std::thread progWatcher([&]() {
+            while (!dlDone) {
+                {
+                    std::lock_guard<std::mutex> lock(g_updMutex);
+                    g_upd.percent = pct.load();
+                }
+                usleep(120000);
+            }
+        });
+        dlOk = DownloadThemeUpdatePkg(url, partPath, pct);
+        dlDone = true;
+        if (progWatcher.joinable()) progWatcher.join();
+
+        std::string errMsg;
+        if (!dlOk) {
+            errMsg = "Download failed. Check network and retry.";
+        } else {
+            {
+                std::lock_guard<std::mutex> lock(g_updMutex);
+                g_upd.percent = 100;
+                g_upd.status = "Verifying SHA-256 ...";
+            }
+            std::string data;
+            if (!ReadWholeFile(partPath, data)) {
+                dlOk = false;
+                errMsg = "Could not read downloaded PKG.";
+            } else {
+                const std::string gotSha = Sha256HexString(data);
+                data.clear();
+                data.shrink_to_fit();
+                if (gotSha != wantSha) {
+                    dlOk = false;
+                    errMsg = "SHA-256 mismatch on update PKG.";
+                    LogMessage(LogLevel::Warn, "Update SHA mismatch want=%s got=%s", wantSha.c_str(), gotSha.c_str());
+                }
+            }
+        }
+
+        if (dlOk) {
+            std::remove(finalPath.c_str());
+            if (std::rename(partPath.c_str(), finalPath.c_str()) != 0) {
+                std::string data;
+                if (ReadWholeFile(partPath, data) && WriteWholeFile(finalPath, data)) {
+                    std::remove(partPath.c_str());
+                } else {
+                    dlOk = false;
+                    errMsg = "Failed to move PKG to " + finalPath;
+                }
+            }
+        }
+        if (!dlOk) {
+            std::remove(partPath.c_str());
+            std::lock_guard<std::mutex> lock(g_updMutex);
+            g_upd.downloading = false;
+            g_upd.failed = true;
+            g_upd.status = errMsg;
+            return;
+        }
+
+        // Write request for updater.elf: delay 1000ms after closing, install new PKG, and auto-reopen.
+        {
+            std::lock_guard<std::mutex> lock(g_updMutex);
+            g_upd.status = "Sending updater payload (1s delay -> install -> reopen)...";
+        }
+        EnsureDirectoryTree(SMKD_THEME_DIR);
+        const uint32_t uid = ResolveForegroundUserId();
+        WriteUpdateRequestFile(kUpdateReqPath, static_cast<int>(getpid()), uid,
+                               kThemeTitleId, finalPath, 1000);
+
+        std::string payErr;
+        if (DispatchUpdaterPayload(g_updaterElfBytes, kUpdateAckPath, payErr)) {
+            LogMessage(LogLevel::Info, "Updater payload ACK OK; closing app for install + reopen");
+            std::lock_guard<std::mutex> lock(g_updMutex);
+            g_upd.downloading = false;
+            g_upd.closeForPayload = true;
+            g_upd.status = "Closing app now — payload installs v" + ver + " after 1s & reopens!";
+            return;
+        }
+
+        // Fallback if GoldHEN BinLoader (port 9090) is off: overwrite-install directly in app.
+        LogMessage(LogLevel::Warn, "PayLoader unavailable (%s); trying in-app overwrite install", payErr.c_str());
+        std::string overMsg;
+        if (InstallerInit() && InstallerOverwriteLocal(finalPath, kThemeTitleId, overMsg)) {
+            std::string launchErr;
+            if (InstallerLaunchTitle(kThemeTitleId, launchErr)) {
+                std::lock_guard<std::mutex> lock(g_updMutex);
+                g_upd.downloading = false;
+                g_upd.closeForPayload = true;
+                g_upd.status = "Installed v" + ver + "! Reopening app...";
+                return;
+            }
+        }
+
+        std::lock_guard<std::mutex> lock(g_updMutex);
+        g_upd.downloading = false;
+        g_upd.failed = true;
+        g_upd.status = "Saved to " + finalPath + " (" + payErr + ")";
+    });
+}
+
+void StartUpdateCheck(bool autoInstall) {
+    SpawnLargeStackTask([autoInstall]() {
+        ThemeUpdateInfo info = FetchThemeUpdateInfo();
+        if (!info.ok) {
+            LogMessage(LogLevel::Info, "Update check skipped: %s", info.error.c_str());
+            return;
+        }
+        const bool newer = IsNewerThemeVersion(info.version, kThemeAppVersion);
+        LogMessage(LogLevel::Info, "Update check: current=%s remote=%s newer=%d",
+                   kThemeAppVersion, info.version.c_str(), newer ? 1 : 0);
+        if (!newer) {
+            std::lock_guard<std::mutex> lock(g_updMutex);
+            g_upd.status = "Up to date (v" + std::string(kThemeAppVersion) + ")";
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_updMutex);
+            g_upd.available = true;
+            g_upd.version   = info.version;
+            g_upd.pkgName   = info.pkgName;
+            g_upd.sha256    = info.sha256;
+            g_upd.url       = info.url;
+            g_upd.status    = "Update v" + info.version + " ready!";
+        }
+        if (autoInstall) {
+            StartUpdateInstallAsync();
+        }
+    });
+}
 
 void SetStatus(AppState& st, const std::string& msg, uint32_t col = pal::kGreen) {
     st.statusBanner = msg;
@@ -544,6 +778,24 @@ std::vector<EditorItem> BuildItems(const AppState& st) {
         }
         {
             EditorItem it;
+            it.label = "Auto-Install Updates on Startup";
+            it.hint  = "Automatically downloads PKG, sends 1s-delay payload, closes, installs & reopens";
+            it.kind  = ItemKind::Action;
+            it.valueText = c.autoUpdate ? "ON" : "OFF";
+            it.actionId  = ACT_TOGGLE_AUTO_UPD;
+            items.push_back(std::move(it));
+        }
+        {
+            EditorItem it;
+            it.label = "Check & Install App Update Now";
+            it.hint  = "Checks GitHub themes_version.txt and runs payload self-updater if newer";
+            it.kind  = ItemKind::Action;
+            it.valueText = st.updAvailable ? ("Update v" + st.updVersion) : "Check";
+            it.actionId  = ACT_CHECK_UPDATE;
+            items.push_back(std::move(it));
+        }
+        {
+            EditorItem it;
             it.label = "Refresh Live Status & Logs";
             it.hint  = "Re-reads SceShellUI heartbeat, plugins.ini and log files";
             it.kind  = ItemKind::Action;
@@ -731,6 +983,24 @@ void HandleCrossAction(AppState& st, const std::vector<EditorItem>& items, int i
             SetStatus(st, "Refreshed GoldHEN / SceShellUI status & logs", pal::kBlue);
             break;
         }
+        case ACT_TOGGLE_AUTO_UPD: {
+            st.cfg.autoUpdate = !st.cfg.autoUpdate;
+            std::string err;
+            SaveThemeConfig(st.paths, st.cfg, err);
+            SetStatus(st, std::string("Auto-Update on Startup ") + (st.cfg.autoUpdate ? "ON" : "OFF"), pal::kGreen);
+            break;
+        }
+        case ACT_CHECK_UPDATE: {
+            st.updDismissed = false;
+            if (st.updAvailable && !st.updDownloading) {
+                StartUpdateInstallAsync();
+                SetStatus(st, "Starting auto-update download & payload install...", pal::kBlue);
+            } else {
+                StartUpdateCheck(true);
+                SetStatus(st, "Checking GitHub for newer SmackdThemes release...", pal::kBlue);
+            }
+            break;
+        }
         default: break;
     }
 }
@@ -863,7 +1133,7 @@ void RenderFrame(Canvas& c, const AppState& st, const std::vector<EditorItem>& i
     c.FillRoundedRect(36, 18, 230, 52, 12, 0xFF3DA6u, 255);
     c.DrawText("#GetSmackd", 52, 52, 24, 0x12081Cu, 210);
     c.DrawText("Theme & Notification Studio", 286, 42, 28, pal::kText, 520);
-    c.DrawText("v01.00  •  Full Xbox 360 / Stealth / Custom PS4 Shell Customizer", 286, 70, 17, pal::kSub, 650);
+    c.DrawText("v01.01  •  Full Xbox 360 / Stealth / Custom PS4 Shell Customizer", 286, 70, 17, pal::kSub, 650);
 
     // Live Shell Status Pill
     const bool shellLive = st.shell.recentlyActive && st.shell.widgetsOk;
@@ -996,6 +1266,33 @@ void RenderFrame(Canvas& c, const AppState& st, const std::vector<EditorItem>& i
     c.DrawText(st.statusBanner, 36, 1002, 20, StripAlpha(st.statusColor), 1848);
     c.DrawText("[L1/R1] Switch Tabs   [D-Pad] Adjust   [X] Select/Edit   [Square] Test Toast   [Triangle] Apply Live   [O] Exit",
                36, 1044, 18, pal::kSub, 1848);
+
+    // Auto-Update Modal Overlay
+    if (!st.updDismissed && (st.updAvailable || st.updDownloading || st.updFailed)) {
+        c.FillRect(0, 0, Canvas::Width, Canvas::Height, 0x04060Eu, 195);
+        constexpr int mx = 480, my = 320, mw = 960, mh = 380;
+        c.FillRoundedRect(mx, my, mw, mh, 20, pal::kBg1, 255);
+        c.StrokeRoundedRect(mx, my, mw, mh, 20, 2, st.updFailed ? 0xFF5C7Au : 0x38A8FFu, 255);
+        c.FillRectGradH(mx + 24, my, mw - 48, 4, 0xFF3DA6u, 0x38A8FFu, 255);
+        c.DrawText("SmackdThemes Auto-Updater", mx + 36, my + 56, 30, pal::kText, mw - 72);
+        c.DrawText("Target Version: v" + st.updVersion + "  (Current: v" + kThemeAppVersion + ")",
+                   mx + 36, my + 98, 20, 0x66E0FFu, mw - 72);
+        c.DrawText(st.updStatus, mx + 36, my + 150, 22, st.updFailed ? 0xFF8AA2u : pal::kGreen, mw - 72);
+
+        // Progress bar
+        c.FillRoundedRect(mx + 36, my + 190, mw - 72, 24, 12, 0x0A0E22u, 255);
+        int fw = std::max(12, ((mw - 72) * std::max(0, std::min(100, st.updPercent))) / 100);
+        c.FillRoundedRectGradH(mx + 36, my + 190, fw, 24, 12, 0xFF3DA6u, 0x38A8FFu, 255);
+        c.DrawText(std::to_string(st.updPercent) + "%", mx + 36, my + 248, 20, pal::kText, 120);
+
+        if (st.updDownloading) {
+            c.DrawText("App will close automatically -> 1s delay -> payload installs PKG -> reopens!",
+                       mx + 36, my + 318, 18, pal::kSub, mw - 72);
+        } else {
+            c.DrawText("[Cross] Install Update Now     [Circle] Dismiss",
+                       mx + 36, my + 318, 20, pal::kText, mw - 72);
+        }
+    }
 }
 
 } // namespace
@@ -1010,7 +1307,14 @@ int main() {
 
     LogInit();
     LogEnableFile(SMKD_APP_LOG);
-    LogMessage(LogLevel::Info, "=== SmackdThemes v01.00 starting ===");
+    LogMessage(LogLevel::Info, "=== SmackdThemes v01.01 starting ===");
+
+    g_appStage = "preload_assets";
+    // Must read /app0/assets/updater.elf BEFORE EscapeSandbox()!
+    if (!ReadWholeFile(paths.appRoot + "/assets/updater.elf", g_updaterElfBytes)) {
+        ReadWholeFile("assets/updater.elf", g_updaterElfBytes);
+    }
+    LogMessage(LogLevel::Info, "Preloaded updater.elf: %zu bytes", g_updaterElfBytes.size());
 
     g_appStage = "escape_sandbox";
     if (!EscapeSandbox()) {
@@ -1042,6 +1346,8 @@ int main() {
     LoadThemeConfig(st.paths, st.cfg);
     RefreshSystemState(st);
     TriggerPreviewToast(st, st.cfg.notifPrefix, "Pick a preset or tweak anything below!");
+    EnsureUpdateNetInit();
+    StartUpdateCheck(st.cfg.autoUpdate);
 
 #ifdef __ORBIS__
     sceSystemServiceHideSplashScreen();
@@ -1054,6 +1360,24 @@ int main() {
 
     while (!quit) {
         st.nowUs = display.NowMicros();
+
+        bool shouldCloseForUpdate = false;
+        {
+            std::lock_guard<std::mutex> lock(g_updMutex);
+            st.updAvailable   = g_upd.available;
+            st.updDownloading = g_upd.downloading;
+            st.updFailed      = g_upd.failed;
+            st.updPercent     = g_upd.percent;
+            st.updVersion     = g_upd.version;
+            if (!g_upd.status.empty()) st.updStatus = g_upd.status;
+            shouldCloseForUpdate = g_upd.closeForPayload;
+        }
+        if (shouldCloseForUpdate) {
+            std::vector<EditorItem> itemsSnap = BuildItems(st);
+            RenderFrame(canvas, st, itemsSnap);
+            display.PresentPixels(canvas.Pixels());
+            CloseForUpdate();
+        }
 
         RawPadState raw{};
         display.ReadRawPad(raw);
@@ -1114,7 +1438,15 @@ int main() {
         if (items.empty()) st.sel[tIdx] = 0;
         else if (st.sel[tIdx] >= static_cast<int>(items.size())) st.sel[tIdx] = static_cast<int>(items.size()) - 1;
 
-        if (st.pendingText == TXT_NONE) {
+        if (st.pendingText == TXT_NONE && !st.updDismissed && (st.updAvailable || st.updDownloading || st.updFailed)) {
+            if (!st.updDownloading) {
+                if (pressed(PadButton::Cross)) {
+                    StartUpdateInstallAsync();
+                } else if (pressed(PadButton::Circle)) {
+                    st.updDismissed = true;
+                }
+            }
+        } else if (st.pendingText == TXT_NONE) {
             if (pressed(PadButton::Circle)) {
                 quit = true;
             } else if (pressed(PadButton::L1)) {

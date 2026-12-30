@@ -468,6 +468,7 @@ std::string SerializeThemeConfig(const ThemeConfig& cfg) {
     out += "tint_color=" + HexStr(c.tintColor) + "\n";
     out += "tint_opacity=" + std::string(opTint) + "\n";
     out += "scene_target=" + c.sceneTarget + "\n";
+    out += "auto_update=" + std::string(c.autoUpdate ? "1" : "0") + "\n";
     return out;
 }
 
@@ -530,6 +531,7 @@ bool DeserializeThemeConfig(const std::string& text, ThemeConfig& out) {
         else if (k == "tint_color")     c.tintColor = ParseHex(v, c.tintColor);
         else if (k == "tint_opacity")   c.tintOpacity = static_cast<float>(std::atof(v.c_str()));
         else if (k == "scene_target")   c.sceneTarget = v;
+        else if (k == "auto_update")    c.autoUpdate = std::atoi(v.c_str()) != 0;
     }
     if (keys == 0) return false;
     ClampThemeConfig(c);
@@ -856,6 +858,7 @@ std::vector<std::string> ReadCombinedLogTail(const ThemePaths& paths, size_t max
     AppendLogFileLines("HOOK-CRASH",  paths.logsDir + "/hook_crash.log",  all, 30);
     AppendLogFileLines("APP-CRASH",   paths.logsDir + "/app_crash.log",   all, 30);
     AppendLogFileLines("SHELL-BOOT",  paths.logsDir + "/shell_boot.log",  all, 45);
+    AppendLogFileLines("UPDATER",     paths.logsDir + "/updater.log",     all, 30);
     AppendLogFileLines("HOOK",        paths.logsDir + "/hook.log",        all, 25);
     AppendLogFileLines("EVENTS",      paths.logsDir + "/ipc_events.log",  all, 25);
     AppendLogFileLines("APP",         paths.logsDir + "/app.log",         all, 35);
@@ -900,7 +903,7 @@ bool ExportDebugBundle(const ThemePaths& paths, std::string& outWrittenPath, std
 void ClearAllLogs(const ThemePaths& paths) {
     const char* files[] = {
         "/app.log", "/app_crash.log", "/shell_boot.log",
-        "/shell_crash.log", "/ipc_events.log", "/hook.log", "/hook_crash.log"
+        "/shell_crash.log", "/ipc_events.log", "/hook.log", "/hook_crash.log", "/updater.log"
     };
     for (const char* f : files) {
         ::unlink((paths.logsDir + f).c_str());

@@ -1,6 +1,7 @@
 // tests/thememanager_test.cpp
 // Host test / SmackdThemes presets, serialization, profiles, plugins.ini preservation & crash logs / Linux CI
 #include "theme_config.hpp"
+#include "update.hpp"
 #include "system.hpp"
 
 #include <cstdio>
@@ -182,6 +183,27 @@ void TestNotifyQueueAndCrashLogs(const ThemePaths& paths) {
     CHECK(!HasAnyCrashLogs(paths, summary));
 }
 
+void TestAutoUpdater(const ThemePaths& paths) {
+    const std::string manifest =
+        "01.02\n"
+        "SmackdThemes_v01.02.pkg\n"
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        "https://example.com/SmackdThemes_v01.02.pkg\n";
+    ThemeUpdateInfo info;
+    CHECK(ParseThemeUpdateFile(manifest, info));
+    CHECK(info.version == "01.02");
+    CHECK(info.pkgName == "SmackdThemes_v01.02.pkg");
+    CHECK(IsNewerThemeVersion("01.02", "01.00"));
+    CHECK(!IsNewerThemeVersion("01.00", "01.00"));
+
+    const std::string reqPath = paths.themeDir + "/update_req.txt";
+    CHECK(WriteUpdateRequestFile(reqPath, 4242, 0x10000001u, "SMKD00004", "/user/data/pkg/SmackdThemes_v01.02.pkg", 1000));
+    std::string reqRaw;
+    CHECK(ReadWholeFile(reqPath, reqRaw));
+    CHECK(reqRaw.find("delay_ms=1000") != std::string::npos);
+    CHECK(reqRaw.find("title=SMKD00004") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -195,6 +217,7 @@ int main() {
     TestProfiles(paths);
     TestPluginsIniPreservation(paths);
     TestNotifyQueueAndCrashLogs(paths);
+    TestAutoUpdater(paths);
 
     if (g_failures == 0) {
         std::printf("thememanager_test: ALL PASSED\n");

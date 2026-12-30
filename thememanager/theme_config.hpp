@@ -82,6 +82,7 @@ struct ThemeConfig {
     float tintOpacity   = 0.06f;
 
     std::string sceneTarget = "auto";
+    bool autoUpdate = true;
 };
 
 struct PresetInfo {
