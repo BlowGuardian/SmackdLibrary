@@ -504,8 +504,6 @@ function run(){
               return rpc;
             }
             var cachedMapped=null;
-            var heap32=null;
-            function getHeap32(){ if(!heap32) heap32=new Uint32Array(srcView.buffer, 0, 0x12000000>>>2); return heap32; }
             var __mapCache=null;
             function enumMapped(end){
               var PAGE=0x4000n;
@@ -565,7 +563,6 @@ function run(){
               var newMapped=enumMapped(0x207000000n);
               RW.setWindow(0x200000000n);
               var haveSock=ensureScanSock();
-              var u32=getHeap32();
               var all=__mapCache.mapped;
               var passLists=[all];
               if(newMapped.length && newMapped.length<all.length) passLists.unshift(newMapped);
@@ -580,15 +577,16 @@ function run(){
                     if(RW.read64(SCR)!==8n){ skipPg++; continue; }
                     doSys(3,scanRxFd,scanDrain,16n,0n,0n,22); RW.read64(SCR);
                   }
-                  var baseIdx=Number(pgA-0x200000000n)>>>2;
+                  var u32=new Uint32Array(srcView.buffer, Number(pgA-0x200000000n), 0x1000);
                   var foundOff=-1;
-                  if(u32[baseIdx+0x88]===sLo && u32[baseIdx+0x89]===sHi) foundOff=0x220;
+                  if(u32[0x88]===sLo && u32[0x89]===sHi) foundOff=0x220;
                   else {
                     for(var so=0; so<0x4000; so+=4){
-                      var ui=baseIdx+(so>>>2);
+                      var ui=so>>>2;
                       if(u32[ui]===sLo && u32[ui+1]===sHi){ foundOff=so; break; }
                     }
                   }
+                  u32=null;
                   if(foundOff>=0){ hits++; foundD=pgA+BigInt(foundOff); foundAt=pgA; break; }
                   if((mi%256)===0) plog("X1408S-SCANP","mi="+mi+" pg=0x"+pgA.toString(16)+" hits="+hits+" skip="+skipPg);
                 }
@@ -819,7 +817,6 @@ function run(){
                     enumMapped(0x212000000n);
                     RW.setWindow(0x200000000n);
                     var haveSock=ensureScanSock();
-                    var u32=getHeap32();
                     var mapped=__mapCache.mapped;
                     var want={};
                     for(var i=0;i<list.length;i++){ want[(list[i].lo>>>0)+":"+(list[i].hi>>>0)]=i; }
@@ -833,8 +830,9 @@ function run(){
                         if(RW.read64(SCR)!==8n) continue;
                         doSys(3,scanRxFd,scanDrain,16n,0n,0n,22); RW.read64(SCR);
                       }
-                      var baseIdx=Number(pgA-0x200000000n)>>>2;
-                      var key=(u32[baseIdx+0x88]>>>0)+":"+(u32[baseIdx+0x89]>>>0);
+                      var pu=new Uint32Array(srcView.buffer, Number(pgA-0x200000000n), 0x1000);
+                      var key=(pu[0x88]>>>0)+":"+(pu[0x89]>>>0);
+                      pu=null;
                       var wi=want[key];
                       if(wi!==undefined && res[wi]===0n){ res[wi]=pgA+0x220n; found++; }
                     }
