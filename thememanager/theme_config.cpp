@@ -151,12 +151,14 @@ void AppendLogFileLines(const std::string& label, const std::string& path,
 
 const std::vector<PresetInfo>& GetBuiltInPresets() {
     static const std::vector<PresetInfo> kPresets = {
-        {"xbox360_nxe", "Xbox 360 NXE", "Emerald green pill notifications, top gamer bar & 360 Guide blade", 0xFF28B828u, 0xFF101812u},
-        {"stealth_srv", "Stealth Server (Teapot / NiNJA)", "Obsidian & electric violet/cyan stealth HUD, KV/Spoof banner & cyber toast", 0xFF9B5CFFu, 0xFF0A0B16u},
-        {"xbox360_blades", "Xbox 360 Classic Blades", "Slate charcoal + Xbox lime & warm orange blade accents", 0xFF7FBA00u, 0xFF1B1F24u},
-        {"ps4_cyber", "PS4 Cyber Neon (#GetSmackd)", "Hot pink & electric blue gradient HUD with sleek top-right alerts", 0xFFFF3DA6u, 0xFF0B1028u},
-        {"clean_glass", "Clean Minimal Glass", "Frosted dark glass with crisp ice-white borders & compact corner HUD", 0xFFE2E8F0u, 0xFF12161Fu},
-        {"ps2_retro", "PS2 / Retro Dark", "Midnight cobalt blue glow with classic bottom-center toast bar", 0xFF4CC9F0u, 0xFF091230u},
+        {"ninja_stealth",  "NiNJA Stealth (XBLS)",    "1:1 NiNJA obsidian + royal violet & neon cyan XBLS HUD",         0xFF9D4EDDu, 0xFF070810u},
+        {"teapot_live",    "Teapot Live Stealth",     "1:1 Teapot matte carbon + amber gold & crimson bypass HUD",      0xFFFFB800u, 0xFF0B0D12u},
+        {"xbox360_nxe",    "Xbox 360 NXE",            "Classic emerald green achievement pills, top bar & 360 Guide",   0xFF28B828u, 0xFF0E1410u},
+        {"xbox360_blades", "Xbox 360 Blades (2005)",  "Brushed titanium slate, Xenon lime & warm orange blades",        0xFF7FBA00u, 0xFF181C22u},
+        {"gta_online",     "GTA Online (Los Santos)", "Los Santos carbon, cash green & heist gold lobby telemetry",     0xFF22C55Eu, 0xFF0A0D0Au},
+        {"ps5_obsidian",   "PlayStation 5 Obsidian",  "PS5 midnight glass + glacier ice blue & clean trophy cards",     0xFF38BDF8u, 0xFF090C14u},
+        {"akatsuki_red",   "Akatsuki Crimson",        "Pitch obsidian, blood crimson & sharp scarlet shinobi HUD",      0xFFFF3355u, 0xFF08070Au},
+        {"cyber_2077",     "Cyberpunk Edgerunner",    "Night City carbon, electric yellow & netrunner magenta/cyan",    0xFFFCEE09u, 0xFF0A0B12u},
     };
     return kPresets;
 }
@@ -164,133 +166,188 @@ const std::vector<PresetInfo>& GetBuiltInPresets() {
 ThemeConfig MakePreset(int index) {
     ThemeConfig c;
     switch (index) {
-        case 0: // Xbox 360 NXE
+        case 0: // NiNJA Stealth (XBLS)
+            c.presetName = "NiNJA Stealth (XBLS)";
+            c.notifStyle = SMKD_NOTIF_STEALTH_BAR;
+            c.notifPos = SMKD_POS_TOP_RIGHT;
+            c.notifDurMs = 4500;
+            c.notifW = 640; c.notifH = 96; c.notifBorderW = 2; c.notifOpacity = 0.96f;
+            c.notifSuppress = true;
+            c.notifBg = 0xF4070810u; c.notifBorder = 0xFF9D4EDDu; c.notifAccent = 0xFF00F0FFu;
+            c.notifTitleC = 0xFF00F0FFu; c.notifBodyC = 0xFFF3EEFFu;
+            c.notifBadge = "NiNJA"; c.notifPrefix = "NiNJA XBLS";
+            c.barMode = SMKD_BAR_TOP; c.barH = 48; c.barOpacity = 0.94f;
+            c.barShowClock = true; c.barShowTag = true;
+            c.barBg = 0xF2070810u; c.barAccent = 0xFF9D4EDDu; c.barText = 0xFFF3EEFFu;
+            c.barLeft = "NiNJA STEALTH v3.8  |  KV: UNBANNED  |  XOSC: CLEAN";
+            c.barRight = "DAYS: LIFETIME";
+            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 1; c.guideW = 470;
+            c.guideBg = 0xF4070810u; c.guideBorder = 0xFF00F0FFu; c.guideAccent = 0xFF9D4EDDu; c.guideText = 0xFFF5F3FFu;
+            c.guideTitle = "NiNJA Stealth Engine"; c.guideSubtitle = "Spoof: Active  |  Challenge Response: OK";
+            c.frameMode = SMKD_FRAME_TOP_BOT; c.frameThick = 3; c.frameColor = 0xFF9D4EDDu;
+            c.tintColor = 0xFF120624u; c.tintOpacity = 0.08f;
+            c.dashCard = 1; c.dashBg = 0xD8070810u; c.dashAccent = 0xFF9D4EDDu; c.dashOpacity = 0.72f;
+            break;
+
+        case 1: // Teapot Live Stealth
+            c.presetName = "Teapot Live Stealth";
+            c.notifStyle = SMKD_NOTIF_STEALTH_BAR;
+            c.notifPos = SMKD_POS_TOP_RIGHT;
+            c.notifDurMs = 4500;
+            c.notifW = 640; c.notifH = 96; c.notifBorderW = 2; c.notifOpacity = 0.96f;
+            c.notifSuppress = true;
+            c.notifBg = 0xF40B0D12u; c.notifBorder = 0xFFFFB800u; c.notifAccent = 0xFFFF2E63u;
+            c.notifTitleC = 0xFFFFD166u; c.notifBodyC = 0xFFFFF7E6u;
+            c.notifBadge = "TEAPOT"; c.notifPrefix = "Teapot Live";
+            c.barMode = SMKD_BAR_TOP; c.barH = 48; c.barOpacity = 0.94f;
+            c.barShowClock = true; c.barShowTag = true;
+            c.barBg = 0xF20B0D12u; c.barAccent = 0xFFFFB800u; c.barText = 0xFFFFF7E6u;
+            c.barLeft = "TEAPOT LIVE v4.2  |  KV: UNBANNED  |  BYPASS: ON";
+            c.barRight = "SERVER: ONLINE";
+            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 1; c.guideW = 470;
+            c.guideBg = 0xF40B0D12u; c.guideBorder = 0xFFFFB800u; c.guideAccent = 0xFFFF2E63u; c.guideText = 0xFFFFF7E6u;
+            c.guideTitle = "Teapot Control Blade"; c.guideSubtitle = "Off-Host Protections & Live Bypass";
+            c.frameMode = SMKD_FRAME_TOP_BOT; c.frameThick = 3; c.frameColor = 0xFFFFB800u;
+            c.tintColor = 0xFF1A1004u; c.tintOpacity = 0.06f;
+            c.dashCard = 1; c.dashBg = 0xD80B0D12u; c.dashAccent = 0xFFFFB800u; c.dashOpacity = 0.72f;
+            break;
+
+        case 2: // Xbox 360 NXE
             c.presetName = "Xbox 360 NXE";
             c.notifStyle = SMKD_NOTIF_XBOX360_PILL;
             c.notifPos = SMKD_POS_BOTTOM_CENTER;
             c.notifDurMs = 4500;
-            c.notifW = 640; c.notifH = 94; c.notifBorderW = 2; c.notifOpacity = 0.95f;
+            c.notifW = 650; c.notifH = 98; c.notifBorderW = 2; c.notifOpacity = 0.96f;
             c.notifSuppress = true;
-            c.notifBg = 0xF014171Eu; c.notifBorder = 0xFF28B828u; c.notifAccent = 0xFF107C10u;
-            c.notifTitleC = 0xFFFFFFFFu; c.notifBodyC = 0xFFD8F0D8u;
+            c.notifBg = 0xF4121614u; c.notifBorder = 0xFF28B828u; c.notifAccent = 0xFF107C10u;
+            c.notifTitleC = 0xFFFFFFFFu; c.notifBodyC = 0xFFD8F5D8u;
             c.notifBadge = "360"; c.notifPrefix = "Achievement Unlocked";
-            c.barMode = SMKD_BAR_TOP; c.barH = 46; c.barOpacity = 0.88f;
+            c.barMode = SMKD_BAR_TOP; c.barH = 48; c.barOpacity = 0.92f;
             c.barShowClock = true; c.barShowTag = true;
-            c.barBg = 0xE8101612u; c.barAccent = 0xFF28B828u; c.barText = 0xFFF2FFF2u;
-            c.barLeft = "XBOX 360 NXE  |  PS4 GoldHEN"; c.barRight = "Xbox Live (Offline)";
-            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 450;
-            c.guideBg = 0xEE101512u; c.guideBorder = 0xFF28B828u; c.guideAccent = 0xFF107C10u; c.guideText = 0xFFFFFFFFu;
-            c.guideTitle = "Xbox 360 Guide"; c.guideSubtitle = "Gamertag: Smackd  |  GoldHEN Active";
+            c.barBg = 0xEE0E1410u; c.barAccent = 0xFF28B828u; c.barText = 0xFFF2FFF2u;
+            c.barLeft = "XBOX 360 NXE  |  GoldHEN LIVE"; c.barRight = "Gamertag: Smackd";
+            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 460;
+            c.guideBg = 0xF20E1410u; c.guideBorder = 0xFF28B828u; c.guideAccent = 0xFF107C10u; c.guideText = 0xFFFFFFFFu;
+            c.guideTitle = "Xbox 360 Guide"; c.guideSubtitle = "Sign-In: Smackd  |  Achievements Ready";
             c.frameMode = SMKD_FRAME_TOP_BOT; c.frameThick = 4; c.frameColor = 0xFF107C10u;
-            c.tintColor = 0xFF0A240Au; c.tintOpacity = 0.05f;
+            c.tintColor = 0xFF061E06u; c.tintOpacity = 0.08f;
+            c.dashCard = 1; c.dashBg = 0xD40A160Cu; c.dashAccent = 0xFF28B828u; c.dashOpacity = 0.70f;
             break;
 
-        case 1: // Stealth Server
-            c.presetName = "Stealth Server (Teapot / NiNJA)";
-            c.notifStyle = SMKD_NOTIF_STEALTH_BAR;
-            c.notifPos = SMKD_POS_TOP_RIGHT;
-            c.notifDurMs = 5000;
-            c.notifW = 660; c.notifH = 92; c.notifBorderW = 2; c.notifOpacity = 0.94f;
-            c.notifSuppress = true;
-            c.notifBg = 0xF2090B16u; c.notifBorder = 0xFF9B5CFFu; c.notifAccent = 0xFF00E5FFu;
-            c.notifTitleC = 0xFF66E0FFu; c.notifBodyC = 0xFFEAE8FFu;
-            c.notifBadge = "STEALTH"; c.notifPrefix = "[Smackd Stealth] Server Notice";
-            c.barMode = SMKD_BAR_TOP; c.barH = 44; c.barOpacity = 0.90f;
-            c.barShowClock = true; c.barShowTag = true;
-            c.barBg = 0xEE080914u; c.barAccent = 0xFF9B5CFFu; c.barText = 0xFFE8E6FFu;
-            c.barLeft = "SMACKD STEALTH v2.4  |  KV: UNBANNED  |  SPOOF: ON";
-            c.barRight = "Server: CONNECTED";
-            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 1; c.guideW = 460;
-            c.guideBg = 0xF0090B16u; c.guideBorder = 0xFF00E5FFu; c.guideAccent = 0xFF9B5CFFu; c.guideText = 0xFFF5F3FFu;
-            c.guideTitle = "Stealth Control Panel"; c.guideSubtitle = "Bypass: Active  |  GoldHEN Shell Hooked";
-            c.frameMode = SMKD_FRAME_FULL; c.frameThick = 3; c.frameColor = 0xFF9B5CFFu;
-            c.tintColor = 0xFF140826u; c.tintOpacity = 0.06f;
-            break;
-
-        case 2: // Xbox 360 Classic Blades
-            c.presetName = "Xbox 360 Classic Blades";
+        case 3: // Xbox 360 Blades (2005)
+            c.presetName = "Xbox 360 Blades (2005)";
             c.notifStyle = SMKD_NOTIF_XBOX360_PILL;
             c.notifPos = SMKD_POS_BOTTOM_CENTER;
             c.notifDurMs = 4500;
-            c.notifW = 620; c.notifH = 92; c.notifBorderW = 2; c.notifOpacity = 0.95f;
+            c.notifW = 630; c.notifH = 94; c.notifBorderW = 2; c.notifOpacity = 0.96f;
             c.notifSuppress = true;
-            c.notifBg = 0xF01C2026u; c.notifBorder = 0xFF7FBA00u; c.notifAccent = 0xFF7FBA00u;
-            c.notifTitleC = 0xFFFFFFFFu; c.notifBodyC = 0xFFE4ECF2u;
-            c.notifBadge = "BLADE"; c.notifPrefix = "Xbox 360 System";
-            c.barMode = SMKD_BAR_BOTTOM; c.barH = 44; c.barOpacity = 0.90f;
+            c.notifBg = 0xF4181C22u; c.notifBorder = 0xFF7FBA00u; c.notifAccent = 0xFFF26522u;
+            c.notifTitleC = 0xFFFFFFFFu; c.notifBodyC = 0xFFE6EEF4u;
+            c.notifBadge = "BLADE"; c.notifPrefix = "Achievement Unlocked";
+            c.barMode = SMKD_BAR_BOTTOM; c.barH = 46; c.barOpacity = 0.94f;
             c.barShowClock = true; c.barShowTag = true;
-            c.barBg = 0xEE1C2026u; c.barAccent = 0xFFF26522u; c.barText = 0xFFF4F6F8u;
-            c.barLeft = "XBOX 360 BLADES  |  GAMES  •  MEDIA  •  SYSTEM";
-            c.barRight = "Live Ready";
-            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 440;
-            c.guideBg = 0xEE1C2026u; c.guideBorder = 0xFF7FBA00u; c.guideAccent = 0xFFF26522u; c.guideText = 0xFFFFFFFFu;
-            c.guideTitle = "Xbox 360 Blades"; c.guideSubtitle = "Classic 2005 Dashboard Layout";
+            c.barBg = 0xF0181C22u; c.barAccent = 0xFFF26522u; c.barText = 0xFFF4F6F8u;
+            c.barLeft = "XBOX 360 BLADES  |  GAMES  •  LIVE  •  MEDIA";
+            c.barRight = "Xenon 2005";
+            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 450;
+            c.guideBg = 0xF2181C22u; c.guideBorder = 0xFF7FBA00u; c.guideAccent = 0xFFF26522u; c.guideText = 0xFFFFFFFFu;
+            c.guideTitle = "Xbox 360 Blades"; c.guideSubtitle = "Classic 2005 System Blade";
             c.frameMode = SMKD_FRAME_TOP_BOT; c.frameThick = 4; c.frameColor = 0xFF7FBA00u;
-            c.tintColor = 0xFF14181Eu; c.tintOpacity = 0.04f;
+            c.tintColor = 0xFF14181Eu; c.tintOpacity = 0.06f;
+            c.dashCard = 1; c.dashBg = 0xD414181Fu; c.dashAccent = 0xFF7FBA00u; c.dashOpacity = 0.70f;
             break;
 
-        case 3: // PS4 Cyber Neon
-            c.presetName = "PS4 Cyber Neon (#GetSmackd)";
+        case 4: // GTA Online (Los Santos)
+            c.presetName = "GTA Online (Los Santos)";
+            c.notifStyle = SMKD_NOTIF_STEALTH_BAR;
+            c.notifPos = SMKD_POS_TOP_LEFT;
+            c.notifDurMs = 4500;
+            c.notifW = 620; c.notifH = 92; c.notifBorderW = 2; c.notifOpacity = 0.95f;
+            c.notifSuppress = true;
+            c.notifBg = 0xF20A0D0Au; c.notifBorder = 0xFF22C55Eu; c.notifAccent = 0xFFFACC15u;
+            c.notifTitleC = 0xFFFACC15u; c.notifBodyC = 0xFFDCFCE7u;
+            c.notifBadge = "GTAO"; c.notifPrefix = "Job Alert";
+            c.barMode = SMKD_BAR_TOP; c.barH = 46; c.barOpacity = 0.92f;
+            c.barShowClock = true; c.barShowTag = true;
+            c.barBg = 0xF00A0D0Au; c.barAccent = 0xFF22C55Eu; c.barText = 0xFFECFDF5u;
+            c.barLeft = "LOS SANTOS  |  $99,999,999  |  RP 8000";
+            c.barRight = "HOST LOBBY";
+            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 450;
+            c.guideBg = 0xF20A0D0Au; c.guideBorder = 0xFF22C55Eu; c.guideAccent = 0xFFFACC15u; c.guideText = 0xFFECFDF5u;
+            c.guideTitle = "Interaction Menu"; c.guideSubtitle = "CEO: Smackd  |  Passive: OFF";
+            c.frameMode = SMKD_FRAME_TOP_BOT; c.frameThick = 3; c.frameColor = 0xFF22C55Eu;
+            c.tintColor = 0xFF06160Cu; c.tintOpacity = 0.06f;
+            c.dashCard = 1; c.dashBg = 0xD6090D0Au; c.dashAccent = 0xFF22C55Eu; c.dashOpacity = 0.72f;
+            break;
+
+        case 5: // PlayStation 5 Obsidian
+            c.presetName = "PlayStation 5 Obsidian";
+            c.notifStyle = SMKD_NOTIF_PS4_GLASS;
+            c.notifPos = SMKD_POS_TOP_RIGHT;
+            c.notifDurMs = 4200;
+            c.notifW = 600; c.notifH = 90; c.notifBorderW = 2; c.notifOpacity = 0.94f;
+            c.notifSuppress = true;
+            c.notifBg = 0xEC090C14u; c.notifBorder = 0xFF38BDF8u; c.notifAccent = 0xFFE2E8F0u;
+            c.notifTitleC = 0xFFFFFFFFu; c.notifBodyC = 0xFFBAE6FDu;
+            c.notifBadge = "PS5"; c.notifPrefix = "Trophy Earned!";
+            c.barMode = SMKD_BAR_TOP; c.barH = 44; c.barOpacity = 0.90f;
+            c.barShowClock = true; c.barShowTag = true;
+            c.barBg = 0xEC090C14u; c.barAccent = 0xFF38BDF8u; c.barText = 0xFFF8FAFCu;
+            c.barLeft = "PS5 OBSIDIAN  |  Control Center";
+            c.barRight = "Platinum";
+            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 1; c.guideW = 450;
+            c.guideBg = 0xF0090C14u; c.guideBorder = 0xFF38BDF8u; c.guideAccent = 0xFF38BDF8u; c.guideText = 0xFFF8FAFCu;
+            c.guideTitle = "PS5 Control Center"; c.guideSubtitle = "Activities & Quick Switcher";
+            c.frameMode = SMKD_FRAME_NONE; c.frameThick = 2; c.frameColor = 0xFF38BDF8u;
+            c.tintColor = 0xFF060B18u; c.tintOpacity = 0.05f;
+            c.dashCard = 1; c.dashBg = 0xD2080C15u; c.dashAccent = 0xFF38BDF8u; c.dashOpacity = 0.68f;
+            break;
+
+        case 6: // Akatsuki Crimson
+            c.presetName = "Akatsuki Crimson";
             c.notifStyle = SMKD_NOTIF_STEALTH_BAR;
             c.notifPos = SMKD_POS_TOP_RIGHT;
             c.notifDurMs = 4500;
-            c.notifW = 620; c.notifH = 90; c.notifBorderW = 2; c.notifOpacity = 0.94f;
+            c.notifW = 630; c.notifH = 92; c.notifBorderW = 2; c.notifOpacity = 0.96f;
             c.notifSuppress = true;
-            c.notifBg = 0xF00D1330u; c.notifBorder = 0xFFFF3DA6u; c.notifAccent = 0xFF38A8FFu;
-            c.notifTitleC = 0xFFFF86C8u; c.notifBodyC = 0xFFF5F7FFu;
-            c.notifBadge = "SMKD"; c.notifPrefix = "#GetSmackd Alert";
-            c.barMode = SMKD_BAR_TOP; c.barH = 44; c.barOpacity = 0.88f;
+            c.notifBg = 0xF408070Au; c.notifBorder = 0xFFFF3355u; c.notifAccent = 0xFFDC2626u;
+            c.notifTitleC = 0xFFFF5577u; c.notifBodyC = 0xFFFFF1F2u;
+            c.notifBadge = "AKATSUKI"; c.notifPrefix = "Shinobi Notice";
+            c.barMode = SMKD_BAR_TOP; c.barH = 46; c.barOpacity = 0.94f;
             c.barShowClock = true; c.barShowTag = true;
-            c.barBg = 0xE80A0E24u; c.barAccent = 0xFFFF3DA6u; c.barText = 0xFFF5F7FFu;
-            c.barLeft = "#GetSmackd OS  |  PS4 GoldHEN"; c.barRight = "Cyber Neon";
-            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 440;
-            c.guideBg = 0xEE0D1330u; c.guideBorder = 0xFF38A8FFu; c.guideAccent = 0xFFFF3DA6u; c.guideText = 0xFFF5F7FFu;
-            c.guideTitle = "#GetSmackd HUD"; c.guideSubtitle = "Custom ShellUI Overlay Active";
-            c.frameMode = SMKD_FRAME_TOP_BOT; c.frameThick = 3; c.frameColor = 0xFFFF3DA6u;
-            c.tintColor = 0xFF100828u; c.tintOpacity = 0.05f;
+            c.barBg = 0xF208070Au; c.barAccent = 0xFFFF3355u; c.barText = 0xFFFFF1F2u;
+            c.barLeft = "AKATSUKI CLOUD  |  GOLDHEN STEALTH";
+            c.barRight = "RANK: S";
+            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 1; c.guideW = 460;
+            c.guideBg = 0xF408070Au; c.guideBorder = 0xFFFF3355u; c.guideAccent = 0xFFDC2626u; c.guideText = 0xFFFFF1F2u;
+            c.guideTitle = "Akatsuki Shell"; c.guideSubtitle = "Crimson Cloud Theme Active";
+            c.frameMode = SMKD_FRAME_FULL; c.frameThick = 3; c.frameColor = 0xFFDC2626u;
+            c.tintColor = 0xFF200408u; c.tintOpacity = 0.08f;
+            c.dashCard = 1; c.dashBg = 0xDC08070Au; c.dashAccent = 0xFFFF3355u; c.dashOpacity = 0.76f;
             break;
 
-        case 4: // Clean Minimal Glass
-            c.presetName = "Clean Minimal Glass";
-            c.notifStyle = SMKD_NOTIF_PS4_GLASS;
-            c.notifPos = SMKD_POS_TOP_LEFT;
-            c.notifDurMs = 4000;
-            c.notifW = 560; c.notifH = 84; c.notifBorderW = 1; c.notifOpacity = 0.90f;
-            c.notifSuppress = true;
-            c.notifBg = 0xE6141822u; c.notifBorder = 0xFFC8D4E6u; c.notifAccent = 0xFF60A5FAu;
-            c.notifTitleC = 0xFFFFFFFFu; c.notifBodyC = 0xFFD0DAE8u;
-            c.notifBadge = "PS4"; c.notifPrefix = "System Notification";
-            c.barMode = SMKD_BAR_OFF; c.barH = 38; c.barOpacity = 0.80f;
-            c.barShowClock = true; c.barShowTag = false;
-            c.barBg = 0xD812161Fu; c.barAccent = 0xFF60A5FAu; c.barText = 0xFFF0F4F8u;
-            c.barLeft = "PS4 Clean Glass"; c.barRight = "GoldHEN";
-            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 420;
-            c.guideBg = 0xE6141822u; c.guideBorder = 0xFF94A3B8u; c.guideAccent = 0xFF3B82F6u; c.guideText = 0xFFF8FAFCu;
-            c.guideTitle = "Quick HUD"; c.guideSubtitle = "Minimal Frosted Shell Overlay";
-            c.frameMode = SMKD_FRAME_NONE; c.frameThick = 2; c.frameColor = 0xFF94A3B8u;
-            c.tintColor = 0xFF000000u; c.tintOpacity = 0.0f;
-            break;
-
-        case 5: // PS2 / Retro Dark
+        case 7: // Cyberpunk Edgerunner
         default:
-            c.presetName = "PS2 / Retro Dark";
-            c.notifStyle = SMKD_NOTIF_MINIMAL;
-            c.notifPos = SMKD_POS_BOTTOM_CENTER;
+            c.presetName = "Cyberpunk Edgerunner";
+            c.notifStyle = SMKD_NOTIF_STEALTH_BAR;
+            c.notifPos = SMKD_POS_TOP_RIGHT;
             c.notifDurMs = 4500;
-            c.notifW = 600; c.notifH = 86; c.notifBorderW = 2; c.notifOpacity = 0.94f;
+            c.notifW = 640; c.notifH = 92; c.notifBorderW = 2; c.notifOpacity = 0.96f;
             c.notifSuppress = true;
-            c.notifBg = 0xEE08102Au; c.notifBorder = 0xFF4CC9F0u; c.notifAccent = 0xFF3A86FFu;
-            c.notifTitleC = 0xFF90E0EFu; c.notifBodyC = 0xFFEAF4FFu;
-            c.notifBadge = "PS2"; c.notifPrefix = "PlayStation System";
-            c.barMode = SMKD_BAR_TOP; c.barH = 42; c.barOpacity = 0.86f;
+            c.notifBg = 0xF40A0B12u; c.notifBorder = 0xFFFCEE09u; c.notifAccent = 0xFFFF2A85u;
+            c.notifTitleC = 0xFFFCEE09u; c.notifBodyC = 0xFF00F0FFu;
+            c.notifBadge = "NET"; c.notifPrefix = "Netrunner Breach";
+            c.barMode = SMKD_BAR_TOP; c.barH = 46; c.barOpacity = 0.94f;
             c.barShowClock = true; c.barShowTag = true;
-            c.barBg = 0xE608102Au; c.barAccent = 0xFF4CC9F0u; c.barText = 0xFFEAF4FFu;
-            c.barLeft = "PLAYSTATION RETRO  |  PS4 GoldHEN"; c.barRight = "Memory Card OK";
-            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 430;
-            c.guideBg = 0xEE08102Au; c.guideBorder = 0xFF4CC9F0u; c.guideAccent = 0xFF3A86FFu; c.guideText = 0xFFEAF4FFu;
-            c.guideTitle = "PS2 System Browser"; c.guideSubtitle = "Retro Cobalt Shell Overlay";
-            c.frameMode = SMKD_FRAME_TOP_BOT; c.frameThick = 3; c.frameColor = 0xFF3A86FFu;
-            c.tintColor = 0xFF06102Eu; c.tintOpacity = 0.06f;
+            c.barBg = 0xF20A0B12u; c.barAccent = 0xFFFCEE09u; c.barText = 0xFFFEF9C3u;
+            c.barLeft = "NIGHT CITY 2077  |  SANDEVISTAN HUD";
+            c.barRight = "BREACH: 100%";
+            c.guideMode = SMKD_GUIDE_COMBO_TOGGLE; c.guideSide = 0; c.guideW = 460;
+            c.guideBg = 0xF40A0B12u; c.guideBorder = 0xFF00F0FFu; c.guideAccent = 0xFFFF2A85u; c.guideText = 0xFFFEF9C3u;
+            c.guideTitle = "Cyberdeck Menu"; c.guideSubtitle = "RAM: 64MB  |  Daemon Active";
+            c.frameMode = SMKD_FRAME_TOP_BOT; c.frameThick = 3; c.frameColor = 0xFFFCEE09u;
+            c.tintColor = 0xFF14081Eu; c.tintOpacity = 0.06f;
+            c.dashCard = 1; c.dashBg = 0xDC0A0B12u; c.dashAccent = 0xFFFCEE09u; c.dashOpacity = 0.74f;
             break;
     }
     ClampThemeConfig(c);
@@ -386,6 +443,15 @@ const char* FrameModeName(int mode) {
     }
 }
 
+const char* DashCardName(int mode) {
+    switch (mode) {
+        case 0:  return "Hidden";
+        case 1:  return "Stealth Status Card";
+        case 2:  return "Compact Emblem";
+        default: return "Stealth Status Card";
+    }
+}
+
 void ClampThemeConfig(ThemeConfig& cfg) {
     cfg.notifStyle   = ClampInt(cfg.notifStyle, 0, 3);
     cfg.notifPos     = ClampInt(cfg.notifPos, 0, 5);
@@ -406,6 +472,8 @@ void ClampThemeConfig(ThemeConfig& cfg) {
     cfg.frameMode   = ClampInt(cfg.frameMode, 0, 2);
     cfg.frameThick  = ClampInt(cfg.frameThick, 1, 16);
     cfg.tintOpacity = ClampFloat(cfg.tintOpacity, 0.00f, 0.45f);
+    cfg.dashCard    = ClampInt(cfg.dashCard, 0, 2);
+    cfg.dashOpacity = ClampFloat(cfg.dashOpacity, 0.00f, 0.90f);
 
     cfg.presetName    = SanitizeSingleLine(cfg.presetName);
     cfg.notifBadge    = SanitizeSingleLine(cfg.notifBadge);
@@ -426,10 +494,11 @@ void ClampThemeConfig(ThemeConfig& cfg) {
 std::string SerializeThemeConfig(const ThemeConfig& cfg) {
     ThemeConfig c = cfg;
     ClampThemeConfig(c);
-    char opNotif[24], opBar[24], opTint[24];
+    char opNotif[24], opBar[24], opTint[24], opDash[24];
     std::snprintf(opNotif, sizeof(opNotif), "%.2f", c.notifOpacity);
     std::snprintf(opBar, sizeof(opBar), "%.2f", c.barOpacity);
     std::snprintf(opTint, sizeof(opTint), "%.2f", c.tintOpacity);
+    std::snprintf(opDash, sizeof(opDash), "%.2f", c.dashOpacity);
 
     std::string out;
     out.reserve(1536);
@@ -475,6 +544,10 @@ std::string SerializeThemeConfig(const ThemeConfig& cfg) {
     out += "frame_color=" + HexStr(c.frameColor) + "\n";
     out += "tint_color=" + HexStr(c.tintColor) + "\n";
     out += "tint_opacity=" + std::string(opTint) + "\n";
+    out += "dash_card=" + std::to_string(c.dashCard) + "\n";
+    out += "dash_bg=" + HexStr(c.dashBg) + "\n";
+    out += "dash_accent=" + HexStr(c.dashAccent) + "\n";
+    out += "dash_opacity=" + std::string(opDash) + "\n";
     out += "scene_target=" + c.sceneTarget + "\n";
     out += "auto_update=" + std::string(c.autoUpdate ? "1" : "0") + "\n";
     return out;
@@ -538,6 +611,10 @@ bool DeserializeThemeConfig(const std::string& text, ThemeConfig& out) {
         else if (k == "frame_color")    c.frameColor = ParseHex(v, c.frameColor);
         else if (k == "tint_color")     c.tintColor = ParseHex(v, c.tintColor);
         else if (k == "tint_opacity")   c.tintOpacity = static_cast<float>(std::atof(v.c_str()));
+        else if (k == "dash_card")      c.dashCard = std::atoi(v.c_str());
+        else if (k == "dash_bg")        c.dashBg = ParseHex(v, c.dashBg);
+        else if (k == "dash_accent")    c.dashAccent = ParseHex(v, c.dashAccent);
+        else if (k == "dash_opacity")   c.dashOpacity = static_cast<float>(std::atof(v.c_str()));
         else if (k == "scene_target")   c.sceneTarget = v;
         else if (k == "auto_update")    c.autoUpdate = std::atoi(v.c_str()) != 0;
     }
@@ -551,8 +628,18 @@ bool SaveThemeConfig(const ThemePaths& paths, ThemeConfig& cfg, std::string& out
     EnsureDirectoryTree(paths.themeDir);
     EnsureDirectoryTree(paths.logsDir);
     EnsureDirectoryTree(paths.profilesDir);
-    ++cfg.revision;
-    if (cfg.revision == 0) cfg.revision = 1;
+
+    // Always advance revision monotonically past any existing theme.cfg revision
+    // so SceShellUI detects every preset switch as a fresh hot-reload.
+    uint32_t diskRev = 0;
+    {
+        ThemeConfig existing;
+        if (LoadThemeConfig(paths, existing)) {
+            diskRev = existing.revision;
+        }
+    }
+    cfg.revision = std::max(cfg.revision, diskRev) + 1u;
+    if (cfg.revision == 0) cfg.revision = 1u;
     const std::string body = SerializeThemeConfig(cfg);
     const std::string tmp = paths.cfgPath + ".tmp";
     if (!WriteWholeFile(tmp, body)) {
@@ -663,30 +750,46 @@ ShellStatus ReadShellStatus(const ThemePaths& paths) {
     struct stat fileSt{};
     if (::stat(paths.alivePath.c_str(), &fileSt) != 0) return st;
     st.aliveFilePresent = true;
-    std::time_t now = std::time(nullptr);
-    if (now > 0 && fileSt.st_mtime > 0 && (now - fileSt.st_mtime) <= 8) {
-        st.recentlyActive = true;
-    }
+    int64_t unixTs = 0;
     std::string raw;
-    if (!ReadWholeFile(paths.alivePath, raw)) return st;
-    size_t pos = 0;
-    while (pos < raw.size()) {
-        size_t nl = raw.find('\n', pos);
-        std::string line = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
-        pos = (nl == std::string::npos) ? raw.size() : nl + 1;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        std::string k = line.substr(0, eq);
-        std::string v = line.substr(eq + 1);
-        if      (k == "pid")       st.pid = std::atoi(v.c_str());
-        else if (k == "mono")      st.monoOk = std::atoi(v.c_str()) != 0;
-        else if (k == "widgets")   st.widgetsOk = std::atoi(v.c_str()) != 0;
-        else if (k == "detour")    st.detourOk = std::atoi(v.c_str()) != 0;
-        else if (k == "scene")     st.scene = v;
-        else if (k == "rev")       st.rev = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
-        else if (k == "preset")    st.preset = v;
-        else if (k == "heartbeat") st.heartbeat = static_cast<uint64_t>(std::strtoull(v.c_str(), nullptr, 10));
+    if (ReadWholeFile(paths.alivePath, raw)) {
+        size_t pos = 0;
+        while (pos < raw.size()) {
+            size_t nl = raw.find('\n', pos);
+            std::string line = (nl == std::string::npos) ? raw.substr(pos) : raw.substr(pos, nl - pos);
+            pos = (nl == std::string::npos) ? raw.size() : nl + 1;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string k = line.substr(0, eq);
+            std::string v = line.substr(eq + 1);
+            if      (k == "pid")       st.pid = std::atoi(v.c_str());
+            else if (k == "mono")      st.monoOk = std::atoi(v.c_str()) != 0;
+            else if (k == "widgets")   st.widgetsOk = std::atoi(v.c_str()) != 0;
+            else if (k == "detour")    st.detourOk = std::atoi(v.c_str()) != 0;
+            else if (k == "scene")     st.scene = v;
+            else if (k == "rev")       st.rev = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+            else if (k == "preset")    st.preset = v;
+            else if (k == "heartbeat") st.heartbeat = static_cast<uint64_t>(std::strtoull(v.c_str(), nullptr, 10));
+            else if (k == "unix_ts")   unixTs = std::strtoll(v.c_str(), nullptr, 10);
+        }
+    }
+    if (unixTs > 0) {
+        int64_t nowTs = 0;
+#ifdef __ORBIS__
+        OrbisKernelTimeval tv{};
+        if (sceKernelGettimeofday(&tv) == 0) nowTs = static_cast<int64_t>(tv.tv_sec);
+#else
+        nowTs = static_cast<int64_t>(std::time(nullptr));
+#endif
+        if (nowTs > 0 && (nowTs - unixTs) >= -2 && (nowTs - unixTs) <= 10) {
+            st.recentlyActive = true;
+        }
+    } else {
+        std::time_t now = std::time(nullptr);
+        if (now > 0 && fileSt.st_mtime > 0 && (now - fileSt.st_mtime) <= 8) {
+            st.recentlyActive = true;
+        }
     }
     return st;
 }
@@ -819,9 +922,10 @@ bool InstallAndActivateShellPlugin(const ThemePaths& paths, std::string& outStat
         return false;
     }
 
+    static bool s_injectedThisSession = false;
     ShellStatus st = ReadShellStatus(paths);
-    if (st.recentlyActive) {
-        outStatus = "Shell plugin already live (PID " + std::to_string(st.pid) + ") — config hot-reloaded";
+    if (st.recentlyActive || s_injectedThisSession) {
+        outStatus = "Shell already live (PID " + std::to_string(st.pid) + ") — live theme hot-reloaded";
         return true;
     }
 
@@ -836,6 +940,7 @@ bool InstallAndActivateShellPlugin(const ThemePaths& paths, std::string& outStat
         outErr = buf;
         return false;
     }
+    s_injectedThisSession = true;
     outStatus = "Loaded SmackdThemeShell into SceShellUI!";
     return true;
 #else

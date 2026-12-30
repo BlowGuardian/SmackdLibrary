@@ -18,6 +18,7 @@ extern "C" {
 #define SMKD_THEME_QUEUE_PATH   "/user/data/SmackdThemes/notify_queue.bin"
 #define SMKD_THEME_ALIVE_PATH   "/user/data/SmackdThemes/shell_alive.txt"
 #define SMKD_THEME_TOGGLE_PATH  "/user/data/SmackdThemes/toggle_guide.txt"
+#define SMKD_SHELL_LOCK_PATH    "/user/data/SmackdThemes/shell_lock.bin"
 
 #define SMKD_SHELL_BOOT_LOG     "/user/data/SmackdThemes/logs/shell_boot.log"
 #define SMKD_SHELL_CRASH_LOG    "/user/data/SmackdThemes/logs/shell_crash.log"
@@ -92,6 +93,16 @@ typedef struct SmkdNotifyQueue {
     uint32_t reserved;
     SmkdNotifySlot slots[SMKD_QUEUE_CAP];
 } SmkdNotifyQueue;
+
+#define SMKD_SHELL_LOCK_MAGIC 0x534B4C4Bu /* 'SKLK' */
+
+typedef struct SmkdShellLock {
+    uint32_t magic;
+    int32_t  pid;
+    int64_t  unix_sec;
+    uint32_t want_reload;
+    uint32_t instance_gen;
+} SmkdShellLock;
 
 #ifdef __cplusplus
 }

@@ -15,7 +15,7 @@ def load_font(sz):
     return ImageFont.load_default()
 
 
-def backdrop(w, h, bg=(8, 11, 24), acc1=(255, 61, 166), acc2=(56, 168, 255)):
+def backdrop(w, h, bg=(7, 8, 14), acc1=(157, 78, 221), acc2=(0, 240, 255)):
     img = Image.new("RGB", (w, h), bg)
     px = img.load()
     step = 2 if w >= 1280 else 1
@@ -23,8 +23,8 @@ def backdrop(w, h, bg=(8, 11, 24), acc1=(255, 61, 166), acc2=(56, 168, 255)):
         ny = y / float(h)
         for x in range(0, w, step):
             nx = x / float(w)
-            g1 = math.exp(-((nx - 0.25) ** 2 + (ny - 0.3) ** 2) * 5.0) * 0.24
-            g2 = math.exp(-((nx - 0.78) ** 2 + (ny - 0.7) ** 2) * 5.0) * 0.22
+            g1 = math.exp(-((nx - 0.22) ** 2 + (ny - 0.28) ** 2) * 5.2) * 0.28
+            g2 = math.exp(-((nx - 0.80) ** 2 + (ny - 0.72) ** 2) * 5.2) * 0.22
             r = min(255, int(bg[0] + acc1[0] * g1 + acc2[0] * g2))
             g = min(255, int(bg[1] + acc1[1] * g1 + acc2[1] * g2))
             b = min(255, int(bg[2] + acc1[2] * g1 + acc2[2] * g2))
@@ -42,25 +42,30 @@ def backdrop(w, h, bg=(8, 11, 24), acc1=(255, 61, 166), acc2=(56, 168, 255)):
 def make_icon0():
     img = backdrop(512, 512)
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([18, 18, 494, 494], radius=54, outline=(56, 168, 255), width=4)
+    d.rectangle([16, 16, 496, 496], outline=(157, 78, 221), width=4)
+    d.rectangle([16, 16, 496, 26], fill=(0, 240, 255))
 
-    # Mini toast preview cards inside icon
-    d.rounded_rectangle([64, 96, 448, 198], radius=24, fill=(20, 26, 42), outline=(40, 184, 40), width=4)
-    d.ellipse([88, 118, 146, 176], fill=(16, 124, 16))
-    d.rounded_rectangle([168, 126, 360, 144], radius=8, fill=(245, 248, 255))
-    d.rounded_rectangle([168, 156, 412, 170], radius=6, fill=(170, 210, 170))
+    # NiNJA / Stealth Status Toast Preview
+    d.rectangle([52, 84, 460, 188], fill=(11, 13, 21), outline=(157, 78, 221), width=3)
+    d.rectangle([52, 84, 62, 188], fill=(0, 240, 255))
+    d.rounded_rectangle([78, 102, 166, 132], radius=4, fill=(0, 240, 255))
+    d.rectangle([182, 108, 396, 126], fill=(242, 245, 255))
+    d.rectangle([78, 148, 424, 164], fill=(152, 162, 184))
 
-    d.rounded_rectangle([64, 224, 448, 326], radius=24, fill=(12, 15, 30), outline=(155, 92, 255), width=4)
-    d.rectangle([64, 224, 80, 326], fill=(0, 229, 255))
-    d.rounded_rectangle([104, 252, 340, 270], radius=8, fill=(102, 224, 255))
-    d.rounded_rectangle([104, 282, 412, 296], radius=6, fill=(210, 216, 245))
+    # Xbox 360 / NXE Achievement Pill Preview
+    d.rounded_rectangle([52, 214, 460, 318], radius=48, fill=(14, 20, 16), outline=(40, 184, 40), width=4)
+    d.ellipse([72, 234, 136, 298], fill=(16, 124, 16), outline=(40, 184, 40), width=3)
+    d.rectangle([158, 246, 370, 266], fill=(255, 255, 255))
+    d.rectangle([158, 278, 406, 292], fill=(200, 236, 200))
 
-    f = load_font(40)
-    lbl = "THEMES"
-    bb = d.textbbox((0, 0), lbl, font=f)
-    tw = bb[2] - bb[0]
-    d.rounded_rectangle([106, 368, 406, 444], radius=18, fill=(255, 61, 166))
-    d.text((256 - tw // 2, 382), lbl, font=f, fill=(18, 8, 28))
+    f1 = load_font(38)
+    f2 = load_font(20)
+    lbl = "SMACKD"
+    b1 = d.textbbox((0, 0), lbl, font=f1)
+    d.text((256 - (b1[2] - b1[0]) // 2, 360), lbl, font=f1, fill=(245, 247, 252))
+    sub = "STEALTH & DASH THEMES"
+    b2 = d.textbbox((0, 0), sub, font=f2)
+    d.text((256 - (b2[2] - b2[0]) // 2, 412), sub, font=f2, fill=(0, 240, 255))
 
     out = os.path.join(HERE, "icon0.png")
     img.convert("RGB").save(out, format="PNG")
@@ -70,16 +75,18 @@ def make_icon0():
 def make_pic1():
     img = backdrop(1920, 1080)
     d = ImageDraw.Draw(img)
-    f_title = load_font(86)
-    f_sub = load_font(34)
+    d.rectangle([0, 46, 1920, 50], fill=(157, 78, 221))
+    d.rectangle([0, 1030, 1920, 1034], fill=(0, 240, 255))
 
-    t1 = "#GetSmackd Themes"
+    f_title = load_font(86)
+    f_sub = load_font(32)
+    t1 = "#GETSMACKD  STEALTH STUDIO"
     b1 = d.textbbox((0, 0), t1, font=f_title)
     d.text(((1920 - (b1[2] - b1[0])) // 2, 420), t1, font=f_title, fill=(245, 247, 255))
 
-    t2 = "Live PS4 Shell Customizer  •  Xbox 360  •  Stealth Server  •  Custom Toasts"
+    t2 = "NiNJA  •  Teapot Live  •  Xbox 360 NXE  •  Blades  •  GTA Online  •  PS5 Obsidian  •  Akatsuki  •  Cyberpunk"
     b2 = d.textbbox((0, 0), t2, font=f_sub)
-    d.text(((1920 - (b2[2] - b2[0])) // 2, 540), t2, font=f_sub, fill=(102, 224, 255))
+    d.text(((1920 - (b2[2] - b2[0])) // 2, 540), t2, font=f_sub, fill=(0, 240, 255))
 
     out = os.path.join(HERE, "pic1.png")
     img.convert("RGB").save(out, format="PNG")

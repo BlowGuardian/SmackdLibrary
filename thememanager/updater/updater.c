@@ -5,8 +5,8 @@
  *   1. Read /data/SmackdThemes/update_req.txt (pid, user, title, pkg, delay_ms)
  *   2. Write /data/SmackdThemes/update_ack.txt (ok=1) so the app knows payload started
  *   3. Delay delay_ms (default 1000ms = 1s) and wait for the app process + shell to close
- *   4. Install the new PKG over SMKD00004 via AppInstUtil (PrepareOverwritePkg + InstallPkg)
- *   5. Send a PS4 notification and relaunch SMKD00004 automatically
+ *   4. Install the new PKG over SMKD00005 via AppInstUtil (PrepareOverwritePkg + InstallPkg)
+ *   5. Send a PS4 notification and relaunch SMKD00005 automatically
  */
 #include <dirent.h>
 #include <dlfcn.h>
@@ -26,7 +26,7 @@
 #define REQ_PATH     THEME_DIR "/update_req.txt"
 #define ACK_PATH     THEME_DIR "/update_ack.txt"
 #define LOG_PATH     LOGS_DIR "/updater.log"
-#define DEFAULT_TID  "SMKD00004"
+#define DEFAULT_TID  "SMKD00005"
 
 typedef struct {
     uint32_t size;
@@ -251,7 +251,7 @@ int main(int argc, char **argv, char **envp) {
         LogLine("pid %d exited", pid);
     }
 
-    /* Wait until shell has finished tearing down SMKD00004. */
+    /* Wait until shell has finished tearing down SMKD00005. */
     if (getid) {
         for (int i = 0; i < 60; i++) {
             int32_t aid = getid(title);

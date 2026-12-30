@@ -1,4 +1,4 @@
-# SmackdThemes (`#GetSmackd Themes`, `SMKD00004`)
+# SmackdThemes (`#GetSmackd Themes`, `SMKD00005`)
 
 Native PS4 C++17 / OpenOrbis Theme, Notification & HUD Customizer + Live GoldHEN `SceShellUI` Plugin (`smackdthemeshell`) and Universal Game Hook (`smackdthemehook`).
 
@@ -6,7 +6,7 @@ Native PS4 C++17 / OpenOrbis Theme, Notification & HUD Customizer + Live GoldHEN
 
 | Component | Target | Purpose |
 |---|---|---|
-| `thememanager/` (`SmackdThemes_v01.00.pkg`) | PS4 App (`SMKD00004`) | 1920x1080 60fps Studio with live 16:9 mini-PS4 preview, 6 built-in presets, notification customizer, layout/HUD editor, profiles, 1-click plugin installer, and built-in crash log viewer |
+| `thememanager/` (`SmackdThemes_v01.03.pkg`) | PS4 App (`SMKD00005`) | 1920x1080 60fps Stealth & Dashboard Studio with live 16:9 PS4 preview, 8 curated console/stealth presets, notification customizer, layout/HUD editor, profiles, 1-click plugin installer, and built-in crash log viewer |
 | `smackdthemeshell/` (`SmackdThemeShell.prx`) | `SceShellUI` (`NPXS20001`) | GoldHEN PRX loaded into `SceShellUI` via `GOLDHEN_SDK_CMD_PROCESS_PRX_LOAD`; attaches to Mono PUI (`Sce.PlayStation.PUI.UI2`) to render custom notification toasts, status bars, Guide/Stealth blades, screen borders, and hot-reloads `theme.cfg` live |
 | `smackdthemehook/` (`SmackdThemeHook.prx`) | `[default]` in `plugins.ini` | Optional universal PRX for games/apps: auto-loads `SmackdThemeShell.prx` on boot, forwards in-game `sceKernelSendNotificationRequest` alerts to the custom toaster, and detects `L1 + R1 + Options` to toggle the Guide blade |
 

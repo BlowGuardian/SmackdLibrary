@@ -40,7 +40,9 @@ constexpr int      kProtWrite    = 0x02;
 constexpr int      kProtExec     = 0x04;
 constexpr int      kMapShared    = 0x0001;
 constexpr uint32_t kMaxBootLog   = 256u * 1024u;
-constexpr uint32_t kMaxGcHandles = 64u;
+constexpr uint32_t kMaxGcHandles = 96u;
+constexpr float    kSafeX        = 48.0f;
+constexpr float    kSafeY        = 28.0f;
 
 #define PAGE_ALIGN(addr) (reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(addr) & ~(static_cast<uintptr_t>(kPageSize) - 1)))
 
@@ -423,9 +425,15 @@ struct ShellTheme {
     // Frame & Screen Tint
     int      frame_mode     = SMKD_FRAME_TOP_BOT;
     int      frame_thick    = 4;
-    uint32_t frame_color    = 0xFF107C10u;
-    uint32_t tint_color     = 0x10082408u;
-    float    tint_opacity   = 0.06f;
+    uint32_t frame_color    = 0xFF9D4EDDu;
+    uint32_t tint_color     = 0xFF0A0618u;
+    float    tint_opacity   = 0.08f;
+
+    // Home Dashboard (TopMenu) Skin + Floating Stealth Status Card
+    int      dash_card      = 1;
+    uint32_t dash_bg        = 0xD8070810u;
+    uint32_t dash_accent    = 0xFF9D4EDDu;
+    float    dash_opacity   = 0.72f;
 
     // Preferred scene
     char     scene_target[32] = "auto";
@@ -582,6 +590,10 @@ bool LoadThemeConfig(ShellTheme& out) {
         else if (strcmp(k, "frame_color") == 0)    next.frame_color = ParseHex32(v, next.frame_color);
         else if (strcmp(k, "tint_color") == 0)     next.tint_color = ParseHex32(v, next.tint_color);
         else if (strcmp(k, "tint_opacity") == 0)   next.tint_opacity = ClampFloat(ParseFloat(v), 0.0f, 0.45f);
+        else if (strcmp(k, "dash_card") == 0)      next.dash_card = ClampInt(ParseInt(v), 0, 2);
+        else if (strcmp(k, "dash_bg") == 0)        next.dash_bg = ParseHex32(v, next.dash_bg);
+        else if (strcmp(k, "dash_accent") == 0)    next.dash_accent = ParseHex32(v, next.dash_accent);
+        else if (strcmp(k, "dash_opacity") == 0)   next.dash_opacity = ClampFloat(ParseFloat(v), 0.0f, 0.90f);
         else if (strcmp(k, "scene_target") == 0)   CopyStr(next.scene_target, sizeof(next.scene_target), v);
     }
 
@@ -617,11 +629,25 @@ MonoMethod* g_set_text_color = nullptr;
 MonoMethod* g_set_halign     = nullptr;
 MonoMethod* g_set_valign     = nullptr;
 MonoMethod* g_add_child      = nullptr;
+MonoMethod* g_prepend_child  = nullptr;
 
 uint32_t g_gc_handles[kMaxGcHandles];
 uint32_t g_gc_count = 0;
 
-// Widgets
+// TopMenu Dashboard Skin Widgets (Home Screen only)
+MonoObject* g_topmenu_root_w = nullptr;
+MonoObject* g_topmenu_skin   = nullptr;
+MonoObject* g_dash_bg_panel  = nullptr;
+MonoObject* g_dash_card_rim  = nullptr;
+MonoObject* g_dash_card_bg   = nullptr;
+MonoObject* g_dash_card_top  = nullptr;
+MonoObject* g_dash_card_h    = nullptr;
+MonoObject* g_dash_card_r1   = nullptr;
+MonoObject* g_dash_card_r2   = nullptr;
+MonoObject* g_dash_card_ft   = nullptr;
+bool        g_dash_behind_ok = false;
+
+// Widgets (SystemOverlay)
 MonoObject* g_root_overlay   = nullptr;
 MonoObject* g_tint_panel     = nullptr;
 MonoObject* g_frame_t        = nullptr;
@@ -775,6 +801,27 @@ bool AddChild(MonoObject* parent, MonoObject* child) {
     return exc == nullptr;
 }
 
+bool AddChildBehind(MonoObject* parent, MonoObject* child) {
+    if (!parent || !child) return false;
+    if (!g_prepend_child && parent->vtable && parent->vtable->klass) {
+        static const char* kPre[] = {"PrependChild", "AddChildFirst", nullptr};
+        for (int i = 0; kPre[i]; ++i) {
+            g_prepend_child = FindMethodHierarchy(parent->vtable->klass, kPre[i], 1);
+            if (g_prepend_child) {
+                LogLine("BOOT", "PrependChild method = %s", kPre[i]);
+                break;
+            }
+        }
+    }
+    if (g_prepend_child) {
+        void* args[] = { child };
+        MonoObject* exc = nullptr;
+        g_mono.runtime_invoke(g_prepend_child, parent, args, &exc);
+        if (!exc) return true;
+    }
+    return false;
+}
+
 MonoAssembly* TryOpenAssembly(const char* const* names) {
     for (int i = 0; names[i]; ++i) {
         MonoAssembly* a = g_mono.domain_assembly_open(g_domain, names[i]);
@@ -842,12 +889,16 @@ MonoObject* FindBestSceneRoot() {
     candidates[cidx] = nullptr;
 
     MonoObject* chosenScene = nullptr;
+    MonoObject* topMenuScene = nullptr;
     for (int i = 0; candidates[i]; ++i) {
         MonoString* ms = g_mono.string_new(g_domain, candidates[i]);
         void* args[] = { ms };
         MonoObject* exc = nullptr;
         MonoObject* sc = g_mono.runtime_invoke(findScene, nullptr, args, &exc);
         LogLine("BOOT", "Scene '%s' -> %p", candidates[i], static_cast<void*>(sc));
+        if (sc && strcmp(candidates[i], "TopMenu") == 0) {
+            topMenuScene = sc;
+        }
         if (sc && !chosenScene) {
             chosenScene = sc;
             CopyStr(g_scene_name, sizeof(g_scene_name), candidates[i]);
@@ -866,6 +917,11 @@ MonoObject* FindBestSceneRoot() {
     if (!getRoot) return nullptr;
     MonoObject* exc = nullptr;
     MonoObject* root = g_mono.runtime_invoke(getRoot, chosenScene, nullptr, &exc);
+    if (topMenuScene && topMenuScene != chosenScene) {
+        MonoObject* tmExc = nullptr;
+        g_topmenu_root_w = g_mono.runtime_invoke(getRoot, topMenuScene, nullptr, &tmExc);
+        LogLine("BOOT", "TopMenu RootWidget=%p", static_cast<void*>(g_topmenu_root_w));
+    }
     LogLine("BOOT", "Chosen scene='%s' RootWidget=%p", g_scene_name, static_cast<void*>(root));
     return root;
 }
@@ -1020,6 +1076,35 @@ bool BuildWidgetTree(MonoObject* sceneRoot) {
     SetVisible(g_notif_body_lb, false);
     SetVisible(g_notif_prog, false);
 
+    // 5. Optional TopMenu Home Dashboard Skin + Floating Stealth Status Card
+    if (g_topmenu_root_w) {
+        MonoObject* backLayer = NewPanel();
+        if (backLayer) {
+            SetRect(backLayer, 0.0f, 0.0f, 1920.0f, 1080.0f);
+            SetPanelColor(backLayer, 0x00000000u);
+            g_dash_behind_ok = AddChildBehind(g_topmenu_root_w, backLayer);
+            if (!g_dash_behind_ok) {
+                AddChild(g_topmenu_root_w, backLayer);
+            }
+            g_dash_bg_panel = makePanel(backLayer);
+            LogLine("BOOT", "TopMenu backdrop attached (behind=%d)", g_dash_behind_ok ? 1 : 0);
+        }
+
+        g_topmenu_skin = NewPanel();
+        if (g_topmenu_skin && AddChild(g_topmenu_root_w, g_topmenu_skin)) {
+            SetRect(g_topmenu_skin, 0.0f, 0.0f, 1920.0f, 1080.0f);
+            SetPanelColor(g_topmenu_skin, 0x00000000u);
+            g_dash_card_rim = makePanel(g_topmenu_skin);
+            g_dash_card_bg  = makePanel(g_topmenu_skin);
+            g_dash_card_top = makePanel(g_topmenu_skin);
+            g_dash_card_h   = makeLabel(g_topmenu_skin, "", 0, 1);
+            g_dash_card_r1  = makeLabel(g_topmenu_skin, "", 0, 1);
+            g_dash_card_r2  = makeLabel(g_topmenu_skin, "", 0, 1);
+            g_dash_card_ft  = makeLabel(g_topmenu_skin, "L1+R1+Options: Toggle Blade", 0, 1);
+            LogLine("BOOT", "TopMenu Stealth Status Card attached");
+        }
+    }
+
     LogLine("BOOT", "Widget tree built (gc=%u/%u)", g_gc_count, kMaxGcHandles);
     return true;
 }
@@ -1042,66 +1127,125 @@ void ApplyLayoutToWidgets() {
         }
     }
 
-    // Frame borders
+    // TopMenu Home Backdrop & Stealth Card
+    if (g_dash_bg_panel) {
+        float effOp = g_dash_behind_ok ? t.dash_opacity : (t.dash_opacity * 0.22f);
+        if (effOp > 0.01f) {
+            SetRect(g_dash_bg_panel, 0.0f, 0.0f, 1920.0f, 1080.0f);
+            SetPanelColor(g_dash_bg_panel, t.dash_bg);
+            SetAlpha(g_dash_bg_panel, effOp);
+            SetVisible(g_dash_bg_panel, true);
+        } else {
+            SetVisible(g_dash_bg_panel, false);
+        }
+    }
+
+    const float barH = static_cast<float>(t.bar_h);
+    const float safeTopY = (t.bar_mode == SMKD_BAR_TOP) ? (kSafeY + barH + 14.0f) : (kSafeY + 12.0f);
+    const bool showCard = (t.dash_card != 0 && g_topmenu_skin != nullptr);
+    const float cw = (t.dash_card == 2) ? 380.0f : 500.0f;
+    const float ch = (t.dash_card == 2) ? 104.0f : 186.0f;
+    const float cx = 1920.0f - cw - kSafeX;
+    const float cy = safeTopY + 10.0f;
+    if (g_dash_card_rim) {
+        SetRect(g_dash_card_rim, cx - 2.0f, cy - 2.0f, cw + 4.0f, ch + 4.0f);
+        SetPanelColor(g_dash_card_rim, t.dash_accent);
+        SetVisible(g_dash_card_rim, showCard);
+    }
+    if (g_dash_card_bg) {
+        SetRect(g_dash_card_bg, cx, cy, cw, ch);
+        SetPanelColor(g_dash_card_bg, (t.dash_bg & 0x00FFFFFFu) | 0xEA000000u);
+        SetAlpha(g_dash_card_bg, 0.94f);
+        SetVisible(g_dash_card_bg, showCard);
+    }
+    if (g_dash_card_top) {
+        SetRect(g_dash_card_top, cx, cy, cw, 6.0f);
+        SetPanelColor(g_dash_card_top, t.dash_accent);
+        SetVisible(g_dash_card_top, showCard);
+    }
+    if (g_dash_card_h) {
+        SetRect(g_dash_card_h, cx + 18.0f, cy + 16.0f, cw - 36.0f, 34.0f);
+        SetLabelColor(g_dash_card_h, t.dash_accent);
+        SetLabelText(g_dash_card_h, t.preset_name);
+        SetVisible(g_dash_card_h, showCard);
+    }
+    if (g_dash_card_r1) {
+        SetRect(g_dash_card_r1, cx + 18.0f, cy + 56.0f, cw - 36.0f, 32.0f);
+        SetLabelColor(g_dash_card_r1, t.bar_text);
+        SetLabelText(g_dash_card_r1, t.bar_left);
+        SetVisible(g_dash_card_r1, showCard);
+    }
+    if (g_dash_card_r2) {
+        SetRect(g_dash_card_r2, cx + 18.0f, cy + 94.0f, cw - 36.0f, 32.0f);
+        SetLabelColor(g_dash_card_r2, t.guide_text);
+        SetLabelText(g_dash_card_r2, t.guide_subtitle);
+        SetVisible(g_dash_card_r2, showCard && t.dash_card == 1);
+    }
+    if (g_dash_card_ft) {
+        SetRect(g_dash_card_ft, cx + 18.0f, cy + ch - 40.0f, cw - 36.0f, 28.0f);
+        SetLabelColor(g_dash_card_ft, t.notif_title_c);
+        SetVisible(g_dash_card_ft, showCard && t.dash_card == 1);
+    }
+
+    // Frame borders (inside TV overscan safe margin so always visible!)
     const float ft = static_cast<float>(t.frame_thick);
     bool showTB = (t.frame_mode == SMKD_FRAME_TOP_BOT || t.frame_mode == SMKD_FRAME_FULL);
     bool showLR = (t.frame_mode == SMKD_FRAME_FULL);
     if (g_frame_t) {
-        SetRect(g_frame_t, 0.0f, 0.0f, 1920.0f, ft);
+        SetRect(g_frame_t, kSafeX * 0.5f, kSafeY * 0.5f, 1920.0f - kSafeX, ft);
         SetPanelColor(g_frame_t, t.frame_color);
         SetVisible(g_frame_t, showTB);
     }
     if (g_frame_b) {
-        SetRect(g_frame_b, 0.0f, 1080.0f - ft, 1920.0f, ft);
+        SetRect(g_frame_b, kSafeX * 0.5f, 1080.0f - kSafeY * 0.5f - ft, 1920.0f - kSafeX, ft);
         SetPanelColor(g_frame_b, t.frame_color);
         SetVisible(g_frame_b, showTB);
     }
     if (g_frame_l) {
-        SetRect(g_frame_l, 0.0f, 0.0f, ft, 1080.0f);
+        SetRect(g_frame_l, kSafeX * 0.5f, kSafeY * 0.5f, ft, 1080.0f - kSafeY);
         SetPanelColor(g_frame_l, t.frame_color);
         SetVisible(g_frame_l, showLR);
     }
     if (g_frame_r) {
-        SetRect(g_frame_r, 1920.0f - ft, 0.0f, ft, 1080.0f);
+        SetRect(g_frame_r, 1920.0f - kSafeX * 0.5f - ft, kSafeY * 0.5f, ft, 1080.0f - kSafeY);
         SetPanelColor(g_frame_r, t.frame_color);
         SetVisible(g_frame_r, showLR);
     }
 
-    // Status Bar
+    // Status Bar (TV safe-zone pill strip)
     bool showBar = (t.bar_mode != SMKD_BAR_OFF);
-    float barH = static_cast<float>(t.bar_h);
-    float barY = (t.bar_mode == SMKD_BAR_BOTTOM) ? (1080.0f - barH) : 0.0f;
-    float accY = (t.bar_mode == SMKD_BAR_BOTTOM) ? barY : (barY + barH - 3.0f);
+    float barY = (t.bar_mode == SMKD_BAR_BOTTOM) ? (1080.0f - kSafeY - barH) : kSafeY;
+    float accY = (t.bar_mode == SMKD_BAR_BOTTOM) ? barY : (barY + barH - 4.0f);
     if (g_bar_bg) {
-        SetRect(g_bar_bg, 0.0f, barY, 1920.0f, barH);
+        SetRect(g_bar_bg, kSafeX, barY, 1920.0f - kSafeX * 2.0f, barH);
         SetPanelColor(g_bar_bg, t.bar_bg);
         SetAlpha(g_bar_bg, t.bar_opacity);
         SetVisible(g_bar_bg, showBar);
     }
     if (g_bar_accent) {
-        SetRect(g_bar_accent, 0.0f, accY, 1920.0f, 3.0f);
+        SetRect(g_bar_accent, kSafeX, accY, 1920.0f - kSafeX * 2.0f, 4.0f);
         SetPanelColor(g_bar_accent, t.bar_accent);
         SetVisible(g_bar_accent, showBar);
     }
     if (g_bar_left_lbl) {
-        SetRect(g_bar_left_lbl, 36.0f, barY, 1100.0f, barH);
+        SetRect(g_bar_left_lbl, kSafeX + 20.0f, barY, 1140.0f, barH);
         SetLabelColor(g_bar_left_lbl, t.bar_text);
         SetLabelText(g_bar_left_lbl, t.bar_left);
         SetVisible(g_bar_left_lbl, showBar);
     }
     if (g_bar_right_lbl) {
-        SetRect(g_bar_right_lbl, 1160.0f, barY, 724.0f, barH);
+        SetRect(g_bar_right_lbl, 1160.0f, barY, 1920.0f - kSafeX - 20.0f - 1160.0f, barH);
         SetLabelColor(g_bar_right_lbl, t.bar_text);
         SetVisible(g_bar_right_lbl, showBar);
     }
 
-    // Guide / Stealth Blade Overlay
+    // Guide / Stealth Blade Overlay (inside TV safe zone)
     bool showGuide = (t.guide_mode == SMKD_GUIDE_ALWAYS_ON) ||
                      (t.guide_mode == SMKD_GUIDE_COMBO_TOGGLE && g_guide_open);
     float gw = static_cast<float>(t.guide_w);
-    float gx = t.guide_side ? (1920.0f - gw - 28.0f) : 28.0f;
-    float gy = (t.bar_mode == SMKD_BAR_TOP) ? (barH + 18.0f) : 28.0f;
-    float gh = 420.0f;
+    float gx = t.guide_side ? (1920.0f - gw - kSafeX) : kSafeX;
+    float gy = safeTopY + 8.0f;
+    float gh = 436.0f;
     if (g_guide_border) {
         SetRect(g_guide_border, gx - 2.0f, gy - 2.0f, gw + 4.0f, gh + 4.0f);
         SetPanelColor(g_guide_border, t.guide_border);
@@ -1194,9 +1338,9 @@ struct ToastState {
 ToastState g_toast{};
 
 void ComputeToastPos(float w, float h, float& outX, float& outY) {
-    const float marginX = 36.0f;
-    float topY = (g_theme.bar_mode == SMKD_BAR_TOP) ? (static_cast<float>(g_theme.bar_h) + 22.0f) : 28.0f;
-    float botY = (g_theme.bar_mode == SMKD_BAR_BOTTOM) ? (1080.0f - static_cast<float>(g_theme.bar_h) - h - 22.0f) : (1080.0f - h - 38.0f);
+    const float marginX = kSafeX + 8.0f;
+    float topY = (g_theme.bar_mode == SMKD_BAR_TOP) ? (kSafeY + static_cast<float>(g_theme.bar_h) + 22.0f) : (kSafeY + 18.0f);
+    float botY = (g_theme.bar_mode == SMKD_BAR_BOTTOM) ? (1080.0f - kSafeY - static_cast<float>(g_theme.bar_h) - h - 22.0f) : (1080.0f - kSafeY - h - 22.0f);
     switch (g_theme.notif_pos) {
         case SMKD_POS_TOP_LEFT:      outX = marginX; outY = topY; break;
         case SMKD_POS_TOP_CENTER:    outX = (1920.0f - w) * 0.5f; outY = topY; break;
@@ -1321,22 +1465,7 @@ void TickToast() {
         SetVisible(g_notif_title_lb, false);
         SetVisible(g_notif_body_lb, false);
         SetVisible(g_notif_prog, false);
-        return;
     }
-
-    // Update progress bar + smooth fade in/out
-    float frac = 1.0f - static_cast<float>(elapsed) / static_cast<float>(g_toast.dur_us);
-    float w = static_cast<float>(g_theme.notif_w);
-    if (g_notif_prog) InvokeFloat(g_set_w, g_notif_prog, w * ClampFloat(frac, 0.0f, 1.0f));
-
-    float alpha = g_theme.notif_opacity;
-    if (elapsed < 220000ull) {
-        alpha *= static_cast<float>(elapsed) / 220000.0f;
-    } else if (g_toast.dur_us - elapsed < 350000ull) {
-        alpha *= static_cast<float>(g_toast.dur_us - elapsed) / 350000.0f;
-    }
-    SetAlpha(g_notif_bg, alpha);
-    SetAlpha(g_notif_border, alpha);
 }
 
 bool OpenOrInitNotifyQueue() {
@@ -1428,18 +1557,70 @@ bool SafeInstallNotifDetour() {
     return g_detour_ok;
 }
 
-// ─── Alive Status File ───────────────────────────────────────────────────────
+// ─── Alive Status File & Single-Instance Lock ────────────────────────────────
+
+SmkdShellLock* g_lock_map = nullptr;
+int            g_lock_fd  = -1;
+
+bool AcquireShellLock() {
+    EnsureLogDirs();
+    int fd = sceKernelOpen(SMKD_SHELL_LOCK_PATH, kOrbisRdWr | kOrbisCreat, 0666);
+    if (fd < 0) return true; // Fail open only if mmap impossible
+    int64_t sz = sceKernelLseek(fd, 0, 2);
+    if (sz < static_cast<int64_t>(sizeof(SmkdShellLock))) {
+        SmkdShellLock blank{};
+        sceKernelLseek(fd, 0, 0);
+        sceKernelWrite(fd, &blank, sizeof(blank));
+        sceKernelFsync(fd);
+    }
+    void* addr = nullptr;
+    int rc = sceKernelMmap(nullptr, sizeof(SmkdShellLock), kProtRead | kProtWrite, kMapShared, fd, 0, &addr);
+    if (rc < 0 || !addr || addr == reinterpret_cast<void*>(-1)) {
+        sceKernelClose(fd);
+        return true;
+    }
+    OrbisKernelTimeval tv{};
+    sceKernelGettimeofday(&tv);
+    auto* lk = static_cast<SmkdShellLock*>(addr);
+    if (lk->magic == SMKD_SHELL_LOCK_MAGIC && lk->pid == g_pid &&
+        tv.tv_sec > 0 && lk->unix_sec > 0 && (tv.tv_sec - lk->unix_sec) <= 8) {
+        __atomic_store_n(&lk->want_reload, 1u, __ATOMIC_RELEASE);
+        sceKernelMunmap(lk, sizeof(SmkdShellLock));
+        sceKernelClose(fd);
+        return false; // Existing instance is live in SceShellUI!
+    }
+    lk->magic = SMKD_SHELL_LOCK_MAGIC;
+    lk->pid = g_pid;
+    lk->unix_sec = static_cast<int64_t>(tv.tv_sec);
+    lk->want_reload = 0;
+    lk->instance_gen += 1u;
+    g_lock_fd = fd;
+    g_lock_map = lk;
+    return true;
+}
+
+void TouchShellLock() {
+    if (!g_lock_map) return;
+    OrbisKernelTimeval tv{};
+    if (sceKernelGettimeofday(&tv) == 0) {
+        g_lock_map->unix_sec = static_cast<int64_t>(tv.tv_sec);
+    }
+}
 
 void WriteAliveStatus(bool monoOk, bool widgetsOk) {
+    TouchShellLock();
     int fd = sceKernelOpen(SMKD_THEME_ALIVE_PATH, kOrbisWrOnly | kOrbisCreat | kOrbisTrunc, 0666);
     if (fd < 0) return;
-    char buf[384];
+    char buf[448];
     uint64_t hb = sceKernelGetProcessTime() / 1000000ull;
+    OrbisKernelTimeval tv{};
+    sceKernelGettimeofday(&tv);
     int n = snprintf(buf, sizeof(buf),
-                     "pid=%d\nmono=%d\nwidgets=%d\ndetour=%d\nscene=%s\nrev=%u\npreset=%s\nheartbeat=%llu\n",
+                     "pid=%d\nmono=%d\nwidgets=%d\ndetour=%d\nscene=%s\nrev=%u\npreset=%s\nheartbeat=%llu\nunix_ts=%lld\n",
                      g_pid, monoOk ? 1 : 0, widgetsOk ? 1 : 0, g_detour_ok ? 1 : 0,
                      g_scene_name, g_theme.revision, g_theme.preset_name,
-                     static_cast<unsigned long long>(hb));
+                     static_cast<unsigned long long>(hb),
+                     static_cast<long long>(tv.tv_sec));
     if (n > 0) sceKernelWrite(fd, buf, static_cast<size_t>(n));
     sceKernelClose(fd);
 }
@@ -1451,12 +1632,16 @@ volatile bool g_running = true;
 void* WorkerMain(void* arg) {
     (void)arg;
     InstallCrashHandlers();
-    OpenBootLog();
     struct proc_info pi{};
     if (sys_sdk_proc_info(&pi) == 0) {
         g_pid = pi.pid;
     }
-    LogLine("BOOT", "SmackdThemeShell started in pid=%d", g_pid);
+    if (!AcquireShellLock()) {
+        // An existing SmackdThemeShell instance is already running in this SceShellUI PID.
+        return nullptr;
+    }
+    OpenBootLog();
+    LogLine("BOOT", "SmackdThemeShell started in pid=%d (single-instance lock acquired)", g_pid);
 
     sceKernelUsleep(800000); // settle delay
     LoadThemeConfig(g_theme);
@@ -1495,13 +1680,21 @@ void* WorkerMain(void* arg) {
     while (g_running) {
         SET_TRACE("S7:poll_loop", "tick");
 
-        // 1. Hot-reload theme.cfg every ~250ms
-        if ((tick % 8u) == 0u) {
+        bool forceReload = false;
+        if (g_lock_map && __atomic_exchange_n(&g_lock_map->want_reload, 0u, __ATOMIC_ACQ_REL) != 0u) {
+            forceReload = true;
+        }
+
+        // 1. Hot-reload theme.cfg every ~250ms (or immediately on reload request)
+        if (forceReload || (tick % 8u) == 0u) {
             ShellTheme candidate = g_theme;
-            if (LoadThemeConfig(candidate) && candidate.revision != lastRev) {
+            if (LoadThemeConfig(candidate) && (forceReload || candidate.revision != lastRev)) {
                 g_theme = candidate;
                 lastRev = candidate.revision;
-                if (widgetsOk) ApplyLayoutToWidgets();
+                if (widgetsOk) {
+                    ApplyLayoutToWidgets();
+                    UpdateRightBarText();
+                }
                 LogEvent("CONFIG_RELOAD rev=%u preset=%s", g_theme.revision, g_theme.preset_name);
             }
         }
@@ -1521,7 +1714,6 @@ void* WorkerMain(void* arg) {
         if (g_queue_map && widgetsOk) {
             uint32_t widx = __atomic_load_n(&g_queue_map->write_idx, __ATOMIC_ACQUIRE);
             if (widx != g_last_write_idx) {
-                // Jump to newest if overrun
                 if (widx - g_last_write_idx > SMKD_QUEUE_CAP) {
                     g_last_write_idx = widx - 1u;
                 }
@@ -1534,17 +1726,29 @@ void* WorkerMain(void* arg) {
             }
         }
 
-        // 4. Animate active toast
+        // 4. Discrete toast expiry hide (zero 30Hz Mono property writes)
         if (widgetsOk) TickToast();
 
-        // 5. Update bar clock + heartbeat every ~1s
-        if ((tick % 30u) == 0u) {
-            if (widgetsOk) UpdateRightBarText();
+        // 5. Heartbeat every ~2s (clock Mono text only every ~6s)
+        if ((tick % 60u) == 0u) {
             WriteAliveStatus(monoOk, widgetsOk);
+        }
+        if ((tick % 180u) == 0u && widgetsOk) {
+            UpdateRightBarText();
         }
 
         ++tick;
         sceKernelUsleep(33000); // ~30Hz
+    }
+
+    if (g_lock_map) {
+        g_lock_map->pid = 0;
+        sceKernelMunmap(g_lock_map, sizeof(SmkdShellLock));
+        g_lock_map = nullptr;
+    }
+    if (g_lock_fd >= 0) {
+        sceKernelClose(g_lock_fd);
+        g_lock_fd = -1;
     }
 
     if (g_queue_map) {

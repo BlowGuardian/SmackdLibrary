@@ -77,9 +77,15 @@ struct ThemeConfig {
     // Screen Frame & Tint
     int frameMode   = SMKD_FRAME_TOP_BOT;
     int frameThick  = 4;
-    uint32_t frameColor = 0xFF107C10u;
-    uint32_t tintColor  = 0x10082408u;
-    float tintOpacity   = 0.06f;
+    uint32_t frameColor = 0xFF9D4EDDu;
+    uint32_t tintColor  = 0xFF0A0618u;
+    float tintOpacity   = 0.08f;
+
+    // Home Dashboard (TopMenu) Skin & Floating Stealth Card
+    int dashCard        = 1; // 0 = Off, 1 = Stealth Status Card, 2 = Compact Badge
+    uint32_t dashBg     = 0xD8070810u;
+    uint32_t dashAccent = 0xFF9D4EDDu;
+    float dashOpacity   = 0.72f;
 
     std::string sceneTarget = "auto";
     bool autoUpdate = true;
@@ -118,6 +124,7 @@ const char* NotifPosName(int pos);
 const char* BarModeName(int mode);
 const char* GuideModeName(int mode);
 const char* FrameModeName(int mode);
+const char* DashCardName(int mode);
 
 void ClampThemeConfig(ThemeConfig& cfg);
 std::string SerializeThemeConfig(const ThemeConfig& cfg);

@@ -53,15 +53,17 @@ ThemePaths MakeTempPaths(const std::string& root) {
 
 void TestPresetsAndRoundTrip(const ThemePaths& paths) {
     const auto& presets = GetBuiltInPresets();
-    CHECK(presets.size() == 6);
+    CHECK(presets.size() == 8);
 
+    uint32_t lastRev = 0;
     for (size_t i = 0; i < presets.size(); ++i) {
         ThemeConfig orig = MakePreset(static_cast<int>(i));
         CHECK(orig.presetName == presets[i].name);
 
         std::string err;
         CHECK(SaveThemeConfig(paths, orig, err));
-        CHECK(orig.revision >= 1);
+        CHECK(orig.revision > lastRev);
+        lastRev = orig.revision;
 
         ThemeConfig loaded;
         CHECK(LoadThemeConfig(paths, loaded));
@@ -73,6 +75,9 @@ void TestPresetsAndRoundTrip(const ThemePaths& paths) {
         CHECK(loaded.barMode == orig.barMode);
         CHECK(loaded.guideMode == orig.guideMode);
         CHECK(loaded.frameMode == orig.frameMode);
+        CHECK(loaded.dashCard == orig.dashCard);
+        CHECK(loaded.dashBg == orig.dashBg);
+        CHECK(loaded.dashAccent == orig.dashAccent);
         CHECK(loaded.barLeft == orig.barLeft);
         CHECK(loaded.guideTitle == orig.guideTitle);
     }
@@ -93,7 +98,7 @@ void TestPresetsAndRoundTrip(const ThemePaths& paths) {
 }
 
 void TestProfiles(const ThemePaths& paths) {
-    ThemeConfig cfg = MakePreset(1); // Stealth Server
+    ThemeConfig cfg = MakePreset(1); // Teapot Live Stealth
     cfg.barLeft = "MY STEALTH SERVER";
     std::string err;
     CHECK(SaveProfile(paths, "Stealth Custom!", cfg, err));
@@ -185,23 +190,23 @@ void TestNotifyQueueAndCrashLogs(const ThemePaths& paths) {
 
 void TestAutoUpdater(const ThemePaths& paths) {
     const std::string manifest =
-        "01.02\n"
-        "SmackdThemes_v01.02.pkg\n"
+        "01.03\n"
+        "SmackdThemes_v01.03.pkg\n"
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
-        "https://example.com/SmackdThemes_v01.02.pkg\n";
+        "https://example.com/SmackdThemes_v01.03.pkg\n";
     ThemeUpdateInfo info;
     CHECK(ParseThemeUpdateFile(manifest, info));
-    CHECK(info.version == "01.02");
-    CHECK(info.pkgName == "SmackdThemes_v01.02.pkg");
-    CHECK(IsNewerThemeVersion("01.02", "01.00"));
-    CHECK(!IsNewerThemeVersion("01.00", "01.00"));
+    CHECK(info.version == "01.03");
+    CHECK(info.pkgName == "SmackdThemes_v01.03.pkg");
+    CHECK(IsNewerThemeVersion("01.03", "01.02"));
+    CHECK(!IsNewerThemeVersion("01.02", "01.02"));
 
     const std::string reqPath = paths.themeDir + "/update_req.txt";
-    CHECK(WriteUpdateRequestFile(reqPath, 4242, 0x10000001u, "SMKD00004", "/user/data/pkg/SmackdThemes_v01.02.pkg", 1000));
+    CHECK(WriteUpdateRequestFile(reqPath, 4242, 0x10000001u, "SMKD00005", "/user/data/pkg/SmackdThemes_v01.03.pkg", 1000));
     std::string reqRaw;
     CHECK(ReadWholeFile(reqPath, reqRaw));
     CHECK(reqRaw.find("delay_ms=1000") != std::string::npos);
-    CHECK(reqRaw.find("title=SMKD00004") != std::string::npos);
+    CHECK(reqRaw.find("title=SMKD00005") != std::string::npos);
 }
 
 } // namespace
