@@ -1,5 +1,5 @@
 // thememanager/theme_config.cpp
-// C++17 / Theme presets, config persistence, GoldHEN plugin installer & crash log bundle / PS4 + Host
+// C++17 / Theme presets, config persistence, PS4 param.sfo + trophy->Gamerscore + account sync, GoldHEN installer / PS4 + Host
 #include "theme_config.hpp"
 #include "log.hpp"
 #include "system.hpp"
@@ -14,8 +14,12 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_map>
+#include <unordered_set>
 
 #ifdef __ORBIS__
+#include <orbis/Sysmodule.h>
+#include <orbis/UserService.h>
 #include <orbis/libkernel.h>
 namespace {
 int64_t GoldHenSys500(int64_t cmd, void* arg) {
@@ -63,9 +67,14 @@ std::string TrimStr(const std::string& s) {
     return s.substr(a, b - a);
 }
 
+std::string ToLowerStr(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
 std::string SanitizeSingleLine(std::string s) {
     for (char& c : s) {
-        if (c == '\r' || c == '\n') c = ' ';
+        if (c == '\r' || c == '\n' || c == '|') c = ' ';
     }
     return s;
 }
@@ -89,6 +98,12 @@ std::string HexStr(uint32_t v) {
     return buf;
 }
 
+std::string UserIdToHex8(uint32_t uid) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%08x", static_cast<unsigned>(uid));
+    return buf;
+}
+
 uint32_t ParseHex(const std::string& s, uint32_t fallback) {
     std::string t = TrimStr(s);
     if (t.empty()) return fallback;
@@ -99,8 +114,32 @@ uint32_t ParseHex(const std::string& s, uint32_t fallback) {
     return (end && end != t.c_str()) ? static_cast<uint32_t>(v) : fallback;
 }
 
+bool IsValidTitleId(const std::string& tid) {
+    if (tid.size() != 9) return false;
+    for (int i = 0; i < 4; ++i) {
+        if (!std::isupper(static_cast<unsigned char>(tid[static_cast<size_t>(i)]))) return false;
+    }
+    for (int i = 4; i < 9; ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(tid[static_cast<size_t>(i)]))) return false;
+    }
+    return true;
+}
+
+bool IsHex8(const char* s, uint32_t& outUid) {
+    if (!s || std::strlen(s) != 8) return false;
+    for (int i = 0; i < 8; ++i) {
+        if (!std::isxdigit(static_cast<unsigned char>(s[i]))) return false;
+    }
+    char* end = nullptr;
+    unsigned long v = std::strtoul(s, &end, 16);
+    if (!end || *end != '\0' || v == 0 || v == 0xFFFFFFFFul) return false;
+    outUid = static_cast<uint32_t>(v);
+    return true;
+}
+
 std::string g_bundledShellPrx;
 std::string g_bundledHookPrx;
+std::vector<NamedAssetBytes> g_bundledAssets;
 
 bool WriteBundledOrFile(const std::string& memBytes, const std::string& srcFile,
                         const std::string& dst, mode_t mode, std::string& outErr) {
@@ -147,46 +186,302 @@ void AppendLogFileLines(const std::string& label, const std::string& path,
     }
 }
 
+// ─── Minimal JSON String Extractor (no cJSON dependency for host-test) ───────
+
+std::string ExtractJsonStringField(const std::string& json, const char* key) {
+    std::string pat = std::string("\"") + key + "\"";
+    size_t p = json.find(pat);
+    while (p != std::string::npos) {
+        size_t q = p + pat.size();
+        while (q < json.size() && std::isspace(static_cast<unsigned char>(json[q]))) ++q;
+        if (q < json.size() && json[q] == ':') {
+            ++q;
+            while (q < json.size() && std::isspace(static_cast<unsigned char>(json[q]))) ++q;
+            if (q < json.size() && json[q] == '"') {
+                ++q;
+                std::string val;
+                while (q < json.size() && json[q] != '"') {
+                    if (json[q] == '\\' && q + 1 < json.size()) {
+                        ++q;
+                        char esc = json[q];
+                        if (esc == 'n' || esc == 'r' || esc == 't') val.push_back(' ');
+                        else val.push_back(esc);
+                    } else {
+                        val.push_back(json[q]);
+                    }
+                    ++q;
+                }
+                val = SanitizeSingleLine(TrimStr(val));
+                if (!val.empty()) return val;
+            }
+        }
+        p = json.find(pat, p + pat.size());
+    }
+    return {};
+}
+
+// ─── Pure C++ Read-Only SQLite3 B-Tree Reader (for PS4 trophy_local.db) ──────
+
+uint16_t ReadBe16(const uint8_t* p) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+}
+
+uint32_t ReadBe32(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
+}
+
+size_t ReadVarint(const uint8_t* p, const uint8_t* end, uint64_t& out) {
+    out = 0;
+    size_t i = 0;
+    while (i < 8 && (p + i) < end) {
+        uint8_t b = p[i++];
+        out = (out << 7) | (b & 0x7Fu);
+        if ((b & 0x80u) == 0) return i;
+    }
+    if (i == 8 && (p + i) < end) {
+        out = (out << 8) | p[i++];
+        return i;
+    }
+    return 0;
+}
+
+struct SqlField {
+    bool isInt = false;
+    int64_t intVal = 0;
+    std::string strVal;
+};
+
+bool ReadSqlitePayload(const std::string& db, uint32_t pageSize, uint32_t usableSize,
+                       const uint8_t* cellPtr, const uint8_t* pageEnd,
+                       uint64_t payloadLen, std::string& outPayload) {
+    outPayload.clear();
+    if (payloadLen == 0 || payloadLen > 1024ull * 1024ull) return false;
+    const uint32_t maxLocal = usableSize > 35 ? (usableSize - 35) : 0;
+    if (payloadLen <= maxLocal) {
+        if (cellPtr + payloadLen > pageEnd) return false;
+        outPayload.assign(reinterpret_cast<const char*>(cellPtr), static_cast<size_t>(payloadLen));
+        return true;
+    }
+    const uint32_t minLocal = ((usableSize - 12) * 32u / 255u) > 23 ? (((usableSize - 12) * 32u / 255u) - 23) : 0;
+    const uint32_t k = minLocal + static_cast<uint32_t>((payloadLen - minLocal) % (usableSize - 4));
+    const uint32_t localLen = (k <= maxLocal) ? k : minLocal;
+    if (cellPtr + localLen + 4 > pageEnd) return false;
+
+    outPayload.reserve(static_cast<size_t>(payloadLen));
+    outPayload.append(reinterpret_cast<const char*>(cellPtr), localLen);
+    uint32_t ovPage = ReadBe32(cellPtr + localLen);
+
+    const uint32_t totalPages = static_cast<uint32_t>(db.size() / pageSize);
+    int hops = 0;
+    while (ovPage != 0 && outPayload.size() < payloadLen && hops++ < 512) {
+        if (ovPage > totalPages) break;
+        const size_t off = static_cast<size_t>(ovPage - 1) * pageSize;
+        if (off + usableSize > db.size()) break;
+        const uint8_t* op = reinterpret_cast<const uint8_t*>(db.data() + off);
+        uint32_t nextOv = ReadBe32(op);
+        size_t take = std::min<size_t>(usableSize - 4, static_cast<size_t>(payloadLen) - outPayload.size());
+        outPayload.append(reinterpret_cast<const char*>(op + 4), take);
+        ovPage = nextOv;
+    }
+    return outPayload.size() == payloadLen;
+}
+
+bool DecodeSqliteRecord(const std::string& payload, std::vector<SqlField>& outCols) {
+    outCols.clear();
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(payload.data());
+    const uint8_t* end = p + payload.size();
+    uint64_t hdrLen = 0;
+    size_t n = ReadVarint(p, end, hdrLen);
+    if (n == 0 || hdrLen < n || hdrLen > payload.size()) return false;
+
+    std::vector<uint64_t> stypes;
+    const uint8_t* hp = p + n;
+    const uint8_t* hdrEnd = p + hdrLen;
+    while (hp < hdrEnd) {
+        uint64_t st = 0;
+        size_t sn = ReadVarint(hp, hdrEnd, st);
+        if (sn == 0) return false;
+        stypes.push_back(st);
+        hp += sn;
+    }
+
+    const uint8_t* dp = hdrEnd;
+    outCols.resize(stypes.size());
+    for (size_t i = 0; i < stypes.size(); ++i) {
+        uint64_t st = stypes[i];
+        SqlField& f = outCols[i];
+        auto readSignedBe = [&](size_t bytes) -> bool {
+            if (dp + bytes > end) return false;
+            uint64_t u = 0;
+            for (size_t b = 0; b < bytes; ++b) u = (u << 8) | dp[b];
+            uint64_t signBit = 1ull << (bytes * 8 - 1);
+            if (u & signBit) u |= (~0ull << (bytes * 8));
+            f.isInt = true;
+            f.intVal = static_cast<int64_t>(u);
+            dp += bytes;
+            return true;
+        };
+        if (st == 0 || st == 10 || st == 11) {
+            // NULL / internal
+        } else if (st == 1) {
+            if (!readSignedBe(1)) return false;
+        } else if (st == 2) {
+            if (!readSignedBe(2)) return false;
+        } else if (st == 3) {
+            if (!readSignedBe(3)) return false;
+        } else if (st == 4) {
+            if (!readSignedBe(4)) return false;
+        } else if (st == 5) {
+            if (!readSignedBe(6)) return false;
+        } else if (st == 6) {
+            if (!readSignedBe(8)) return false;
+        } else if (st == 7) {
+            if (dp + 8 > end) return false;
+            dp += 8;
+        } else if (st == 8) {
+            f.isInt = true;
+            f.intVal = 0;
+        } else if (st == 9) {
+            f.isInt = true;
+            f.intVal = 1;
+        } else if (st >= 12) {
+            size_t len = static_cast<size_t>((st - 12) / 2);
+            if (dp + len > end) return false;
+            if ((st & 1u) != 0) {
+                f.strVal.assign(reinterpret_cast<const char*>(dp), len);
+            }
+            dp += len;
+        }
+    }
+    return true;
+}
+
+void CollectTableRows(const std::string& db, uint32_t pageSize, uint32_t usableSize,
+                      uint32_t pageNum, std::vector<std::vector<SqlField>>& outRows, int depth = 0) {
+    if (depth > 16 || pageNum == 0) return;
+    const uint32_t totalPages = static_cast<uint32_t>(db.size() / pageSize);
+    if (pageNum > totalPages) return;
+    const size_t pageOff = static_cast<size_t>(pageNum - 1) * pageSize;
+    const uint8_t* pageStart = reinterpret_cast<const uint8_t*>(db.data() + pageOff);
+    const uint8_t* pageEnd   = pageStart + usableSize;
+    const size_t hdrOff = (pageNum == 1) ? 100 : 0;
+    if (pageOff + hdrOff + 12 > db.size()) return;
+    const uint8_t* hdr = pageStart + hdrOff;
+    const uint8_t pageType = hdr[0];
+    const uint16_t cellCount = ReadBe16(hdr + 3);
+
+    if (pageType == 0x05) {
+        const uint32_t rightChild = ReadBe32(hdr + 8);
+        const uint8_t* ptrs = hdr + 12;
+        for (uint16_t i = 0; i < cellCount; ++i) {
+            if (ptrs + (i + 1) * 2 > pageEnd) break;
+            uint16_t coff = ReadBe16(ptrs + i * 2);
+            if (coff + 4 > usableSize) continue;
+            uint32_t leftChild = ReadBe32(pageStart + coff);
+            CollectTableRows(db, pageSize, usableSize, leftChild, outRows, depth + 1);
+        }
+        CollectTableRows(db, pageSize, usableSize, rightChild, outRows, depth + 1);
+    } else if (pageType == 0x0D) {
+        const uint8_t* ptrs = hdr + 8;
+        for (uint16_t i = 0; i < cellCount; ++i) {
+            if (ptrs + (i + 1) * 2 > pageEnd) break;
+            uint16_t coff = ReadBe16(ptrs + i * 2);
+            if (coff >= usableSize) continue;
+            const uint8_t* cp = pageStart + coff;
+            uint64_t plen = 0, rowid = 0;
+            size_t n1 = ReadVarint(cp, pageEnd, plen);
+            if (n1 == 0) continue;
+            size_t n2 = ReadVarint(cp + n1, pageEnd, rowid);
+            if (n2 == 0) continue;
+            std::string payload;
+            if (!ReadSqlitePayload(db, pageSize, usableSize, cp + n1 + n2, pageEnd, plen, payload)) continue;
+            std::vector<SqlField> cols;
+            if (DecodeSqliteRecord(payload, cols)) {
+                outRows.push_back(std::move(cols));
+            }
+        }
+    }
+}
+
+std::vector<std::string> ParseCreateTableColumns(const std::string& sql) {
+    std::vector<std::string> cols;
+    size_t open = sql.find('(');
+    size_t close = sql.rfind(')');
+    if (open == std::string::npos || close == std::string::npos || close <= open) return cols;
+
+    int paren = 0;
+    size_t start = open + 1;
+    auto pushToken = [&](size_t a, size_t b) {
+        std::string item = TrimStr(sql.substr(a, b - a));
+        if (item.empty()) return;
+        std::string low = ToLowerStr(item);
+        if (low.rfind("primary ", 0) == 0 || low.rfind("unique", 0) == 0 ||
+            low.rfind("constraint", 0) == 0 || low.rfind("foreign", 0) == 0 ||
+            low.rfind("check", 0) == 0) {
+            return;
+        }
+        size_t sp = 0;
+        if (item[0] == '"' || item[0] == '`' || item[0] == '[') {
+            char endC = (item[0] == '[') ? ']' : item[0];
+            size_t q = item.find(endC, 1);
+            if (q != std::string::npos) item = item.substr(1, q - 1);
+        } else {
+            while (sp < item.size() && !std::isspace(static_cast<unsigned char>(item[sp]))) ++sp;
+            item = item.substr(0, sp);
+        }
+        cols.push_back(ToLowerStr(item));
+    };
+
+    for (size_t i = open + 1; i < close; ++i) {
+        if (sql[i] == '(') ++paren;
+        else if (sql[i] == ')' && paren > 0) --paren;
+        else if (sql[i] == ',' && paren == 0) {
+            pushToken(start, i);
+            start = i + 1;
+        }
+    }
+    pushToken(start, close);
+    return cols;
+}
+
 } // namespace
+
+// ─── Presets & Stealth Metadata (Stock Retail vs NiNJA Stealth ONLY) ─────────
 
 const std::vector<PresetInfo>& GetBuiltInPresets() {
     static const std::vector<PresetInfo> kPresets = {
-        {"x360_ninja",    "NiNJA NXE",   "1:1 NXE Channels + NiNJA Royal Violet & Cyan XBLS",   0xFF9D4EDDu, 0xFF141024u},
-        {"x360_teapot",   "TEAPOT NXE",  "1:1 NXE Channels + Teapot Gold & Crimson Bypass",     0xFFFFB800u, 0xFF1A1612u},
-        {"x360_nxe",      "360 NXE",     "1:1 2008 NXE Emerald Channels, 3D Cards & Orb",       0xFF28B828u, 0xFF102414u},
-        {"x360_blades",   "360 Blades",  "1:1 2005 Xenon Curved Vertical Blades & Lime/Orange", 0xFF7FBA00u, 0xFF1C2228u},
-        {"x360_xbguard",  "GUARD NXE",   "1:1 NXE + xbGuard Cobalt Blue & Ice Cyan HUD",        0xFF38BDF8u, 0xFF0E182Cu},
-        {"x360_tethered", "TETHR Metro", "1:1 Metro + Tethered Crimson & Chrome Stealth",       0xFFFF3B5Cu, 0xFF221016u},
+        {"x360_nxe_retail",    "360 NXE",      "1:1 NXE 2008 Emerald Channels & Chrome Orb",     0xFF0C5E0Cu, 0xFF0D1418u},
+        {"x360_nxe_ninja",     "NiNJA NXE",    "1:1 NXE + NiNJA Stealth Royal Purple & Cyan",   0xFF5E2B97u, 0xFF120E1Fu},
+        {"x360_blades_retail", "360 Blades",   "1:1 Classic 2005 Curved Blades & Chrome Rails", 0xFF0C5E0Cu, 0xFF0D1812u},
+        {"x360_blades_ninja",  "NiNJA Blades", "1:1 Classic 2005 Blades + NiNJA Stealth HUD",   0xFF5E2B97u, 0xFF120E1Fu},
     };
     return kPresets;
 }
 
 const StealthServerMeta& GetStealthServerMeta(int stealthServer) {
-    static const StealthServerMeta kServers[6] = {
-        {SMKD_STEALTH_RETAIL,   "Retail Xbox Live (Stock)", "360",     "XBOX LIVE CONNECTED  |  STOCK RETAIL HUD",
-         "bg_nxe.png",      "x360_orb.png",       "x360_orb.png",  0xFF28B828u, 0xFF7FBA00u, 0xF0102214u},
-        {SMKD_STEALTH_NINJA,    "NiNJA Stealth (XBLS)",     "NiNJA",   "NiNJA STEALTH v3.8  |  KV: UNBANNED  |  DAYS: LIFETIME",
-         "bg_ninja.png",    "crest_ninja.png",    "orb_ninja.png", 0xFF9D4EDDu, 0xFF00F0FFu, 0xF2121024u},
-        {SMKD_STEALTH_TEAPOT,   "Teapot Live Stealth",      "TEAPOT",  "TEAPOT LIVE v4.2  |  KV: UNBANNED  |  BYPASS: ACTIVE",
-         "bg_teapot.png",   "crest_teapot.png",   "orb_teapot.png",0xFFFFB800u, 0xFFFF2E63u, 0xF2191512u},
-        {SMKD_STEALTH_PROTO,    "Proto Stealth (Clean)",    "PROTO",   "PROTO XBLS  |  CLEAN BYPASS  |  NO BLOAT",
-         "bg_proto.png",    "crest_proto.png",    "x360_orb.png",  0xFF22C55Eu, 0xFFE2E8F0u, 0xF00E1E14u},
-        {SMKD_STEALTH_XBGUARD,  "xbGuard Stealth",          "GUARD",   "xbGuard LIVE  |  KV DAYS: 420  |  XOSC: SPOOFED",
-         "bg_xbguard.png",  "crest_xbguard.png",  "x360_orb.png",  0xFF38BDF8u, 0xFF2563EBu, 0xF20D182Cu},
-        {SMKD_STEALTH_TETHERED, "Tethered Live Stealth",    "TETHR",   "TETHERED LIVE  |  SPOOF: ON  |  PROTECTIONS: OK",
-         "bg_tethered.png", "crest_tethered.png", "x360_orb.png",  0xFFFF3B5Cu, 0xFFE2E8F0u, 0xF2201016u},
+    static const StealthServerMeta kServers[2] = {
+        {SMKD_STEALTH_RETAIL, "Stock Retail (Xbox Live)", "360",
+         "XBOX LIVE CONNECTED  |  STOCK RETAIL HUD",
+         "bg_nxe.png", "x360_trophy.png", "x360_orb.png",
+         0xFF0C5E0Cu, 0xFF28B828u, 0xF20D1418u},
+        {SMKD_STEALTH_NINJA, "NiNJA Stealth (XBLS)", "NiNJA",
+         "NiNJA STEALTH XBLS  |  KV: UNBANNED  |  ONLINE",
+         "bg_ninja.png", "crest_ninja.png", "orb_ninja.png",
+         0xFF5E2B97u, 0xFF00F0FFu, 0xF2120E1Fu},
     };
-    int idx = ClampInt(stealthServer, 0, 5);
+    int idx = (stealthServer >= 1) ? 1 : 0;
     return kServers[idx];
 }
 
 const char* X360StyleName(int style) {
     switch (style) {
-        case SMKD_X360_OVERLAY_ONLY: return "Overlay Only (Keep PS4 Home)";
-        case SMKD_X360_NXE:          return "Xbox 360 NXE (1:1 Full Home)";
-        case SMKD_X360_BLADES:       return "Xbox 360 Classic Blades (1:1)";
-        case SMKD_X360_METRO:        return "Xbox 360 Metro Tiles (1:1)";
-        default:                     return "Xbox 360 NXE (1:1 Full Home)";
+        case SMKD_X360_OVERLAY_ONLY: return "Overlay Only (PS4 Home)";
+        case SMKD_X360_NXE:          return "NXE 2008 (1:1 Full Home)";
+        case SMKD_X360_BLADES:       return "Classic Blades 2005 (1:1)";
+        default:                     return "NXE 2008 (1:1 Full Home)";
     }
 }
 
@@ -195,35 +490,35 @@ const char* StealthServerName(int server) {
 }
 
 ThemeConfig MakeXbox360Config(int x360Style, int stealthServer, const std::string& gamertag, int gamerscore) {
-    const StealthServerMeta& sm = GetStealthServerMeta(stealthServer);
+    int mappedStyle = (x360Style > 2) ? SMKD_X360_NXE : ClampInt(x360Style, 0, 2);
+    int mappedStealth = (stealthServer >= 1) ? SMKD_STEALTH_NINJA : SMKD_STEALTH_RETAIL;
+    const StealthServerMeta& sm = GetStealthServerMeta(mappedStealth);
+
     ThemeConfig c;
-    c.x360Style     = ClampInt(x360Style, 0, 3);
-    c.stealthServer = ClampInt(stealthServer, 0, 5);
-    c.gamertag      = gamertag.empty() ? "Smackd" : gamertag;
+    c.x360Style     = mappedStyle;
+    c.stealthServer = mappedStealth;
+    c.gamertag      = gamertag.empty() ? "Player" : gamertag;
     c.gamerscore    = ClampInt(gamerscore, 0, 999999);
 
     const char* styleShort = (c.x360Style == SMKD_X360_BLADES) ? "Blades" :
-                             (c.x360Style == SMKD_X360_METRO)  ? "Metro"  :
                              (c.x360Style == SMKD_X360_OVERLAY_ONLY) ? "Overlay" : "NXE";
     c.presetName = std::string(sm.shortTag) + " " + styleShort;
 
-    c.notifStyle   = (c.stealthServer == SMKD_STEALTH_RETAIL || c.stealthServer == SMKD_STEALTH_PROTO)
-                     ? SMKD_NOTIF_XBOX360_PILL : SMKD_NOTIF_STEALTH_BAR;
-    c.notifPos     = (c.stealthServer == SMKD_STEALTH_RETAIL || c.stealthServer == SMKD_STEALTH_PROTO)
-                     ? SMKD_POS_BOTTOM_CENTER : SMKD_POS_TOP_RIGHT;
-    c.notifDurMs   = 4500;
-    c.notifW       = 640;
-    c.notifH       = 98;
-    c.notifBorderW = 2;
-    c.notifOpacity = 0.96f;
+    c.notifStyle    = (c.stealthServer == SMKD_STEALTH_RETAIL) ? SMKD_NOTIF_XBOX360_PILL : SMKD_NOTIF_STEALTH_BAR;
+    c.notifPos      = (c.stealthServer == SMKD_STEALTH_RETAIL) ? SMKD_POS_BOTTOM_CENTER : SMKD_POS_TOP_RIGHT;
+    c.notifDurMs    = 4500;
+    c.notifW        = 620;
+    c.notifH        = 94;
+    c.notifBorderW  = 2;
+    c.notifOpacity  = 0.96f;
     c.notifSuppress = true;
-    c.notifBg      = (sm.dashBg & 0x00FFFFFFu) | 0xF5000000u;
-    c.notifBorder  = sm.primaryAccent;
-    c.notifAccent  = sm.secondaryAccent;
-    c.notifTitleC  = 0xFFFFFFFFu;
-    c.notifBodyC   = 0xFFE8EEF8u;
-    c.notifBadge   = sm.shortTag;
-    c.notifPrefix  = (c.stealthServer == SMKD_STEALTH_RETAIL) ? "Achievement Unlocked" : (std::string(sm.shortTag) + " Live");
+    c.notifBg       = (sm.dashBg & 0x00FFFFFFu) | 0xF5000000u;
+    c.notifBorder   = sm.secondaryAccent;
+    c.notifAccent   = sm.primaryAccent;
+    c.notifTitleC   = 0xFFFFFFFFu;
+    c.notifBodyC    = 0xFFE2E8F0u;
+    c.notifBadge    = sm.shortTag;
+    c.notifPrefix   = (c.stealthServer == SMKD_STEALTH_RETAIL) ? "Achievement Unlocked" : "NiNJA Stealth";
 
     c.barMode      = (c.x360Style == SMKD_X360_BLADES) ? SMKD_BAR_BOTTOM : SMKD_BAR_TOP;
     c.barH         = 48;
@@ -234,7 +529,7 @@ ThemeConfig MakeXbox360Config(int x360Style, int stealthServer, const std::strin
     c.barAccent    = sm.primaryAccent;
     c.barText      = 0xFFFFFFFFu;
     c.barLeft      = sm.kvText;
-    c.barRight     = c.gamertag + "  (" + std::to_string(c.gamerscore) + "G)";
+    c.barRight     = c.gamertag + " (" + std::to_string(c.gamerscore) + "G)";
 
     c.guideMode     = SMKD_GUIDE_COMBO_TOGGLE;
     c.guideSide     = 0;
@@ -243,7 +538,7 @@ ThemeConfig MakeXbox360Config(int x360Style, int stealthServer, const std::strin
     c.guideBorder   = sm.secondaryAccent;
     c.guideAccent   = sm.primaryAccent;
     c.guideText     = 0xFFFFFFFFu;
-    c.guideTitle    = (c.stealthServer == SMKD_STEALTH_RETAIL) ? "Xbox 360 Guide" : (std::string(sm.shortTag) + " Guide");
+    c.guideTitle    = (c.stealthServer == SMKD_STEALTH_RETAIL) ? "Xbox 360 Guide" : "NiNJA Guide";
     c.guideSubtitle = c.gamertag + "  |  " + std::to_string(c.gamerscore) + "G  |  " + sm.shortTag;
 
     c.frameMode    = SMKD_FRAME_TOP_BOT;
@@ -263,13 +558,11 @@ ThemeConfig MakeXbox360Config(int x360Style, int stealthServer, const std::strin
 
 ThemeConfig MakePreset(int index) {
     switch (index) {
-        case 0: return MakeXbox360Config(SMKD_X360_NXE,    SMKD_STEALTH_NINJA);
-        case 1: return MakeXbox360Config(SMKD_X360_NXE,    SMKD_STEALTH_TEAPOT);
-        case 2: return MakeXbox360Config(SMKD_X360_NXE,    SMKD_STEALTH_RETAIL);
-        case 3: return MakeXbox360Config(SMKD_X360_BLADES, SMKD_STEALTH_RETAIL);
-        case 4: return MakeXbox360Config(SMKD_X360_NXE,    SMKD_STEALTH_XBGUARD);
-        case 5: return MakeXbox360Config(SMKD_X360_METRO,  SMKD_STEALTH_TETHERED);
-        default: return MakeXbox360Config(SMKD_X360_NXE,   SMKD_STEALTH_NINJA);
+        case 0:  return MakeXbox360Config(SMKD_X360_NXE,    SMKD_STEALTH_RETAIL);
+        case 1:  return MakeXbox360Config(SMKD_X360_NXE,    SMKD_STEALTH_NINJA);
+        case 2:  return MakeXbox360Config(SMKD_X360_BLADES, SMKD_STEALTH_RETAIL);
+        case 3:  return MakeXbox360Config(SMKD_X360_BLADES, SMKD_STEALTH_NINJA);
+        default: return MakeXbox360Config(SMKD_X360_NXE,    SMKD_STEALTH_RETAIL);
     }
 }
 
@@ -278,18 +571,11 @@ const std::vector<ColorSwatch>& GetColorSwatches() {
         {"Xbox Green",     0xFF107C10u},
         {"Xbox Bright",    0xFF28B828u},
         {"Xbox Lime",      0xFF7FBA00u},
-        {"Stealth Violet", 0xFF9B5CFFu},
-        {"Stealth Cyan",   0xFF00E5FFu},
-        {"Smackd Pink",    0xFFFF3DA6u},
-        {"Electric Blue",  0xFF38A8FFu},
-        {"Cobalt Blue",    0xFF3A86FFu},
-        {"Orange Blade",   0xFFF26522u},
-        {"Crimson Red",    0xFFFF4D6Du},
-        {"Solar Gold",     0xFFFFC857u},
-        {"Obsidian",       0xF2090B16u},
-        {"Charcoal",       0xF014171Eu},
-        {"Midnight Navy",  0xEE08102Au},
-        {"Ice Silver",     0xFFC8D4E6u},
+        {"NiNJA Purple",   0xFF5E2B97u},
+        {"NiNJA Violet",   0xFF9D4EDDu},
+        {"NiNJA Cyan",     0xFF00F0FFu},
+        {"Obsidian",       0xF20D1418u},
+        {"Slate",          0xF2141923u},
         {"Pure White",     0xFFFFFFFFu},
     };
     return kSwatches;
@@ -316,9 +602,9 @@ uint32_t CycleSwatch(uint32_t current, int delta) {
 const char* NotifStyleName(int style) {
     switch (style) {
         case SMKD_NOTIF_XBOX360_PILL: return "Xbox 360 Pill";
-        case SMKD_NOTIF_STEALTH_BAR:  return "Stealth Neon Bar";
+        case SMKD_NOTIF_STEALTH_BAR:  return "NiNJA Stealth Pill";
         case SMKD_NOTIF_PS4_GLASS:    return "PS4 Glass Card";
-        case SMKD_NOTIF_MINIMAL:      return "Minimal Cyber";
+        case SMKD_NOTIF_MINIMAL:      return "Minimal";
         default:                      return "Xbox 360 Pill";
     }
 }
@@ -394,12 +680,19 @@ void ClampThemeConfig(ThemeConfig& cfg) {
     cfg.dashCard    = ClampInt(cfg.dashCard, 0, 2);
     cfg.dashOpacity = ClampFloat(cfg.dashOpacity, 0.00f, 0.95f);
 
-    cfg.x360Style     = ClampInt(cfg.x360Style, 0, 3);
-    cfg.stealthServer = ClampInt(cfg.stealthServer, 0, 5);
-    cfg.gamertag      = SanitizeSingleLine(cfg.gamertag);
-    if (cfg.gamertag.empty()) cfg.gamertag = "Smackd";
-    if (cfg.gamertag.size() > 20) cfg.gamertag.resize(20);
+    if (cfg.x360Style > 2) cfg.x360Style = SMKD_X360_NXE;
+    cfg.x360Style = ClampInt(cfg.x360Style, 0, 2);
+    cfg.stealthServer = (cfg.stealthServer >= 1) ? SMKD_STEALTH_NINJA : SMKD_STEALTH_RETAIL;
+
+    cfg.gamertag = SanitizeSingleLine(TrimStr(cfg.gamertag));
+    if (cfg.gamertag.empty()) cfg.gamertag = "Player";
+    if (cfg.gamertag.size() > 24) cfg.gamertag.resize(24);
     cfg.gamerscore    = ClampInt(cfg.gamerscore, 0, 999999);
+    cfg.trophyPlatinum = ClampInt(cfg.trophyPlatinum, 0, 99999);
+    cfg.trophyGold     = ClampInt(cfg.trophyGold, 0, 99999);
+    cfg.trophySilver   = ClampInt(cfg.trophySilver, 0, 99999);
+    cfg.trophyBronze   = ClampInt(cfg.trophyBronze, 0, 99999);
+    cfg.trophyGames    = ClampInt(cfg.trophyGames, 0, 9999);
 
     cfg.presetName    = SanitizeSingleLine(cfg.presetName);
     cfg.notifBadge    = SanitizeSingleLine(cfg.notifBadge);
@@ -427,7 +720,7 @@ std::string SerializeThemeConfig(const ThemeConfig& cfg) {
     std::snprintf(opDash, sizeof(opDash), "%.2f", c.dashOpacity);
 
     std::string out;
-    out.reserve(1536);
+    out.reserve(1792);
     out += "# SmackdThemes Configuration\n";
     out += "revision=" + std::to_string(c.revision) + "\n";
     out += "preset_name=" + c.presetName + "\n";
@@ -476,8 +769,14 @@ std::string SerializeThemeConfig(const ThemeConfig& cfg) {
     out += "dash_opacity=" + std::string(opDash) + "\n";
     out += "x360_style=" + std::to_string(c.x360Style) + "\n";
     out += "stealth_server=" + std::to_string(c.stealthServer) + "\n";
+    out += "user_id=" + HexStr(c.activeUserId) + "\n";
     out += "gamertag=" + c.gamertag + "\n";
     out += "gamerscore=" + std::to_string(c.gamerscore) + "\n";
+    out += "trophy_plat=" + std::to_string(c.trophyPlatinum) + "\n";
+    out += "trophy_gold=" + std::to_string(c.trophyGold) + "\n";
+    out += "trophy_silver=" + std::to_string(c.trophySilver) + "\n";
+    out += "trophy_bronze=" + std::to_string(c.trophyBronze) + "\n";
+    out += "trophy_games=" + std::to_string(c.trophyGames) + "\n";
     out += "scene_target=" + c.sceneTarget + "\n";
     out += "auto_update=" + std::string(c.autoUpdate ? "1" : "0") + "\n";
     return out;
@@ -547,8 +846,14 @@ bool DeserializeThemeConfig(const std::string& text, ThemeConfig& out) {
         else if (k == "dash_opacity")   c.dashOpacity = static_cast<float>(std::atof(v.c_str()));
         else if (k == "x360_style")     c.x360Style = std::atoi(v.c_str());
         else if (k == "stealth_server") c.stealthServer = std::atoi(v.c_str());
+        else if (k == "user_id")        c.activeUserId = ParseHex(v, c.activeUserId);
         else if (k == "gamertag")       c.gamertag = v;
         else if (k == "gamerscore")     c.gamerscore = std::atoi(v.c_str());
+        else if (k == "trophy_plat")    c.trophyPlatinum = std::atoi(v.c_str());
+        else if (k == "trophy_gold")    c.trophyGold = std::atoi(v.c_str());
+        else if (k == "trophy_silver")  c.trophySilver = std::atoi(v.c_str());
+        else if (k == "trophy_bronze")  c.trophyBronze = std::atoi(v.c_str());
+        else if (k == "trophy_games")   c.trophyGames = std::atoi(v.c_str());
         else if (k == "scene_target")   c.sceneTarget = v;
         else if (k == "auto_update")    c.autoUpdate = std::atoi(v.c_str()) != 0;
     }
@@ -563,8 +868,6 @@ bool SaveThemeConfig(const ThemePaths& paths, ThemeConfig& cfg, std::string& out
     EnsureDirectoryTree(paths.logsDir);
     EnsureDirectoryTree(paths.profilesDir);
 
-    // Always advance revision monotonically past any existing theme.cfg revision
-    // so SceShellUI detects every preset switch as a fresh hot-reload.
     uint32_t diskRev = 0;
     {
         ThemeConfig existing;
@@ -764,7 +1067,6 @@ bool SetDefaultHookEnabled(const ThemePaths& paths, bool enable, std::string& ou
         }
     }
 
-    // Read existing plugins.ini and preserve every section and other plugin entry.
     std::string raw;
     ReadWholeFile(paths.pluginsIni, raw);
 
@@ -825,7 +1127,6 @@ bool SetDefaultHookEnabled(const ThemePaths& paths, bool enable, std::string& ou
         }
     }
 
-    // Ensure /data/GoldHEN exists before writing plugins.ini
     size_t slash = paths.pluginsIni.rfind('/');
     if (slash != std::string::npos) {
         EnsureDirectoryTree(paths.pluginsIni.substr(0, slash));
@@ -840,8 +1141,6 @@ bool SetDefaultHookEnabled(const ThemePaths& paths, bool enable, std::string& ou
     return true;
 }
 
-static std::vector<NamedAssetBytes> g_bundledAssets;
-
 void SetBundledPluginBytes(const std::string& shellPrxBytes, const std::string& hookPrxBytes) {
     g_bundledShellPrx = shellPrxBytes;
     g_bundledHookPrx  = hookPrxBytes;
@@ -853,11 +1152,19 @@ void SetBundledAssets(const std::vector<NamedAssetBytes>& assets) {
 
 bool StageX360Assets(const ThemePaths& paths) {
     EnsureDirectoryTree(paths.themeDir);
-    EnsureDirectoryTree(SMKD_THEME_ASSETS_DIR);
+    EnsureDirectoryTree(paths.assetsDir);
+    static const char* kObsolete[] = {
+        "bg_metro.png", "bg_proto.png", "bg_teapot.png", "bg_tethered.png", "bg_xbguard.png",
+        "crest_proto.png", "crest_teapot.png", "crest_tethered.png", "crest_xbguard.png",
+        "orb_teapot.png", nullptr
+    };
+    for (int i = 0; kObsolete[i]; ++i) {
+        ::unlink((paths.assetsDir + "/" + kObsolete[i]).c_str());
+    }
     bool any = false;
     for (const auto& a : g_bundledAssets) {
         if (a.name.empty() || a.bytes.empty()) continue;
-        std::string dst = std::string(SMKD_THEME_ASSETS_DIR) + "/" + a.name;
+        std::string dst = paths.assetsDir + "/" + a.name;
         if (WriteWholeFile(dst, a.bytes)) {
             ::chmod(dst.c_str(), 0666);
             any = true;
@@ -865,6 +1172,8 @@ bool StageX360Assets(const ThemePaths& paths) {
     }
     return any;
 }
+
+// ─── Fixed PS4 param.sfo TITLE Parsing & Multi-Root Game Scanner ─────────────
 
 static uint32_t ReadLe32(const uint8_t* p) {
     return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
@@ -874,80 +1183,330 @@ static uint16_t ReadLe16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
 }
 
-static std::string ExtractSfoTitle(const std::string& raw, const std::string& fallbackTid) {
+std::string ExtractParamSfoTitle(const std::string& raw, const std::string& fallbackTid) {
     if (raw.size() < 20) return fallbackTid;
     const uint8_t* b = reinterpret_cast<const uint8_t*>(raw.data());
     if (b[0] != 0x00 || b[1] != 'P' || b[2] != 'S' || b[3] != 'F') return fallbackTid;
     uint32_t keyTbl  = ReadLe32(b + 8);
     uint32_t dataTbl = ReadLe32(b + 12);
     uint32_t count   = ReadLe32(b + 16);
-    if (20 + count * 16 > raw.size()) return fallbackTid;
+    if (keyTbl >= raw.size() || dataTbl > raw.size() || 20ull + static_cast<uint64_t>(count) * 16ull > raw.size()) {
+        return fallbackTid;
+    }
+
+    std::string localizedTitle;
     for (uint32_t i = 0; i < count; ++i) {
         const uint8_t* ent = b + 20 + i * 16;
-        uint16_t keyOff = ReadLe16(ent);
-        uint32_t valLen = ReadLe32(ent + 8);
-        uint32_t valOff = ReadLe32(ent + 12);
-        if (keyTbl + keyOff >= raw.size()) continue;
-        const char* k = reinterpret_cast<const char*>(b + keyTbl + keyOff);
-        if (std::strcmp(k, "TITLE") == 0 && dataTbl + valOff < raw.size() && valLen > 0) {
-            size_t avail = std::min<size_t>(valLen, raw.size() - (dataTbl + valOff));
-            std::string t(reinterpret_cast<const char*>(b + dataTbl + valOff), avail);
-            while (!t.empty() && t.back() == '\0') t.pop_back();
-            t = SanitizeSingleLine(TrimStr(t));
-            if (!t.empty()) return t;
+        uint16_t keyOff  = ReadLe16(ent);
+        uint16_t fmt     = ReadLe16(ent + 2);
+        uint32_t dataLen = ReadLe32(ent + 4);
+        uint32_t maxLen  = ReadLe32(ent + 8);
+        uint32_t valOff  = ReadLe32(ent + 12);
+
+        const size_t kAbs = static_cast<size_t>(keyTbl) + keyOff;
+        if (kAbs >= raw.size()) continue;
+        const size_t kMax = raw.size() - kAbs;
+        const void* kNul = std::memchr(b + kAbs, '\0', kMax);
+        const std::string key = kNul
+            ? std::string(reinterpret_cast<const char*>(b + kAbs), static_cast<const uint8_t*>(kNul) - (b + kAbs))
+            : std::string(reinterpret_cast<const char*>(b + kAbs), kMax);
+
+        const bool isTitleKey = (key == "TITLE") || (key.rfind("TITLE_", 0) == 0 && key.size() <= 8);
+        if (!isTitleKey) continue;
+        if (fmt != 0x0204 && fmt != 0x0004 && fmt != 0x0000) continue;
+
+        const size_t vAbs = static_cast<size_t>(dataTbl) + valOff;
+        if (vAbs >= raw.size()) continue;
+        uint32_t rawLen = (dataLen > 0) ? dataLen : maxLen;
+        if (rawLen == 0) continue;
+        size_t avail = std::min<size_t>(rawLen, raw.size() - vAbs);
+        std::string t(reinterpret_cast<const char*>(b + vAbs), avail);
+        size_t nul = t.find('\0');
+        if (nul != std::string::npos) t.resize(nul);
+        t = SanitizeSingleLine(TrimStr(t));
+        if (!t.empty()) {
+            if (key == "TITLE") return t;
+            if (localizedTitle.empty()) localizedTitle = t;
         }
     }
-    return fallbackTid;
+    return localizedTitle.empty() ? fallbackTid : localizedTitle;
 }
 
 std::vector<InstalledGameEntry> ScanInstalledGames(const ThemePaths& paths, bool writeIndexFile) {
     std::vector<InstalledGameEntry> list;
-    DIR* d = opendir("/user/app");
-    if (d) {
+    std::unordered_set<std::string> seen;
+
+    const std::string scanRoots[4] = {
+        paths.appmetaRoot,
+        paths.appmetaRoot + "/external",
+        paths.privAppmetaRoot,
+        paths.appRootDir
+    };
+
+    for (const std::string& root : scanRoots) {
+        DIR* d = opendir(root.c_str());
+        if (!d) continue;
         struct dirent* e = nullptr;
         while ((e = readdir(d)) != nullptr) {
             std::string tid = e->d_name;
-            if (tid == "." || tid == ".." || tid.size() != 9) continue;
+            if (!IsValidTitleId(tid)) continue;
             if (tid.rfind("NPXS", 0) == 0) continue;
+            if (!seen.insert(tid).second) continue;
+
             InstalledGameEntry ge;
             ge.titleId = tid;
-            std::string sfo;
-            if (ReadWholeFile("/user/appmeta/" + tid + "/param.sfo", sfo) ||
-                ReadWholeFile("/user/app/" + tid + "/sce_sys/param.sfo", sfo)) {
-                ge.title = ExtractSfoTitle(sfo, tid);
-            } else {
-                ge.title = tid;
+            ge.title   = tid;
+
+            const std::string sfoCandidates[4] = {
+                paths.appmetaRoot + "/" + tid + "/param.sfo",
+                paths.appmetaRoot + "/external/" + tid + "/param.sfo",
+                paths.privAppmetaRoot + "/" + tid + "/param.sfo",
+                paths.appRootDir + "/" + tid + "/sce_sys/param.sfo"
+            };
+            for (const std::string& sp : sfoCandidates) {
+                std::string sfo;
+                if (ReadWholeFile(sp, sfo)) {
+                    std::string parsed = ExtractParamSfoTitle(sfo, "");
+                    if (!parsed.empty()) {
+                        ge.title = parsed;
+                        break;
+                    }
+                }
             }
-            if (FileExists("/user/appmeta/" + tid + "/icon0.png")) {
-                ge.iconPath = "/user/appmeta/" + tid + "/icon0.png";
+
+            if (ge.title == tid) {
+                const std::string jsonCandidates[3] = {
+                    paths.appmetaRoot + "/" + tid + "/param.json",
+                    paths.appmetaRoot + "/external/" + tid + "/param.json",
+                    paths.privAppmetaRoot + "/" + tid + "/param.json"
+                };
+                for (const std::string& jp : jsonCandidates) {
+                    std::string rawJson;
+                    if (ReadWholeFile(jp, rawJson)) {
+                        for (const char* k : {"title", "titleName", "name", "TITLE"}) {
+                            std::string jTitle = ExtractJsonStringField(rawJson, k);
+                            if (!jTitle.empty()) {
+                                ge.title = jTitle;
+                                break;
+                            }
+                        }
+                        if (ge.title != tid) break;
+                    }
+                }
             }
+
+            const std::string iconCandidates[4] = {
+                paths.appmetaRoot + "/" + tid + "/icon0.png",
+                paths.appmetaRoot + "/external/" + tid + "/icon0.png",
+                paths.privAppmetaRoot + "/" + tid + "/icon0.png",
+                paths.appRootDir + "/" + tid + "/sce_sys/icon0.png"
+            };
+            for (const std::string& ip : iconCandidates) {
+                if (FileExists(ip)) {
+                    ge.iconPath = ip;
+                    break;
+                }
+            }
+
             list.push_back(std::move(ge));
         }
         closedir(d);
     }
+
     std::sort(list.begin(), list.end(), [](const InstalledGameEntry& a, const InstalledGameEntry& b) {
         bool aSmkd = (a.titleId.rfind("SMKD", 0) == 0);
         bool bSmkd = (b.titleId.rfind("SMKD", 0) == 0);
         if (aSmkd != bSmkd) return !aSmkd;
         return a.title < b.title;
     });
-    if (list.empty()) {
-        list.push_back({"CUSA07022", "Fortnite", ""});
-        list.push_back({"CUSA00419", "Grand Theft Auto V", ""});
-        list.push_back({"CUSA02290", "Call of Duty: BO3", ""});
-        list.push_back({"SMKD00004", "#GetSmackd FN Loader", ""});
-        list.push_back({"SMKD00003", "#GetSmackd Mod Loader", ""});
-        list.push_back({"SMKD00005", "#GetSmackd Themes", ""});
-    }
+
     if (writeIndexFile) {
         EnsureDirectoryTree(paths.themeDir);
         std::string out;
-        for (size_t i = 0; i < list.size() && i < 16; ++i) {
-            out += list[i].titleId + "|" + list[i].title + "|" + list[i].iconPath + "\n";
+        for (size_t i = 0; i < list.size() && i < 24; ++i) {
+            out += list[i].titleId + "|" + SanitizeSingleLine(list[i].title) + "|" + list[i].iconPath + "\n";
         }
-        WriteWholeFile(SMKD_THEME_GAMES_PATH, out);
+        WriteWholeFile(paths.gamesPath, out);
     }
     return list;
+}
+
+// ─── PS4 Local Accounts & Real Trophy Stats -> Xbox 360 Gamerscore ───────────
+
+bool ReadTrophyDbStats(const std::string& dbPath, Ps4AccountStats& out) {
+    std::string db;
+    if (!ReadWholeFile(dbPath, db) || db.size() < 100) return false;
+    if (std::memcmp(db.data(), "SQLite format 3\0", 16) != 0) return false;
+
+    const uint8_t* hdr = reinterpret_cast<const uint8_t*>(db.data());
+    uint32_t pageSize = ReadBe16(hdr + 16);
+    if (pageSize == 1) pageSize = 65536u;
+    if (pageSize < 512u || pageSize > 65536u || (pageSize & (pageSize - 1u)) != 0) return false;
+    uint32_t reserved = hdr[20];
+    if (reserved >= pageSize - 35u) return false;
+    uint32_t usableSize = pageSize - reserved;
+    if (db.size() < pageSize) return false;
+
+    std::vector<std::vector<SqlField>> masterRows;
+    CollectTableRows(db, pageSize, usableSize, 1, masterRows);
+
+    uint32_t titleRoot = 0;
+    std::string createSql;
+    for (const auto& r : masterRows) {
+        if (r.size() >= 5 && r[0].strVal == "table" && r[1].strVal == "tbl_trophy_title") {
+            titleRoot = static_cast<uint32_t>(r[3].intVal);
+            createSql = r[4].strVal;
+            break;
+        }
+    }
+    if (titleRoot == 0 || createSql.empty()) return false;
+
+    const std::vector<std::string> colNames = ParseCreateTableColumns(createSql);
+    auto findCol = [&](const char* pref, const char* alt) -> int {
+        for (size_t i = 0; i < colNames.size(); ++i) {
+            if (colNames[i] == pref) return static_cast<int>(i);
+        }
+        for (size_t i = 0; i < colNames.size(); ++i) {
+            if (colNames[i] == alt) return static_cast<int>(i);
+        }
+        return -1;
+    };
+
+    const int iPlat   = findCol("unlocked_platinum", "platinum");
+    const int iGold   = findCol("unlocked_gold",     "gold");
+    const int iSilver = findCol("unlocked_silver",   "silver");
+    const int iBronze = findCol("unlocked_bronze",   "bronze");
+    if (iPlat < 0 && iGold < 0 && iSilver < 0 && iBronze < 0) return false;
+
+    std::vector<std::vector<SqlField>> titleRows;
+    CollectTableRows(db, pageSize, usableSize, titleRoot, titleRows);
+
+    out.platinum = 0;
+    out.gold     = 0;
+    out.silver   = 0;
+    out.bronze   = 0;
+    out.trophyGames = static_cast<int>(titleRows.size());
+
+    auto colInt = [](const std::vector<SqlField>& r, int idx) -> int {
+        if (idx < 0 || static_cast<size_t>(idx) >= r.size() || !r[static_cast<size_t>(idx)].isInt) return 0;
+        return static_cast<int>(std::max<int64_t>(0, r[static_cast<size_t>(idx)].intVal));
+    };
+
+    for (const auto& r : titleRows) {
+        out.platinum += colInt(r, iPlat);
+        out.gold     += colInt(r, iGold);
+        out.silver   += colInt(r, iSilver);
+        out.bronze   += colInt(r, iBronze);
+    }
+    out.totalTrophies = out.platinum + out.gold + out.silver + out.bronze;
+    out.gamerscore    = out.platinum * 300 + out.gold * 90 + out.silver * 30 + out.bronze * 15;
+    return true;
+}
+
+std::vector<Ps4AccountStats> ScanLocalPs4Accounts(const ThemePaths& paths, bool writeIndexFile) {
+    std::vector<Ps4AccountStats> accounts;
+    std::unordered_map<uint32_t, size_t> byUid;
+
+    auto addOrTouch = [&](uint32_t uid, bool fg) -> Ps4AccountStats& {
+        auto it = byUid.find(uid);
+        if (it != byUid.end()) {
+            if (fg) accounts[it->second].isForeground = true;
+            return accounts[it->second];
+        }
+        Ps4AccountStats st;
+        st.userId = uid;
+        st.userHex = UserIdToHex8(uid);
+        st.isForeground = fg;
+        byUid[uid] = accounts.size();
+        accounts.push_back(std::move(st));
+        return accounts.back();
+    };
+
+#ifdef __ORBIS__
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_USER_SERVICE);
+    OrbisUserServiceInitializeParams up{};
+    up.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
+    sceUserServiceInitialize(&up);
+
+    int32_t fgUid = -1;
+    if (sceUserServiceGetForegroundUser(&fgUid) < 0 || fgUid == -1) {
+        sceUserServiceGetInitialUser(&fgUid);
+    }
+    if (fgUid != -1 && fgUid != 0 && fgUid != 0xFF) {
+        addOrTouch(static_cast<uint32_t>(fgUid), true);
+    }
+
+    OrbisUserServiceLoginUserIdList idList{};
+    std::memset(&idList, 0xFF, sizeof(idList));
+    if (sceUserServiceGetLoginUserIdList(&idList) == 0) {
+        for (int i = 0; i < 4; ++i) {
+            int32_t uid = idList.userId[i];
+            if (uid != -1 && uid != 0 && uid != 0xFF) {
+                addOrTouch(static_cast<uint32_t>(uid), uid == fgUid);
+            }
+        }
+    }
+#endif
+
+    // Also discover all local PS4 profile folders under /user/home/<8-hex>/
+    if (DIR* d = opendir(paths.homeRoot.c_str())) {
+        struct dirent* e = nullptr;
+        while ((e = readdir(d)) != nullptr) {
+            uint32_t uid = 0;
+            if (!IsHex8(e->d_name, uid)) continue;
+            addOrTouch(uid, false);
+        }
+        closedir(d);
+    }
+
+    for (auto& acc : accounts) {
+#ifdef __ORBIS__
+        char nameBuf[64] = {};
+        if (sceUserServiceGetUserName(static_cast<int32_t>(acc.userId), nameBuf, sizeof(nameBuf) - 1) == 0 && nameBuf[0] != '\0') {
+            acc.userName = SanitizeSingleLine(TrimStr(nameBuf));
+        }
+#endif
+        if (acc.userName.empty()) {
+            std::string hostName;
+            if (ReadWholeFile(paths.homeRoot + "/" + acc.userHex + "/username.txt", hostName)) {
+                acc.userName = SanitizeSingleLine(TrimStr(hostName));
+            }
+        }
+        if (acc.userName.empty()) {
+            acc.userName = "User_" + acc.userHex;
+        }
+        const std::string dbPath = paths.homeRoot + "/" + acc.userHex + "/trophy/db/trophy_local.db";
+        ReadTrophyDbStats(dbPath, acc);
+    }
+
+    std::sort(accounts.begin(), accounts.end(), [](const Ps4AccountStats& a, const Ps4AccountStats& b) {
+        if (a.isForeground != b.isForeground) return a.isForeground;
+        return a.userId < b.userId;
+    });
+
+    if (accounts.empty()) {
+        Ps4AccountStats fallback;
+        fallback.userId = 0x10000000u;
+        fallback.userHex = "10000000";
+        fallback.userName = "Player";
+        fallback.isForeground = true;
+        accounts.push_back(std::move(fallback));
+    }
+
+    if (writeIndexFile) {
+        EnsureDirectoryTree(paths.themeDir);
+        std::string out;
+        for (const auto& a : accounts) {
+            out += UserIdToHex8(a.userId) + "|" + SanitizeSingleLine(a.userName) + "|" +
+                   std::to_string(a.gamerscore) + "|" +
+                   std::to_string(a.platinum) + "|" +
+                   std::to_string(a.gold) + "|" +
+                   std::to_string(a.silver) + "|" +
+                   std::to_string(a.bronze) + "\n";
+        }
+        WriteWholeFile(paths.accountsPath, out);
+    }
+    return accounts;
 }
 
 bool InstallAndActivateShellPlugin(const ThemePaths& paths, std::string& outStatus, std::string& outErr) {
@@ -974,7 +1533,7 @@ bool InstallAndActivateShellPlugin(const ThemePaths& paths, std::string& outStat
                "GoldHenProcPrxLoad(SceShellUI, %s) -> 0x%08X", dst.c_str(), static_cast<unsigned>(rc));
     if (rc < 0) {
         char buf[128];
-        std::snprintf(buf, sizeof(buf), "GoldHEN SceShellUI load failed (0x%08X). See System & Logs.",
+        std::snprintf(buf, sizeof(buf), "GoldHEN SceShellUI load failed (0x%08X). See Logs.",
                       static_cast<unsigned>(rc));
         outErr = buf;
         return false;

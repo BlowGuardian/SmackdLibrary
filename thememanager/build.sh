@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # thememanager/build.sh
-# Build SmackdThemes_v01.00.pkg (SMKD00004) bundling SmackdThemeShell.prx + SmackdThemeHook.prx.
+# Build SmackdThemes_v01.05.pkg (SMKD00005) bundling SmackdThemeShell.prx + SmackdThemeHook.prx + real Xbox 360 / NiNJA PNGs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,7 +10,7 @@ cd "$ROOT"
 TC="$OO_PS4_TOOLCHAIN"
 PKGTOOL="$TC/bin/linux/PkgTool.Core"
 
-VERSION="01.04"
+VERSION="01.05"
 TITLE="#GetSmackd Themes"
 TITLE_ID="SMKD00005"
 CONTENT_ID="IV0000-SMKD00005_00-SMACKDTHEMES0000"
@@ -22,9 +22,24 @@ STAGE="$BUILD_DIR/pkg"
 rm -rf "$BUILD_DIR"
 mkdir -p "$OBJ" "$STAGE/sce_sys/about" "$STAGE/sce_module" "$STAGE/assets/fonts" "$STAGE/assets/x360"
 
-echo "== 1/4 Generate branding & Xbox 360 / Stealth PNG assets =="
+echo "== 1/4 Generate branding & verify real Xbox 360 / NiNJA PNG assets =="
 python3 thememanager/gen_branding.py
-python3 thememanager/gen_assets.py
+
+REQUIRED_X360_ASSETS=(
+    x360_orb.png
+    x360_trophy.png
+    bg_nxe.png
+    bg_blades.png
+    bg_ninja.png
+    crest_ninja.png
+    orb_ninja.png
+)
+for asset in "${REQUIRED_X360_ASSETS[@]}"; do
+    if [ ! -s "assets/x360/${asset}" ]; then
+        echo "Missing required real asset: assets/x360/${asset}" >&2
+        exit 1
+    fi
+done
 
 echo "== 2/4 Compile SmackdThemes objects =="
 CXXFLAGS=(
@@ -118,11 +133,9 @@ FILES=(eboot.bin sce_sys/param.sfo sce_sys/icon0.png sce_sys/pic1.png
     sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx
     assets/fonts/NotoSans-Regular.ttf assets/SmackdThemeShell.prx assets/SmackdThemeHook.prx assets/updater.elf)
 
-for png in assets/x360/*.png; do
-    if [ -f "$png" ]; then
-        cp "$png" "$STAGE/$png"
-        FILES+=("$png")
-    fi
+for asset in "${REQUIRED_X360_ASSETS[@]}"; do
+    cp "assets/x360/${asset}" "$STAGE/assets/x360/${asset}"
+    FILES+=("assets/x360/${asset}")
 done
 
 (

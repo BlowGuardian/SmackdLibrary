@@ -207,11 +207,9 @@ void* UnwrapDetourTarget(void* fn, const char* sym) {
         fn = const_cast<uint8_t*>(p + 5 + rel);
         p = reinterpret_cast<const uint8_t*>(fn);
     }
-    for (int i = 0; i < 14; ++i) {
-        if (p[i] == 0xEB || (p[i] >= 0x70 && p[i] <= 0x7F)) {
-            LogLine("Refusing detour %s: short branch at +%d", sym, i);
-            return nullptr;
-        }
+    if (p[0] == 0xC3) {
+        LogLine("Refusing detour %s: immediate ret stub", sym);
+        return nullptr;
     }
     return fn;
 }
@@ -229,7 +227,7 @@ bool           g_combo_held   = false;
 
 int32_t Hook_SendNotificationRequest(int32_t device, OrbisNotificationRequest* req, size_t size, int32_t blocking) {
     if (req && req->message[0] && EnsureQueue()) {
-        uint32_t idx = g_queue_map->write_idx;
+        uint32_t idx = __atomic_load_n(&g_queue_map->write_idx, __ATOMIC_ACQUIRE);
         SmkdNotifySlot& s = g_queue_map->slots[idx % SMKD_QUEUE_CAP];
         s.title[0] = '\0';
         s.badge[0] = '\0';
@@ -238,8 +236,10 @@ int32_t Hook_SendNotificationRequest(int32_t device, OrbisNotificationRequest* r
         s.flags = 0;
         __atomic_store_n(&s.seq, idx + 1u, __ATOMIC_RELEASE);
         __atomic_store_n(&g_queue_map->write_idx, idx + 1u, __ATOMIC_RELEASE);
+        if (g_queue_fd >= 0) sceKernelFsync(g_queue_fd);
 
-        if (g_suppress_stock) {
+        ReadSuppressSetting();
+        if (g_suppress_stock && IsShellAliveRecent()) {
             return 0;
         }
     }
@@ -267,19 +267,24 @@ void* Worker(void* arg) {
     (void)arg;
     InstallCrashHandlers();
 
-    // Avoid interfering when SmackdThemes itself is running
+    // Avoid interfering with SmackdThemeShell inside SceShellUI or studio pad input
+    bool isShellUi = false;
+    bool isSmkdApp = false;
     struct proc_info pi{};
     if (sys_sdk_proc_info(&pi) == 0) {
         LogLine("Hook attached to pid=%d title=%s name=%s", pi.pid, pi.titleid, pi.name);
-        if (strcmp(pi.titleid, "SMKD00004") == 0) {
-            LogLine("Inside SmackdThemes studio; skipping game hooks");
-            return nullptr;
-        }
+        isShellUi = (strcmp(pi.name, "SceShellUI") == 0);
+        isSmkdApp = (strcmp(pi.titleid, "SMKD00004") == 0 || strcmp(pi.titleid, "SMKD00005") == 0);
     }
 
     ReadSuppressSetting();
     EnsureQueue();
     EnsureShellLoaded();
+
+    if (isShellUi) {
+        LogLine("Inside SceShellUI; delegating notif/pad hooks to SmackdThemeShell");
+        return nullptr;
+    }
 
     g_stage = "detour_notif";
     void* nTarget = UnwrapDetourTarget(reinterpret_cast<void*>(&sceKernelSendNotificationRequest), "sceKernelSendNotificationRequest");
@@ -291,6 +296,11 @@ void* Worker(void* arg) {
         );
         g_notif_hooked = (g_orig_notif != nullptr);
         LogLine("sceKernelSendNotificationRequest hook: %s", g_notif_hooked ? "OK" : "FAIL");
+    }
+
+    if (isSmkdApp) {
+        LogLine("Inside Smackd homebrew (%s); skipping pad hook", pi.titleid);
+        return nullptr;
     }
 
     g_stage = "detour_pad";
