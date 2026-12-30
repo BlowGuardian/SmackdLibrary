@@ -1,3 +1,3 @@
-01.02
-SmackdPS5Loader_v01.02.pkg
-8a42a00820b7f0a118a44f42912283d8f5daaa4c24c7aad27bf435fce42013b7
+01.03
+SmackdPS5Loader_v01.03.pkg
+ed10f261a923a29972116ae2f2c4f3c016edb17cdbb27bc23b8f03f8dbde2e6b
