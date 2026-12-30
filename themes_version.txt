@@ -1,4 +1,4 @@
-01.05
-SmackdThemes_v01.05.pkg
-874fd405244a374abf50bcf6fe6314e32101df961c5bbc2c1ec5db8e059558be
-https://github.com/BlowGuardian/SmackdLibrary/releases/download/v01.09-themes/SmackdThemes_v01.05.pkg
+01.06
+SmackdThemes_v01.06.pkg
+e0c51a24c530673d27ec41cb5eea4d38f4a4be11ae36504726417aef4e0d98f7
+https://github.com/BlowGuardian/SmackdLibrary/releases/download/v01.10-themes/SmackdThemes_v01.06.pkg
