@@ -90,6 +90,33 @@ def simple_messages(limit=60):
     return out[-limit:]
 
 
+LOGS_PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smackd PS4 Exploit - Logs</title>
+<style>
+body{margin:0;background:#000;color:#eee;font:16px/1.5 "Segoe UI",Arial,sans-serif;padding:24px 14px}
+.wrap{max-width:680px;margin:0 auto}h1{font-size:20px;margin:0 0 12px}h1 span{color:#3ea6ff}
+.row{padding:10px 2px;border-bottom:1px solid #1c1c1c}.t{color:#777;font-size:12px;margin-right:8px}
+.ok{color:#7fe0a8}.problem{color:#ff8a9b}.info{color:#ccc}
+button{margin:14px 0;padding:10px 16px;background:#1b1b1b;color:#fff;border:1px solid #333;border-radius:6px;font:inherit}
+.empty{color:#888}
+</style></head><body><div class="wrap">
+<h1>Smackd <span>PS4 Exploit</span> - Logs</h1>
+<div id="list" class="empty">Loading...</div>
+<button id="copy" type="button">Copy last problem</button>
+<script>
+var lastProblem="";
+function esc(s){return String(s).replace(/[&<>]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;"}[c];});}
+function load(){fetch("/logs/data?t="+Date.now()).then(function(r){return r.json();}).then(function(d){
+ var m=d.messages||[];var el=document.getElementById("list");
+ if(!m.length){el.innerHTML='<div class="empty">No messages yet. Load the exploit page on the PS4 and it will show here.</div>';return;}
+ var h="";for(var i=0;i<m.length;i++){var x=m[i];if(x.level==="problem")lastProblem=x.text;h+='<div class="row '+esc(x.level)+'"><span class="t">'+esc((x.time||"").slice(11,19))+'</span>'+esc(x.text)+'</div>';}
+ el.innerHTML=h;}).catch(function(){document.getElementById("list").textContent="Can not reach the host.";});}
+document.getElementById("copy").onclick=function(){var t=lastProblem||"No problem message yet.";try{navigator.clipboard.writeText(t);}catch(e){}this.textContent="Copied: "+t.slice(0,60);};
+load();setInterval(load,2000);
+</script></div></body></html>"""
+
+
 def render_pkgs_page():
     files = sorted(PKGS_DIR.glob("*.pkg")) if PKGS_DIR.is_dir() else []
     rows = []
@@ -169,6 +196,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path in ("/rpc_worker.js", "/PS4%20Jailbreak/rpc_worker.js"):
             self.send_file(HERE / "rpc_worker.js", "text/javascript; charset=utf-8")
             return
+        if path in ("/f.ttf", "/PS4%20Jailbreak/f.ttf"):
+            self.send_file(HERE / "f.ttf", "font/ttf")
+            return
         if path in ("/pkgs", "/pkgs/"):
             self.send_bytes(200, render_pkgs_page().encode("utf-8"), "text/html; charset=utf-8")
             return
@@ -194,7 +224,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if m:
                     self.send_bytes(200, m.group(1).encode("utf-8"), "text/html; charset=utf-8")
                     return
-            self.send_error(404, "Logs page not found")
+            self.send_bytes(200, LOGS_PAGE.encode("utf-8"), "text/html; charset=utf-8")
             return
         self.send_error(404, "Not found")
 
