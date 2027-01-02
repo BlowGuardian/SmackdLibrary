@@ -1,4 +1,3 @@
-01.33
-SmackdLoader_v01.33.pkg
-c2434a3a33017006fe3390dfe056abad4c8b0b8ddfef8531e946984ddd7dca98
-https://ps4.smackd.xyz/downloads/SmackdLoader_v01.33.pkg
+01.34
+SmackdLoader_v01.34.pkg
+e72b5fd3166a870825cee891cc70d223eed6387378fcf36786ee1c68e98844d9
